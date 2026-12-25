@@ -1,10 +1,12 @@
 //! Editing tools: fill (copy / series), sort, copy & paste (TSV and internal clip), find & replace, and the
 //! workbook linter behind `sheet_lint`.
 
+use super::lists::ListSpec;
+use super::objects::current_region;
 use super::ops::{CellData, EditOutcome, Op};
-use super::sheet::{CellInput, Formula};
+use super::sheet::{CellInput, Formula, Sheet};
 use super::style::CellStyle;
-use super::{ParsedInput, SheetError, Workbook, parse_input};
+use super::{ColumnRules, ParsedInput, SheetError, Workbook, parse_input_with};
 use crate::address::{Rect, SheetId, format_rect};
 use crate::ast::{Expr, RefTarget};
 use crate::printer::print_excel;
@@ -78,6 +80,15 @@ struct Clip {
     cols: u32,
     origin: (u32, u32),
     cells: Vec<ClipCell>,
+    /// The sheet row of each copied row, when a filter hid some between them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    from_rows: Vec<u32>,
+    /// Merged blocks, from the top-left cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    merges: Vec<Rect>,
+    /// Dropdown lists, from the top-left cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lists: Vec<ListSpec>,
 }
 
 /// A lint finding (IPC `sheet_lint` item).
@@ -98,6 +109,9 @@ pub struct LintFinding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
 }
+
+/// Most cells one pasted block is repeated over.
+const MAX_REPEATED_PASTE: u64 = 100_000;
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -161,177 +175,76 @@ pub fn parse_tsv(s: &str) -> Vec<Vec<String>> {
     rows
 }
 
-fn translated(f: &Formula, dr: i64, dc: i64) -> Formula {
+pub(super) fn translated(f: &Formula, dr: i64, dc: i64) -> Formula {
     let mut nf = f.clone();
     nf.expr.translate(dr, dc);
     nf
 }
 
-fn text_series(s: &str) -> Option<(String, i64, usize)> {
-    let digits: String = s
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
+/// Lower case, one character at a time (`str::to_lowercase` looks at a final sigma's neighbours, so what is found and
+/// what is replaced could differ).
+fn lower(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// `text` with every `query` replaced, whatever its case. Positions are kept in the original text: a lower-case copy
+/// can be longer or shorter (`İ` grows by a byte, `ẞ` shrinks), and cutting the text by the copy's positions took the
+/// wrong letters or none.
+fn replace_any_case(text: &str, query: &str, replacement: &str) -> String {
+    let query: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    // Each lower-case character with where its source character starts and ends.
+    let folded: Vec<(char, usize, usize)> = text
+        .char_indices()
+        .flat_map(|(i, c)| c.to_lowercase().map(move |l| (l, i, i + c.len_utf8())))
         .collect();
-    if digits.is_empty() || digits.len() > 15 {
-        return None;
+    let mut out = String::new();
+    let (mut from, mut i) = (0, 0);
+    while !query.is_empty() && i + query.len() <= folded.len() {
+        let end = i + query.len();
+        // Whole characters only: `i` is no match inside the two halves of `İ`.
+        let whole = (i == 0 || folded[i - 1].1 != folded[i].1)
+            && folded.get(end).is_none_or(|n| n.1 != folded[end - 1].1);
+        if whole && folded[i..end].iter().map(|f| f.0).eq(query.iter().copied()) {
+            out.push_str(&text[from..folded[i].1]);
+            out.push_str(replacement);
+            from = folded[end - 1].2;
+            i = end;
+        } else {
+            i += 1;
+        }
     }
-    let prefix = s[..s.len() - digits.len()].to_string();
-    Some((prefix, digits.parse().ok()?, digits.len()))
+    out.push_str(&text[from..]);
+    out
 }
 
 impl Workbook {
-    /// Fill `target` from `source` (the fill handle). The target normally extends the source.
-    pub fn fill(
-        &mut self,
-        sheet: SheetId,
-        source: Rect,
-        target: Rect,
-        mode: FillMode,
-    ) -> Result<EditOutcome, SheetError> {
-        let s = self
-            .sheet(sheet)
-            .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
-        if target.area() > 1_000_000 {
-            return Err(SheetError::TooLarge("fill area".into()));
-        }
-        let vertical = target.c0 >= source.c0
-            && target.c1 <= source.c1
-            && (target.r1 > source.r1 || target.r0 < source.r0);
-        let (sh, sw) = (source.rows() as i64, source.cols() as i64);
-        let mut ops = Vec::new();
-        // Series analysis per line (column for vertical fill, row otherwise).
-        let lines = if vertical {
-            source.cols()
-        } else {
-            source.rows()
-        };
-        let mut steps: Vec<Option<(f64, f64, bool)>> = Vec::new(); // (last value, step, from_end)
-        for i in 0..lines {
-            if mode != FillMode::Series {
-                steps.push(None);
-                continue;
-            }
-            let mut vals = Vec::new();
-            let len = if vertical {
-                source.rows()
-            } else {
-                source.cols()
-            };
-            for j in 0..len {
-                let (r, c) = if vertical {
-                    (source.r0 + j, source.c0 + i)
-                } else {
-                    (source.r0 + i, source.c0 + j)
-                };
-                match s.cell(r, c).map(|x| &x.input) {
-                    Some(CellInput::Value(Value::Number(n))) => vals.push(*n),
-                    _ => {
-                        vals.clear();
-                        break;
-                    }
-                }
-            }
-            if vals.is_empty() {
-                steps.push(None);
-            } else {
-                let step = if vals.len() == 1 {
-                    1.0
-                } else {
-                    (vals[vals.len() - 1] - vals[0]) / (vals.len() - 1) as f64
-                };
-                steps.push(Some((vals[0], step, false)));
-            }
-        }
-        for r in target.r0..=target.r1 {
-            for c in target.c0..=target.c1 {
-                if source.contains(r, c) {
-                    continue;
-                }
-                let sr = source.r0 as i64 + (r as i64 - source.r0 as i64).rem_euclid(sh);
-                let sc = source.c0 as i64 + (c as i64 - source.c0 as i64).rem_euclid(sw);
-                let (sr, sc) = (sr as u32, sc as u32);
-                let src = s.cell(sr, sc).cloned();
-                let line = if vertical {
-                    (c - source.c0) as usize
-                } else {
-                    (r - source.r0) as usize
-                };
-                let offset = if vertical {
-                    r as i64 - source.r0 as i64
-                } else {
-                    c as i64 - source.c0 as i64
-                };
-                let data = match src {
-                    None => None,
-                    Some(cell) => {
-                        let input = match (&cell.input, steps.get(line).copied().flatten()) {
-                            (CellInput::Value(Value::Number(_)), Some((first, step, _))) => {
-                                CellInput::Value(Value::number(first + step * offset as f64))
-                            }
-                            (CellInput::Value(Value::Text(t)), _) if mode == FillMode::Series => {
-                                match text_series(t) {
-                                    Some((prefix, n, width)) => {
-                                        let j = if vertical {
-                                            sr as i64 - source.r0 as i64
-                                        } else {
-                                            sc as i64 - source.c0 as i64
-                                        };
-                                        let len = if vertical { sh } else { sw };
-                                        let k = n + (offset - j) / len.max(1);
-                                        let num = if width > 1 {
-                                            format!("{:0width$}", k.max(0), width = width)
-                                        } else {
-                                            k.to_string()
-                                        };
-                                        CellInput::Value(Value::text(format!("{prefix}{num}")))
-                                    }
-                                    None => cell.input.clone(),
-                                }
-                            }
-                            (CellInput::Formula(f), _) => CellInput::Formula(Arc::new(translated(
-                                f,
-                                r as i64 - sr as i64,
-                                c as i64 - sc as i64,
-                            ))),
-                            _ => cell.input.clone(),
-                        };
-                        let value = match &input {
-                            CellInput::Value(v) => v.clone(),
-                            _ => Value::Empty,
-                        };
-                        Some(CellData {
-                            input,
-                            style: cell.style,
-                            value,
-                        })
-                    }
-                };
-                ops.push(Op::Cell {
-                    sheet,
-                    row: r,
-                    col: c,
-                    data,
-                });
-            }
-        }
-        self.transact("Fill", None, ops)
-    }
-
     /// Sort the rows of a rectangle by key columns. Formulas move with their rows.
+    ///
+    /// Whole rows of the table move, never a column out of its rows: a single cell sorts the table around it, and a
+    /// selection narrower than its table takes the table's other columns along. `only` sorts exactly the selected
+    /// columns. A heading row stays on top, whether or not the caller saw one.
     pub fn sort_range(
         &mut self,
         sheet: SheetId,
         rect: Rect,
         keys: &[SortKey],
         has_header: bool,
+        only: bool,
     ) -> Result<EditOutcome, SheetError> {
         let s = self
             .sheet(sheet)
             .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+        let key = keys.first().map_or(rect.c0, |k| k.col);
+        let (block, has_header) = self.sort_block(s, rect, key, has_header);
+        let rect = if only {
+            Rect {
+                c0: rect.c0,
+                c1: rect.c1.min(block.c1),
+                ..block
+            }
+        } else {
+            block
+        };
         if keys.is_empty() || keys.iter().any(|k| k.col < rect.c0 || k.col > rect.c1) {
             return Err(SheetError::Invalid(
                 "sort keys must be inside the range".into(),
@@ -391,7 +304,58 @@ impl Workbook {
                 });
             }
         }
-        self.transact("Sort", None, ops)
+        let mut out = self.transact("Sort", None, ops)?;
+        out.area = Some(Rect { r0, ..rect });
+        Ok(out)
+    }
+
+    /// The rows a sort moves for the cells `rect` (cut to the used area), and whether the first of them is a heading.
+    /// Whole columns mean their table: the longest one in the key column, so a title above it stays put.
+    fn sort_block(&self, s: &Sheet, rect: Rect, key: u32, has_header: bool) -> (Rect, bool) {
+        let (rows, cols) = s.extent();
+        if rows == 0 || rect.r0 >= rows || rect.c0 >= cols {
+            return (rect, has_header);
+        }
+        let used = Rect {
+            r1: rect.r1.min(rows - 1),
+            c1: rect.c1.min(cols - 1),
+            ..rect
+        };
+        if rect.r0 == rect.r1 && rect.c0 == rect.c1 {
+            let region = current_region(s, rect.r0, rect.c0);
+            return (region, self.looks_like_header(s, region));
+        }
+        let filled = |c: u32, r0: u32| (r0..=used.r1).find(|r| !s.value_at(*r, c).is_empty());
+        let whole = rect.r0 == 0 && rect.r1 == crate::limits::MAX_ROWS - 1;
+        let table = if whole {
+            let mut best: Option<Rect> = None;
+            let mut from = 0;
+            while let Some(r) = filled(key, from) {
+                let t = current_region(s, r, key);
+                if best.is_none_or(|b| t.rows() > b.rows()) {
+                    best = Some(t);
+                }
+                from = t.r1.max(r) + 1;
+            }
+            best
+        } else {
+            (used.c0..=used.c1)
+                .filter_map(|c| filled(c, used.r0).map(|r| (r, c)))
+                .min()
+                .map(|(r, c)| current_region(s, r, c))
+        };
+        let Some(table) = table else {
+            return (used, has_header);
+        };
+        let block = Rect {
+            r0: if whole { table.r0 } else { used.r0 },
+            r1: if whole { table.r1 } else { used.r1 },
+            c0: used.c0.min(table.c0),
+            c1: used.c1.max(table.c1),
+        };
+        // Selected from the top of the table: its first row may be a heading.
+        let heading = block.r0 == table.r0 && self.looks_like_header(s, table);
+        (block, has_header || heading)
     }
 
     /// Copy a rectangle.
@@ -402,9 +366,14 @@ impl Workbook {
         if rect.area() > 2_000_000 {
             return Err(SheetError::TooLarge("copy area".into()));
         }
+        // Rows a filter hides aren't copied: the person can't see them.
+        let hidden = self.hidden_rows(s);
+        let rows: Vec<u32> = (rect.r0..=rect.r1)
+            .filter(|r| !hidden.contains(*r))
+            .collect();
         let mut tsv = String::new();
         let mut html = String::from("<table>");
-        for r in rect.r0..=rect.r1 {
+        for &r in &rows {
             html.push_str("<tr>");
             for c in rect.c0..=rect.c1 {
                 let d = self.display(sheet, r, c);
@@ -417,27 +386,53 @@ impl Workbook {
                 html.push_str("</td>");
             }
             html.push_str("</tr>");
-            if r < rect.r1 {
+            if Some(&r) != rows.last() {
                 tsv.push('\n');
             }
         }
         html.push_str("</table>");
         let mut cells = Vec::new();
+        let compact = rows.len() < rect.rows() as usize;
+        let place = |r: u32| r - rect.r0 - hidden.count(rect.r0, r);
         s.for_each_cell(&rect, |r, c, cell| {
+            if hidden.contains(r) {
+                return;
+            }
             cells.push(ClipCell {
-                r: r - rect.r0,
+                r: place(r),
                 c: c - rect.c0,
-                input: Some(self.input_text(cell)).filter(|x| !x.is_empty()),
+                input: Some(self.input_text_raw(cell)).filter(|x| !x.is_empty()),
                 value: cell.shown().clone(),
                 style: Some(self.styles.get(cell.style).clone()).filter(|x| !x.is_default()),
             });
         });
         let clip = Clip {
             v: 1,
-            rows: rect.rows(),
+            rows: rows.len() as u32,
             cols: rect.cols(),
             origin: (rect.r0, rect.c0),
             cells,
+            merges: s
+                .merges
+                .iter()
+                .filter(|m| m.intersection(&rect) == Some(**m) && hidden.count(m.r0, m.r1) == 0)
+                .map(|m| Rect::new(place(m.r0), m.c0 - rect.c0, place(m.r1), m.c1 - rect.c0))
+                .collect(),
+            lists: s
+                .lists
+                .iter()
+                .filter_map(|l| {
+                    let r = l.rect.intersection(&rect)?;
+                    // (The rows of the block that show, so a list that lies between hidden rows stays in place.)
+                    let shown: Vec<u32> = (r.r0..=r.r1).filter(|r| !hidden.contains(*r)).collect();
+                    let (a, b) = (*shown.first()?, *shown.last()?);
+                    Some(ListSpec {
+                        rect: Rect::new(place(a), r.c0 - rect.c0, place(b), r.c1 - rect.c0),
+                        ..self.list_spec(l)
+                    })
+                })
+                .collect(),
+            from_rows: if compact { rows } else { Vec::new() },
         };
         Ok(CopyResult {
             tsv,
@@ -446,7 +441,50 @@ impl Workbook {
         })
     }
 
-    /// Paste at a position from an internal clip or TSV text.
+    /// Where copies of a pasted block of `rows` × `cols` go: once at `at`, or side by side over all of `over` (the
+    /// selected cells) when that is a whole number of blocks, as in Excel. A single row is not repeated into rows a
+    /// filter hides.
+    fn paste_places(
+        &self,
+        sheet: SheetId,
+        at: (u32, u32),
+        (rows, cols): (u32, u32),
+        over: Option<Rect>,
+    ) -> (Vec<(u32, u32)>, Rect) {
+        let end = |a: u32, n: u32| a.saturating_add(n - 1);
+        let once = (
+            vec![at],
+            Rect::new(at.0, at.1, end(at.0, rows), end(at.1, cols)),
+        );
+        let Some(over) = over else {
+            return once;
+        };
+        let bigger = over.rows() > rows || over.cols() > cols;
+        let whole = over.rows().is_multiple_of(rows) && over.cols().is_multiple_of(cols);
+        if (over.r0, over.c0) != at || !bigger || !whole || over.area() > MAX_REPEATED_PASTE {
+            return once;
+        }
+        let hidden = self
+            .sheet(sheet)
+            .map(|s| self.hidden_rows(s))
+            .unwrap_or_default();
+        if rows > 1 && hidden.count(over.r0, over.r1) > 0 {
+            return once;
+        }
+        let places = (over.r0..=over.r1)
+            .step_by(rows as usize)
+            .filter(|r| !hidden.contains(*r))
+            .flat_map(|r| {
+                (over.c0..=over.c1)
+                    .step_by(cols as usize)
+                    .map(move |c| (r, c))
+            })
+            .collect();
+        (places, over)
+    }
+
+    /// Paste at a position from an internal clip or TSV text. `over`: the selected cells, which the block repeats to
+    /// fill when it fits them a whole number of times.
     pub fn paste(
         &mut self,
         sheet: SheetId,
@@ -454,32 +492,88 @@ impl Workbook {
         clip: Option<&str>,
         tsv: Option<&str>,
         mode: PasteMode,
+        over: Option<Rect>,
     ) -> Result<EditOutcome, SheetError> {
         if self.sheet(sheet).is_none() {
             return Err(SheetError::NotFound(format!("sheet {sheet}")));
         }
         let mut ops = Vec::new();
+        let mut area = None;
         if let Some(c) = clip.and_then(|c| serde_json::from_str::<Clip>(c).ok()) {
-            let dr = at.0 as i64 - c.origin.0 as i64;
-            let dc = at.1 as i64 - c.origin.1 as i64;
-            let target = Rect::new(at.0, at.1, at.0 + c.rows - 1, at.1 + c.cols - 1);
-            Self::check_coord(target.r1, target.c1)?;
+            if c.rows == 0 || c.cols == 0 {
+                return self.transact("Paste", None, vec![]);
+            }
+            let (places, all) = self.paste_places(sheet, at, (c.rows, c.cols), over);
+            Self::check_coord(all.r1, all.c1)?;
+            area = Some(all);
+            // Each formula moves from its own row (a filter may have left out rows between them).
+            let from_row = |i: u32| {
+                c.from_rows
+                    .get(i as usize)
+                    .copied()
+                    .unwrap_or(c.origin.0.saturating_add(i))
+            };
+            let end = |a: u32, n: u32| a.saturating_add(n - 1);
             // Clear the target area first for "all" pastes (cells absent from the clip are blank).
             if mode == PasteMode::All {
                 let s = self
                     .sheet(sheet)
                     .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
-                s.for_each_cell(&target, |r, cc, _| {
-                    ops.push(Op::Cell {
-                        sheet,
-                        row: r,
-                        col: cc,
-                        data: None,
-                    })
-                });
+                let mut merges = s.merges.clone();
+                let mut lists = s.lists.clone();
+                for &p in &places {
+                    let target = Rect::new(p.0, p.1, end(p.0, c.rows), end(p.1, c.cols));
+                    if !lists.is_empty() || !c.lists.is_empty() {
+                        lists = super::lists::cleared(&lists, &target);
+                        lists.extend(c.lists.iter().filter_map(|l| {
+                            let rect = Rect::new(
+                                p.0.checked_add(l.rect.r0)?,
+                                p.1.checked_add(l.rect.c0)?,
+                                p.0.checked_add(l.rect.r1)?,
+                                p.1.checked_add(l.rect.c1)?,
+                            )
+                            .intersection(&target)?;
+                            self.list_from_spec(sheet, &ListSpec { rect, ..l.clone() })
+                                .ok()
+                        }));
+                    }
+                    s.for_each_cell(&target, |r, cc, _| {
+                        ops.push(Op::Cell {
+                            sheet,
+                            row: r,
+                            col: cc,
+                            data: None,
+                        })
+                    });
+                    merges.retain(|m| !m.intersects(&target));
+                    merges.extend(c.merges.iter().filter_map(|m| {
+                        let moved = Rect::new(
+                            p.0.checked_add(m.r0)?,
+                            p.1.checked_add(m.c0)?,
+                            p.0.checked_add(m.r1)?,
+                            p.1.checked_add(m.c1)?,
+                        );
+                        (moved.intersection(&target) == Some(moved)).then_some(moved)
+                    }));
+                }
+                let lists = super::lists::joined(lists);
+                if lists != s.lists && lists.len() <= super::lists::MAX_LISTS {
+                    ops.push(Op::Lists { sheet, lists });
+                }
+                if merges != s.merges {
+                    ops.push(Op::Merges { sheet, merges });
+                }
             }
-            for cell in c.cells {
-                let (r, col) = (at.0 + cell.r, at.1 + cell.c);
+            for (&(r0, c0), cell) in places
+                .iter()
+                .flat_map(|p| c.cells.iter().map(move |cell| (p, cell)))
+            {
+                if cell.r >= c.rows || cell.c >= c.cols {
+                    continue;
+                }
+                let (r, col) = (r0 + cell.r, c0 + cell.c);
+                let dr = i64::from(r) - i64::from(from_row(cell.r));
+                let dc = i64::from(c0) - i64::from(c.origin.1);
                 let existing = self.sheet(sheet).and_then(|s| s.cell(r, col)).cloned();
                 let style_id = match (&cell.style, mode) {
                     (_, PasteMode::Values | PasteMode::Formulas) => {
@@ -497,7 +591,7 @@ impl Workbook {
                     PasteMode::All | PasteMode::Formulas => match cell
                         .input
                         .as_deref()
-                        .map(|t| parse_input(t, self.calc.date1904))
+                        .map(|t| parse_input_with(t, self.date_rules()))
                     {
                         Some(ParsedInput::Formula(src)) => match self.compile(&src) {
                             Ok(f) => CellInput::Formula(Arc::new(translated(&f, dr, dc))),
@@ -530,17 +624,46 @@ impl Workbook {
             if total > 2_000_000 {
                 return Err(SheetError::TooLarge("paste".into()));
             }
-            for (i, row) in rows.iter().enumerate() {
+            // ZIP codes and long numbers keep their digits, and a column of dates is read in one order.
+            let mut columns = ColumnRules::default();
+            for row in &rows {
+                columns.note(row);
+            }
+            let dates = self.date_rules();
+            let width = rows.iter().map(Vec::len).max().unwrap_or(0) as u32;
+            if rows.is_empty() || width == 0 {
+                return self.transact("Paste", None, vec![]);
+            }
+            let (places, all) = self.paste_places(sheet, at, (rows.len() as u32, width), over);
+            area = Some(all);
+            for (&(r0, c0), (i, row)) in places
+                .iter()
+                .flat_map(|p| rows.iter().enumerate().map(move |row| (p, row)))
+            {
                 for (j, text) in row.iter().enumerate() {
-                    let (r, c) = (at.0 + i as u32, at.1 + j as u32);
+                    let (r, c) = (r0.saturating_add(i as u32), c0.saturating_add(j as u32));
                     Self::check_coord(r, c)?;
                     let input = if text.is_empty() {
                         None
                     } else {
                         Some(text.as_str())
                     };
+                    let read = if columns.is_code(j, text) {
+                        let style = self
+                            .sheet(sheet)
+                            .and_then(|s| s.cell(r, c))
+                            .map_or(0, |x| x.style);
+                        let value = Value::text(text.trim());
+                        Ok(Some(CellData {
+                            input: CellInput::Value(value.clone()),
+                            style,
+                            value,
+                        }))
+                    } else {
+                        self.cell_data_by_rules(sheet, r, c, input, columns.dates(j, dates))
+                    };
                     // Pasted text is data: a leading '=' is treated as a formula only in formula mode.
-                    let data = match self.cell_data_for_input(sheet, r, c, input) {
+                    let data = match read {
                         Ok(d) => d,
                         Err(_) => Some(CellData {
                             input: CellInput::Value(Value::text(text)),
@@ -560,7 +683,9 @@ impl Workbook {
                 }
             }
         }
-        self.transact("Paste", None, ops)
+        let mut out = self.transact("Paste", None, ops)?;
+        out.area = area;
+        Ok(out)
     }
 
     /// Find cells across the workbook.
@@ -578,7 +703,7 @@ impl Workbook {
         let q = if match_case {
             query.to_string()
         } else {
-            query.to_lowercase()
+            lower(query)
         };
         for s in &self.sheets {
             let mut hits: Vec<(u32, u32)> = Vec::new();
@@ -592,11 +717,7 @@ impl Workbook {
                     } else {
                         self.format_display(cell.shown(), cell.style)
                     };
-                    let t = if match_case {
-                        text
-                    } else {
-                        text.to_lowercase()
-                    };
+                    let t = if match_case { text } else { lower(&text) };
                     if (whole_cell && t == q) || (!whole_cell && t.contains(&q)) {
                         hits.push((r, c));
                     }
@@ -634,19 +755,11 @@ impl Workbook {
             } else if match_case {
                 text.replace(query, replacement)
             } else {
-                let lower = text.to_lowercase();
-                let ql = query.to_lowercase();
-                let mut out = String::new();
-                let mut i = 0;
-                while let Some(p) = lower[i..].find(&ql) {
-                    out.push_str(&text[i..i + p]);
-                    out.push_str(replacement);
-                    i += p + ql.len();
-                }
-                out.push_str(&text[i..]);
-                out
+                replace_any_case(&text, query, replacement)
             };
             if new != text {
+                // A percent cell shows and takes percentages: 5% with 5 → 7 is 7%, not 700%.
+                let new = self.percent_entry(cell.style, &new).into_owned();
                 edits.push((sid, r, c, new));
             }
         }
@@ -892,12 +1005,5 @@ mod tests {
         );
         assert_eq!(parse_tsv("\"x\ty\"\tz\r\n"), vec![vec!["x\ty", "z"]]);
         assert_eq!(parse_tsv("\"say \"\"hi\"\"\""), vec![vec!["say \"hi\""]]);
-    }
-
-    #[test]
-    fn text_series_parse() {
-        assert_eq!(text_series("Item 9"), Some(("Item ".into(), 9, 1)));
-        assert_eq!(text_series("Q007"), Some(("Q".into(), 7, 3)));
-        assert_eq!(text_series("abc"), None);
     }
 }

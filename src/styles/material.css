@@ -1,179 +1,150 @@
 /*
- * Ultra Note Design Language v3 — "Paper, ink and keys" (docs/DESIGN.md §3–§4).
- * v2's material vocabulary survives as NAMES only (features reference --panel-*, --well-*, --slab-*, --glass-* …);
- * every value now resolves to the v3 rules:
+ * Ultranote materials: docs/design/LOOK.md §3 and §6. Light comes from above, and there are three states of matter:
  *
- *   paper   surfaces are flat. No grain, halo, gradient wash, edge light, specular, sheen, tilt or glow.
- *   ink     one ink colour does text, links, focus, selection, checked fills and the chart line.
- *   keys    the only raised objects: the ink key (primary action, ≤ 1 per view), the paper key (secondary buttons),
- *           Kbd hints and the thumbs of switches / segmented / sliders. A key has a quiet bevel (1px ring + 1–1.5px
- *           bottom edge + 1px contact shadow) and presses in 0.5px on :active. No pseudo-element layers.
- *   float   menus and popovers (E2) and dialogs, palette, toasts (E3) get a 1px warm ring plus a soft layer. Opaque.
+ *   well     cut in: what you type into, grooves, slots, and anything that is done
+ *   raised   stands proud: what you press, and the one current item of a list
+ *   float    menus, dialogs, the palette, toasts and dragged things: opaque, the only big shadow
  *
- *   .slab        a key (buttons, chips)              .keycap      a Kbd chip (flat outline, 1px bottom edge)
- *   .well        a flat field / bed (inputs, tracks) .panel       a quiet container: hairline, no shadow; never nested
- *   .glass-1/2/3 opaque floating layers / scrim      .groove-h/v  a 1px hairline
- *   .dome        a paper thumb                       .canvas-halo the canvas colour (no halo)
+ *   .slab        a key (buttons)                         .keycap      a shortcut hint (plain quiet text)
+ *   .well        a field or a bed                        .panel       a raised neutral container; never nested
+ *   .layer-1/2/3 floating layers / scrim                 .groove-h/v  a hairline
+ *   .raised / .sheet / .pressed                          the edges on their own, for feature code
+ * Older names (--panel-*, --well-*, --slab-*, --glass-*, .glass-*) resolve to the same values.
  * Imported by index.css right after tokens.css.
  */
 
-/* ════════ Material tokens · light (default) ════════ */
 :root {
-  /* panel: a flat sheet of paper */
+  /* the sheet and quiet containers */
   --panel-top: var(--bg-canvas);
   --panel-bot: var(--bg-canvas);
-  --panel-rim: var(--border);
+  --panel-rim: var(--line-strong);
   --panel-hl: transparent;
   --panel-lo: transparent;
   --panel-shadow: 0 0 0 0 transparent;
-  --panel-raise: var(--elev-2);
+  --panel-raise: var(--edge-float);
   --grain-op: 0;
   --grain-blend: normal;
   --edge-light: transparent;
   --specular: transparent;
 
-  /* well: a flat field. Inputs draw a hairline, tracks and beds a surface fill */
-  --well-bg: var(--bg-surface-2);
+  /* well */
+  --well-bg: var(--bg-well);
   --well-in: transparent;
-  --well-rim: var(--border);
+  --well-rim: var(--line-strong);
   --well-lip: transparent;
   --well-rim-state: var(--border-strong);
 
   /* groove: a hairline */
-  --groove-dark: var(--border);
+  --groove-dark: var(--line);
   --groove-lite: transparent;
 
-  /* secondary key: paper */
-  --slab-s-face-a: var(--key-paper);
-  --slab-s-face-b: var(--key-paper);
+  /* the neutral key: raised */
+  --slab-s-face-a: var(--bg-raised);
+  --slab-s-face-b: var(--bg-raised);
   --slab-s-hl: transparent;
-  --slab-s-lo: var(--key-paper-edge);
-  --slab-s-rim: var(--key-paper-ring);
-  --slab-s-side-a: var(--key-paper-edge);
-  --slab-s-side-b: var(--key-paper-edge);
+  --slab-s-lo: transparent;
+  --slab-s-rim: var(--line-strong);
+  --slab-s-side-a: transparent;
+  --slab-s-side-b: transparent;
   --slab-s-side-rim: transparent;
-  --slab-s-contact: var(--key-paper-drop);
+  --slab-s-contact: transparent;
   --slab-s-ambient: transparent;
   --slab-s-fg: var(--text-primary);
   --slab-s-press: none;
   --slab-s-hover: none;
 
-  /* primary key: ink */
-  --slab-p-face-a: var(--key-ink-a);
-  --slab-p-face-b: var(--key-ink-b);
+  /* the accent key: one per screen */
+  --slab-p-face-a: var(--accent-solid);
+  --slab-p-face-b: var(--accent-solid);
   --slab-p-hl: transparent;
-  --slab-p-lo: var(--key-ink-edge);
+  --slab-p-lo: transparent;
   --slab-p-rim: transparent;
-  --slab-p-side-a: var(--key-ink-edge);
-  --slab-p-side-b: var(--key-ink-edge);
+  --slab-p-side-a: transparent;
+  --slab-p-side-b: transparent;
   --slab-p-side-rim: transparent;
-  --slab-p-contact: var(--key-ink-drop);
+  --slab-p-contact: transparent;
   --slab-p-ambient: transparent;
-  --slab-p-fg: var(--key-ink-fg);
+  --slab-p-fg: var(--accent-contrast);
   --slab-p-press: none;
   --slab-p-hover: none;
   --slab-p-sheen: transparent;
 
-  /* destructive key: loss ink, flat face */
+  /* the destructive key: coral */
   --slab-d-face-a: var(--btn-destructive);
   --slab-d-face-b: var(--btn-destructive);
   --slab-d-hl: transparent;
-  --slab-d-lo: rgba(0, 0, 0, 0.28);
+  --slab-d-lo: transparent;
   --slab-d-rim: transparent;
-  --slab-d-side-a: rgba(0, 0, 0, 0.28);
-  --slab-d-side-b: rgba(0, 0, 0, 0.28);
+  --slab-d-side-a: transparent;
+  --slab-d-side-b: transparent;
   --slab-d-side-rim: transparent;
-  --slab-d-contact: rgba(60, 10, 0, 0.2);
+  --slab-d-contact: transparent;
   --slab-d-ambient: transparent;
-  --slab-d-fg: #fdfdfc;
+  --slab-d-fg: var(--btn-destructive-fg);
   --slab-d-press: none;
 
-  /* ghost / plate states: ink washes */
+  /* plain text buttons: an ink wash */
   --ghost-hover: var(--state-hover);
   --ghost-press: var(--state-active);
 
-  /* thumbs (paper) and lit fills (ink) */
-  --thumb-a: var(--key-paper);
-  --thumb-b: var(--key-paper);
-  --thumb-off-a: var(--key-paper);
-  --thumb-off-b: var(--key-paper);
-  --lit-a: var(--text-primary);
-  --lit-b: var(--text-primary);
-  --lit-fg: var(--bg-canvas);
+  /* thumbs, and lit fills (a tick, a switch that is on): the accent */
+  --thumb-a: var(--thumb);
+  --thumb-b: var(--thumb);
+  --thumb-off-a: var(--thumb);
+  --thumb-off-b: var(--thumb);
+  --lit-a: var(--accent-solid);
+  --lit-b: var(--accent-solid);
+  --lit-fg: var(--accent-contrast);
   --lit-glow: transparent;
-  --switch-track: var(--bg-surface-3);
-  --dome-shadow: 0 0 0 1px var(--key-paper-ring), 0 1px 1px var(--key-paper-drop);
-  /* split key (.slab-split): the ink face and edge on the wrapper, so the pair reads as one key */
-  --key-ink-face: linear-gradient(180deg, var(--slab-p-face-a), var(--slab-p-face-b));
-  --key-ink-split-shadow: inset 0 -1.5px 0 var(--slab-p-lo), 0 1px 1px var(--slab-p-contact);
+  --switch-track: var(--switch-off);
+  --dome-shadow: var(--thumb-shadow);
+  --key-ink-face: var(--accent-solid);
+  --key-ink-split-shadow: var(--edge-accent);
 
-  /* floating layers: opaque paper with a warm ring. No backdrop blur at rest. */
+  /* floating layers: opaque, no backdrop blur */
   --glass-fill-a: var(--bg-overlay);
   --glass-fill-b: var(--bg-overlay);
   --glass-solid: var(--bg-overlay);
   --glass-blur: none;
   --glass-blur-1: none;
-  --glass-shadow: var(--elev-3);
-  --glass-1-shadow: var(--elev-2);
+  --glass-shadow: var(--edge-float);
+  --glass-1-shadow: var(--edge-float);
   --glass-rim: transparent;
   --chart-tip-fill: var(--bg-overlay);
 
-  /* focus: 2px ink at ~50% */
+  /* focus: 2px accent, always visible */
   --ring: var(--accent-ring);
-  --ring-halo: transparent;
+  --ring-halo: var(--accent-soft);
 
-  /* glows are retired; the names resolve to nothing */
+  /* no glows; the names resolve to nothing */
   --glow-loss: 0 0 0 0 transparent;
   --glow-gain: 0 0 0 0 transparent;
   --glow-pool: 0 0 0 0 transparent;
 
-  /* charts: one ink line on nothing */
-  --chart-line: var(--text-primary);
-  --chart-fill-top: transparent;
+  /* charts: a 2.25px accent line over a 9% flat fill (src/charts) */
+  --chart-line: var(--accent-solid);
+  --chart-fill-top: color-mix(in srgb, var(--accent-solid) 9%, transparent);
 
-  /* canvas: just paper */
   --canvas-bg: var(--bg-canvas);
   --halo-tint: transparent;
-}
-
-/* dark / midnight: the same rules on warm graphite. Only values that differ from the derived ones are set here. */
-:root[data-theme="dark"],
-:root[data-theme="midnight"] {
-  --slab-d-fg: #1a1a19;
-  --slab-d-lo: rgba(0, 0, 0, 0.3);
-  --slab-d-side-b: rgba(0, 0, 0, 0.3);
-  --slab-d-contact: rgba(0, 0, 0, 0.5);
-  --lit-fg: var(--bg-canvas);
-  --scrim: rgba(0, 0, 0, 0.56);
-}
-
-/* Accents: only the primary key, checked fills, focus and selection re-derive (links and chart lines stay ink) */
-:root[data-accent]:not([data-accent="graphite"]) {
-  --key-ink-a: color-mix(in oklab, var(--accent-solid) 88%, white);
-  --key-ink-b: var(--accent-solid);
-  --key-ink-fg: var(--accent-contrast);
-  --lit-a: var(--accent-solid);
-  --lit-b: var(--accent-solid);
-  --lit-fg: var(--accent-contrast);
-  --ring: var(--accent-ring);
 }
 
 /* ════════ Motion curves: no overshoot outside the three C3 moments (register.ts). Names kept for features. ════════ */
 :root {
   --spring-release: var(--ease-out);
-  --dur-release: 120ms;
+  --dur-release: 90ms;
   --spring-thumb: var(--ease-out);
   --dur-thumb: 140ms;
   --spring-pop: var(--ease-out);
   --dur-pop: 160ms;
   --spring-glide: var(--ease-out);
-  --dur-glide: 160ms;
+  --dur-glide: 140ms;
   --spring-settle: var(--ease-out);
   --dur-settle: 200ms;
   --spring-morph: var(--ease-out);
   --dur-morph: 220ms;
   --spring-roll: var(--ease-out);
-  --dur-roll: 300ms;
+  --dur-roll: 200ms;
   --spring-magnet: var(--ease-out);
   --dur-magnet: 0ms;
 }
@@ -186,263 +157,259 @@
   --slab-s-rim: var(--border-strong);
   --key-paper-ring: var(--border-strong);
   --groove-dark: var(--border-strong);
-  --ring: var(--accent-ring);
-}
-
-/* Glass off: kept for the WebKitGTK probe (glassProbe.ts). v3 has no backdrop blur, so this only guarantees it. */
-:root[data-glass="off"] * {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
    RECIPES
    ════════════════════════════════════════════════════════════════════════════ */
 
-/* ── key (.slab). Face on the element itself; no ::before / ::after. Press = 0.5px travel, edge collapses in 60ms;
-   release 100ms ease-out, no overshoot. Feature CSS may still set --fa/--fb/--fg/--edge; they are honoured. ── */
+/* ── key (.slab). At rest it stands proud; hover lightens the face at once and fades in 160ms; pressed, the light goes and
+   it sits down (90ms, scale .985). --face / --face-hover / --face-press and --edge-up / --edge-down are the whole recipe;
+   feature CSS may still set --fa / --fg, they are honoured. ── */
 .slab {
-  --edge: 1px;
-  --fa: var(--slab-s-face-a);
-  --fb: var(--slab-s-face-b);
-  --rim: var(--slab-s-rim);
-  --lo: var(--slab-s-lo);
-  --contact: var(--slab-s-contact);
-  --fg: var(--slab-s-fg);
-  --sa: var(--slab-s-side-a);
-  --sb: var(--slab-s-side-b);
-  --srim: transparent;
-  --amb: transparent;
-  --pool: 0 0 0 0 transparent;
-  --key-shadow: inset 0 0 0 1px var(--rim), inset 0 calc(var(--edge) * -1) 0 var(--lo), 0 1px 1px var(--contact);
-  --key-shadow-down: inset 0 0 0 1px var(--rim), 0 0 0 0 transparent;
+  --fa: var(--bg-raised);
+  --fb: var(--fa);
+  --fg: var(--text-primary);
+  --face-hover: var(--bg-raised-hover);
+  --face-press: var(--bg-raised-press);
+  --edge-up: var(--edge-raised);
+  --edge-down: var(--edge-pressed);
+  --key-shadow: var(--edge-up);
+  --key-shadow-down: var(--edge-down);
   position: relative;
   border: 0;
   color: var(--fg);
-  background: var(--fa);
-  box-shadow: var(--key-shadow);
-  transform: translateY(0);
+  background-color: var(--fa);
+  box-shadow: var(--edge-up);
+  transform: none;
   transition:
-    transform 100ms var(--ease-out),
-    box-shadow 100ms var(--ease-out),
+    transform var(--dur-release) var(--ease-out),
+    box-shadow var(--dur-release) var(--ease-out),
     background-color var(--dur-hover-out) var(--ease-out),
     color var(--dur-hover-out) var(--ease-out);
-  outline: 2px solid transparent;
-  outline-offset: var(--focus-offset);
 }
 .slab:is(.slab-primary, [data-variant="primary"]) {
-  --fa: var(--slab-p-face-a);
-  --fb: var(--slab-p-face-b);
-  --rim: transparent;
-  --lo: var(--slab-p-lo);
-  --contact: var(--slab-p-contact);
-  --fg: var(--slab-p-fg);
-  --edge: 1.5px;
-  background: linear-gradient(180deg, var(--fa), var(--fb));
-}
-/* split key: a primary action plus its menu chevron are ONE ink key — one face, one bottom edge, one contact shadow,
-   a hairline between the halves. Opt in with `.slab-split` on the wrapper; two abutting primary keys in one parent
-   are treated the same way, so a pair never renders as two raised ink keys. The halves are flat (no face, no
-   shadow); hovering a half washes it, pressing either half (or opening its menu) presses the whole key. */
-:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])) {
-  display: inline-flex;
-  align-items: stretch;
-  border-radius: var(--radius-sm);
-  background: var(--key-ink-face);
-  box-shadow: var(--key-ink-split-shadow);
-  transform: translateY(0);
-  transition:
-    transform 100ms var(--ease-out),
-    box-shadow 100ms var(--ease-out);
-}
-:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])):has(> .slab:not(:disabled):active, > .slab[data-pressing], > .slab[data-state="open"]) {
-  transform: translateY(0.5px);
-  box-shadow: none;
-  transition-duration: 60ms;
-  transition-timing-function: var(--ease-press);
-}
-:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])) > .slab {
-  --fg: var(--slab-p-fg);
-  background: transparent;
-  box-shadow: none;
-  transform: none;
-}
-:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])) > .slab:first-child {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])) > .slab + .slab {
-  margin-left: 0;
-  border-left: 1px solid color-mix(in oklab, var(--slab-p-fg) 22%, transparent);
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-}
-:is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])) > .slab:is(:not(:disabled):hover, [data-force="hover"], [data-state="open"]) {
-  background: color-mix(in oklab, var(--slab-p-fg) 8%, transparent);
-  box-shadow: none;
-  transform: none;
+  --fa: var(--accent-solid);
+  --fg: var(--accent-contrast);
+  --face-hover: var(--accent-solid-hover);
+  --face-press: var(--accent-solid-press);
+  --edge-up: var(--edge-accent);
+  --edge-down: var(--edge-accent-press);
 }
 .slab:is(.slab-danger, [data-variant="destructive"]) {
-  --fa: var(--slab-d-face-a);
-  --rim: transparent;
-  --lo: var(--slab-d-lo);
-  --contact: var(--slab-d-contact);
-  --fg: var(--slab-d-fg);
-  --edge: 1.5px;
+  --fa: var(--btn-destructive);
+  --fg: var(--btn-destructive-fg);
+  --face-hover: var(--btn-destructive-hover);
+  --face-press: var(--btn-destructive-press);
+  --edge-up: var(--edge-accent);
+  --edge-down: var(--edge-accent-press);
 }
 .slab:is(.slab-soft, [data-variant="soft"]) {
   --fa: var(--accent-soft);
-  --rim: transparent;
-  --lo: transparent;
-  --contact: transparent;
   --fg: var(--accent-text);
-  box-shadow: none;
+  --face-hover: var(--accent-soft-hover);
+  --face-press: var(--accent-soft-press);
+  --edge-up: none;
+  --edge-down: none;
 }
-/* ghost: no key at rest; an ink wash comes in at 0ms and goes out over 120ms */
+/* ghost: plain text until the pointer is on it */
 .slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]) {
   --fa: transparent;
   --fg: var(--text-secondary);
-  --plate: var(--ghost-hover);
-  --plate-press: var(--ghost-press);
-  background: var(--fa);
-  box-shadow: none;
+  --face-hover: var(--state-hover);
+  --face-press: var(--state-active);
+  --edge-up: none;
+  --edge-down: none;
 }
 .slab[data-variant="destructive-ghost"] {
   --fg: var(--loss-text);
-  --plate: var(--loss-soft);
-  --plate-press: color-mix(in oklab, var(--loss) 16%, transparent);
+  --face-hover: var(--loss-soft);
+  --face-press: color-mix(in srgb, var(--loss) 26%, transparent);
 }
 .slab::before,
 .slab::after {
   content: none;
 }
 
-/* hover: instant wash (C0), never a lift */
 .slab:not(:disabled):not([aria-disabled="true"]):hover,
 .slab[data-force="hover"] {
-  background-color: color-mix(in oklab, var(--fa), var(--text-primary) 4%);
-  transition-duration: 100ms, 100ms, 0ms, 0ms;
+  background-color: var(--face-hover);
+  transition-duration: var(--dur-release), var(--dur-release), var(--dur-hover), var(--dur-hover);
 }
-.slab:is([data-variant="primary"], .slab-primary):not(:disabled):not([aria-disabled="true"]):hover,
-.slab:is([data-variant="primary"], .slab-primary)[data-force="hover"] {
-  background: linear-gradient(180deg, color-mix(in oklab, var(--fa), white 6%), var(--fb));
-}
-.slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]):is(:not(:disabled):hover, [data-force="hover"]) {
-  background-color: var(--plate);
+.slab:is(.slab-ghost, [data-variant="ghost"]):is(:not(:disabled):hover, [data-force="hover"]) {
   --fg: var(--text-primary);
 }
-.slab[data-variant="destructive-ghost"]:not(:disabled):hover { --fg: var(--loss-text); }
 
-/* press: 0.5px travel, the bottom edge collapses in 60ms */
 .slab:not(:disabled):not([aria-disabled="true"]):active,
 .slab[data-pressing] {
-  transform: translateY(0.5px);
-  box-shadow: var(--key-shadow-down);
-  transition-duration: 60ms, 60ms, 0ms, 0ms;
+  transform: scale(var(--press-scale));
+  background-color: var(--face-press);
+  box-shadow: var(--edge-down);
+  transition-duration: var(--dur-press), var(--dur-press), 0ms, 0ms;
   transition-timing-function: var(--ease-press);
 }
-.slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"], .slab-soft, [data-variant="soft"]):is(:not(:disabled):active, [data-pressing]) {
-  transform: none;
-  box-shadow: none;
-  background-color: var(--plate-press, var(--accent-soft-press));
-}
-/* latched (toolbars, toggles): the key sits down; a ghost holds its press wash */
+/* latched (an open menu's button, a toggle that is on): it stays down */
 .slab:is([data-active], [aria-pressed="true"], [data-state="on"], [data-state="open"], .slab-latched) {
-  transform: translateY(0.5px);
-  box-shadow: var(--key-shadow-down);
+  background-color: var(--face-press);
+  box-shadow: var(--edge-down);
 }
 .slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]):is([data-active], [aria-pressed="true"], [data-state="on"], [data-state="open"], .slab-latched) {
-  transform: none;
-  box-shadow: none;
-  background-color: var(--plate-press);
+  background-color: var(--state-selected);
   --fg: var(--text-primary);
 }
 
-/* focus: 2px ink ring, 1px out */
+/* focus: 2px accent, 2px out */
 .slab:focus-visible,
 .slab[data-force="focus"] {
-  outline-color: var(--ring);
+  outline: var(--focus-width) solid var(--ring);
+  outline-offset: var(--focus-offset);
 }
 
-/* disabled: flat, quiet */
+/* disabled: no light on it, only its outline */
 .slab:is(:disabled, [aria-disabled="true"]) {
   color: var(--text-disabled);
-  box-shadow: inset 0 0 0 1px var(--border);
-  background: var(--bg-surface-2);
-  transform: translateY(0); /* same value as the live key: enabling it is a colour change, never a transform transition */
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  transform: none; /* same value as the live key: enabling it is a colour change, never a transform transition */
 }
-.slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"]):is(:disabled, [aria-disabled="true"]) {
-  background: transparent;
+.slab:is(.slab-ghost, [data-variant="ghost"], [data-variant="destructive-ghost"], .slab-soft, [data-variant="soft"]):is(:disabled, [aria-disabled="true"]) {
   box-shadow: none;
 }
 
-/* ── Kbd chip (.keycap): flat outlined, 1px bottom edge; depresses only when its shortcut actually fires ── */
+/* split key: an accent action plus its menu chevron are ONE key: one face, one edge, a hairline between the halves. Opt in
+   with `.slab-split` on the wrapper (databases' New button, `.edb-new`, is one). The halves are flat; hovering a half
+   lightens it, pressing either half (or opening its menu) presses the whole key. */
+:is(.slab-split, .edb-new) {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: var(--radius-md);
+  background: var(--accent-solid);
+  box-shadow: var(--edge-accent);
+  transform: none;
+  transition:
+    transform var(--dur-release) var(--ease-out),
+    box-shadow var(--dur-release) var(--ease-out);
+}
+:is(.slab-split, .edb-new):has(> .slab:not(:disabled):active, > .slab[data-pressing]) {
+  transform: scale(var(--press-scale));
+  box-shadow: var(--edge-accent-press);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
+}
+:is(.slab-split, .edb-new):has(> .slab[data-state="open"]) { box-shadow: var(--edge-accent-press); }
+:is(.slab-split, .edb-new) > .slab {
+  --fg: var(--accent-contrast);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+:is(.slab-split, .edb-new) > .slab:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+:is(.slab-split, .edb-new) > .slab + .slab {
+  margin-left: 0;
+  border-left: 1px solid color-mix(in srgb, var(--accent-contrast) 22%, transparent);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+:is(.slab-split, .edb-new) > .slab:is(:not(:disabled):hover, [data-force="hover"], [data-state="open"]) {
+  background: var(--accent-solid-hover);
+  box-shadow: none;
+  transform: none;
+}
+
+/* ── Shortcut hint (.keycap): quiet text everywhere, never a box. Goes down only when its shortcut fires. ── */
 .keycap {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: 4px;
-  font: 500 11px/1 var(--font-ui);
-  color: var(--text-secondary);
-  background: var(--kbd-bg);
-  /* a 1px ring with a darker 1px bottom edge, drawn as a border (no shadow layer) */
-  border: 1px solid var(--border-field);
-  border-bottom-color: var(--border-field-hover);
-  transform: translateY(0);
-  transition: transform 100ms var(--ease-out), border-color 100ms var(--ease-out);
+  min-width: 12px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 400 calc(12rem / 14)/calc(16 / 12) var(--font-ui);
+  color: var(--text-tertiary);
+  transform: none;
+  transition: transform var(--dur-release) var(--ease-out), color var(--dur-release) var(--ease-out);
 }
 .keycap::before,
 .keycap::after {
   content: none;
 }
 .keycap[data-down] {
-  transform: translateY(0.5px);
-  border-bottom-color: var(--border-field);
-  transition-duration: 40ms;
+  transform: scale(var(--press-scale));
+  color: var(--text-primary);
+  transition-duration: var(--dur-press); /* motion: kbdPress */
 }
 
-/* ── well: a flat field / bed ── */
+/* ── well: cut into the surface ── */
 .well {
-  background: var(--well-bg);
-  box-shadow: none;
-  transition: box-shadow var(--dur-hover-out) var(--ease-out), background-color var(--dur-hover-out) var(--ease-out);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+  transition: box-shadow var(--dur-press) var(--ease-out);
 }
 .well:not([data-static]):focus-within {
-  box-shadow: 0 0 0 2px var(--ring);
+  background: var(--bg-field);
+  box-shadow: var(--edge-focus);
 }
 .well:is([aria-invalid="true"], [data-invalid]) {
-  box-shadow: inset 0 0 0 1px var(--loss);
+  box-shadow: inset 0 0 0 1.5px var(--loss);
 }
 .well:is(:disabled, [data-disabled]) {
-  opacity: 0.55;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-disabled);
 }
 .well:is([readonly], [data-readonly]) {
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .well-groove {
-  background: var(--bg-surface-3);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
 }
 
-/* ── panel: one quiet container level (hairline, no shadow). A panel inside a panel loses its frame (N-CR5). ── */
+/* ── the edges on their own ── */
+.raised {
+  background-color: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+}
+.pressed {
+  background-color: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+.sheet-plane {
+  background-color: var(--bg-canvas);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--edge-sheet);
+}
+
+/* ── panel: one quiet container (a hairline outline). A panel inside a panel loses its frame. ── */
 .panel {
   position: relative;
   border-radius: var(--radius-lg);
   background: var(--bg-canvas);
   box-shadow: none;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
 }
 .panel::before,
 .grain::before {
   content: none;
 }
 .grain { position: relative; }
-.panel[data-raise] { transition: background-color var(--dur-hover-out) var(--ease-out); }
-.panel[data-raise]:hover { background: color-mix(in oklab, var(--bg-canvas), var(--text-primary) 2%); transition-duration: 0ms; }
+/* a panel you can press is a key: raised */
+.panel[data-raise] {
+  border-color: transparent;
+  background: var(--bg-raised);
+  background-clip: padding-box;
+  box-shadow: var(--edge-raised);
+  transition: background-color var(--dur-hover-out) var(--ease-out), transform var(--dur-release) var(--ease-out), box-shadow var(--dur-release) var(--ease-out);
+}
+.panel[data-raise]:hover { background-color: var(--bg-raised-hover); transition-duration: var(--dur-hover), var(--dur-release), var(--dur-release); }
+.panel[data-raise]:active { background-color: var(--bg-raised-press); box-shadow: var(--edge-pressed); transform: scale(var(--press-scale)); transition-duration: 0ms, var(--dur-press), var(--dur-press); }
 .panel[data-raise]::after { content: none; }
 .panel[data-flat] { box-shadow: none; }
 .panel[data-latched] { border-color: var(--border-strong); }
@@ -454,86 +421,69 @@
   border-radius: 0;
 }
 
-/* ── edge light + specular: retired. The markup (<EdgeLight/>) renders nothing; old DOM stays invisible. ── */
-[data-light] > .emp-edge,
-[data-light] > .emp-specular {
-  display: none;
-}
-
-/* ── floating layers: opaque, warm ring + soft layer ── */
-.glass-1,
-.glass-2 {
+/* ── floating layers: opaque, one edge, and the scrim. The v2 names (.glass-*) are aliases. ── */
+:is(.layer-1, .layer-2, .glass-1, .glass-2, .glass-faux) {
   background: var(--bg-overlay);
+  box-shadow: var(--edge-float);
 }
-.glass-1 {
-  box-shadow: var(--elev-2);
-}
-.glass-2 {
-  box-shadow: var(--elev-3);
-}
-.glass-3 {
+:is(.layer-3, .glass-3) {
   background: var(--scrim);
 }
-.glass-faux {
-  background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
-}
 
-/* ── keycap-tile: a static paper chip for words, tokens and latched choices (recovery words, parsed tokens) ── */
+/* ── keycap-tile: a static raised chip for words, tokens and latched choices (recovery words, parsed tokens) ── */
 .keycap-tile {
   position: relative;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   color: var(--text-primary);
-  background: var(--key-paper);
-  box-shadow: var(--key-paper-shadow);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
 }
 .keycap-tile::before,
 .keycap-tile::after {
   content: none;
 }
 .keycap-tile[data-latched] {
-  transform: translateY(0.5px);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
 }
 .keycap-tile[data-tone="lit"] {
-  color: var(--lit-fg);
-  background: var(--lit-a);
-  box-shadow: none;
+  color: var(--accent-contrast);
+  background: var(--accent-solid);
+  box-shadow: var(--edge-accent);
 }
 
-/* ── stage canvas: the full-screen backdrop for the lock screen and crash fallbacks. Flat window paper. ── */
+/* ── stage canvas: the full-screen backdrop for the lock screen, first run and crash fallbacks: the floor. ── */
 .stage-canvas {
   position: relative;
-  background: var(--bg-window);
+  background: var(--bg-floor);
 }
 .stage-canvas::after {
   content: none;
 }
 
-/* ── groove: a 1px hairline ── */
+/* ── groove: a hairline ── */
 .groove-h {
   height: 1px;
-  background: var(--border);
+  background: var(--line);
 }
 .groove-v {
   width: 1px;
-  background: var(--border);
+  background: var(--line);
 }
-.groove-top { box-shadow: inset 0 1px 0 var(--border); }
-.groove-bottom { box-shadow: inset 0 -1px 0 var(--border); }
+.groove-top { box-shadow: inset 0 1px 0 var(--line); }
+.groove-bottom { box-shadow: inset 0 -1px 0 var(--line); }
 
-/* ── dome: a paper thumb; lit = ink ── */
+/* ── dome: a thumb; lit = accent ── */
 .dome {
-  background: var(--key-paper);
-  box-shadow: var(--dome-shadow);
+  background: var(--thumb);
+  box-shadow: var(--thumb-shadow);
 }
 .dome-lit {
-  background: var(--lit-a);
-  box-shadow: none;
-  color: var(--lit-fg);
+  background: var(--accent-solid);
+  box-shadow: var(--edge-accent);
+  color: var(--accent-contrast);
 }
 
-/* ── canvas ── */
 .canvas-halo { background: var(--bg-canvas); }
 
 /* ════════ Reduced motion: state changes stay, travel goes ════════ */
@@ -544,10 +494,10 @@
   transform: none;
 }
 /* The split key travels as one wrapper: same rule (the press still drops its shadow, it just doesn't move). */
-:root[data-motion="reduced"] :is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])) {
+:root[data-motion="reduced"] :is(.slab-split, .edb-new) {
   transition-duration: 0ms !important;
 }
-:root[data-motion="reduced"] :is(.slab-split, :has(> .slab[data-variant="primary"] + .slab[data-variant="primary"])):has(> .slab:not(:disabled):active, > .slab[data-pressing], > .slab[data-state="open"]) {
+:root[data-motion="reduced"] :is(.slab-split, .edb-new):has(> .slab:not(:disabled):active, > .slab[data-pressing], > .slab[data-state="open"]) {
   transform: none;
 }
 
@@ -563,4 +513,4 @@
   outline: 3px solid var(--accent-ring);
   outline-offset: 2px;
 }
-:root[data-contrast="more"] .emp-input:focus-within { box-shadow: inset 0 0 0 2px var(--accent-ring); }
+:root[data-contrast="more"] .emp-input:focus-within { box-shadow: 0 0 0 3px var(--accent-ring); }

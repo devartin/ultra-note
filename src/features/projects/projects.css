@@ -1,0 +1,282 @@
+/* Projects (brief §2.2): the contents between a project's header and its notes, and the project pickers. Even rows, no lines;
+   the wash reaches --row-bleed past the text (LOOK.md §5 and §6). Tokens only. */
+
+.emp-project {
+  display: contents;
+}
+.emp-project-slot {
+  position: relative;
+}
+.emp-project-contents {
+  margin-top: 22px;
+}
+
+/* "Contents · 3 documents · 1 app ……… + Add" */
+.emp-project-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.emp-project-head h2,
+.emp-project-notes-head {
+  margin: 0;
+  font-size: calc(15rem / 14);
+  line-height: calc(20 / 15);
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.emp-project-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(13rem / 14);
+  color: var(--text-tertiary);
+}
+.emp-project-add {
+  margin-left: auto;
+  align-self: center;
+}
+
+/* A kind's own head, in a long list only. */
+.emp-project-group[data-head] {
+  margin-top: 14px;
+}
+.emp-project-group[data-head] h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 4px;
+  font-size: calc(12rem / 14);
+  line-height: calc(16 / 12);
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.emp-project-group h3 .count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.emp-project-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.emp-project-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-inline: calc(var(--row-bleed) * -1);
+  padding-inline: var(--row-bleed);
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.emp-project-row:hover,
+.emp-project-row:focus-within,
+.emp-project-row[data-menu-open] {
+  background: var(--state-hover);
+  transition-duration: 0ms;
+}
+.emp-project-open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--row-list);
+  text-align: left;
+  color: var(--text-primary);
+  outline: none;
+}
+.emp-project-row:has(> .emp-project-open:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.emp-project-open .glyph {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--icon);
+}
+.emp-project-open .glyph svg {
+  width: 16px;
+  height: 16px;
+}
+.emp-project-open .title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 1rem;
+}
+.emp-project-open .edited {
+  flex: none;
+  font-size: calc(13rem / 14);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+/* a row's menu takes the place of its date while the pointer or the keyboard is on it */
+.emp-project-more {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: -14px;
+  border-radius: var(--radius-sm);
+  color: var(--icon);
+  opacity: 0;
+}
+.emp-project-more svg {
+  width: 16px;
+  height: 16px;
+}
+.emp-project-row:is(:hover, :focus-within, [data-menu-open]) .emp-project-more {
+  opacity: 1;
+}
+.emp-project-row:is(:hover, :focus-within, [data-menu-open]) .edited {
+  visibility: hidden;
+}
+.emp-project-more:hover {
+  background: var(--state-active);
+  color: var(--text-primary);
+}
+.emp-project-more:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+.emp-project-notes-head {
+  margin-top: 28px;
+  padding-bottom: 2px;
+}
+
+/* The project's tasks: the rows of the Tasks app on this page's margin, then the field for another. */
+.emp-project-tasks { margin-bottom: 10px; }
+.emp-project-tasks > .lo-field { margin-top: 8px; }
+.emp-project-tasks-foot { display: flex; align-items: center; gap: 4px; margin: 4px 0 0 -10px; }
+.emp-project-tasks-foot .emp-btn { color: var(--text-secondary); }
+
+/* Empty project: one sentence and the four add buttons. */
+.emp-project-empty {
+  padding-bottom: 6px;
+}
+.emp-project-empty p {
+  margin: 0 0 12px;
+  font-size: calc(14rem / 14);
+  line-height: calc(20 / 14);
+  color: var(--text-secondary);
+}
+.emp-project-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.emp-project-empty-move {
+  margin-top: 8px;
+}
+
+/* Pickers: a search field over a list of even rows. */
+.emp-pick-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.emp-pick-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(380px, 52vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.emp-pick-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--row-list);
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
+  text-align: left;
+  color: var(--text-primary);
+  font-size: 1rem;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+button.emp-pick-row:hover:not(:disabled) {
+  background: var(--state-hover);
+  transition-duration: 0ms;
+}
+button.emp-pick-row:active:not(:disabled) {
+  background: var(--state-active);
+}
+button.emp-pick-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+button.emp-pick-row:disabled {
+  cursor: default;
+  color: var(--text-tertiary);
+}
+.emp-pick-row .glyph {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--icon);
+}
+.emp-pick-row .glyph svg {
+  width: 16px;
+  height: 16px;
+}
+.emp-pick-row .title {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.emp-pick-row .title .sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(12rem / 14);
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+.emp-pick-row .meta {
+  flex: none;
+  font-size: calc(12rem / 14);
+  color: var(--text-tertiary);
+}
+/* "Add an app…" before its list arrives: placeholder rows as tall as the app rows, so nothing jumps. */
+.emp-pick-row[data-loading] {
+  min-height: 46px;
+}
+.emp-pick-row[data-done] .glyph {
+  color: var(--text-primary);
+}
+.emp-pick-empty {
+  margin: 0;
+  padding: 4px 6px;
+  font-size: calc(13rem / 14);
+  color: var(--text-tertiary);
+}
+
+:root[data-motion="reduced"] .emp-project-row,
+:root[data-motion="reduced"] .emp-pick-row {
+  transition: none;
+}

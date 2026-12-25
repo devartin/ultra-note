@@ -3,11 +3,11 @@ import { formatMoney, isNegative, moneyParts, toNumber, type Money, type MoneyFo
 import { Sensitive } from "./Sensitive";
 
 /**
- * Money roles (docs/DESIGN.md §6, Money N-MO4 with the chair's resolutions):
- *   hero  32/38 w600 — one per view. Summaries ≥ 1,000 drop cents; `exact` shows superscript cents (0.55em, raised).
- *   lg    20/26 w500 — secondary figures (replaces KPI cards). Summaries ≥ 1,000 drop cents.
- *   row   14/20 w400 (totals w600) — ledgers: cents full size in tertiary ink.
- *   axis  11/14 w400 tertiary.
+ * Money roles (ALMANAC §2, docs/DESIGN.md §6):
+ *   hero  serif 44/48, one per view. Summaries ≥ 1,000 drop cents; `exact` shows superscript cents (half size, raised).
+ *   lg    serif 24/28, second figures (replaces KPI cards). Summaries ≥ 1,000 drop cents.
+ *   row   Plex 14/20 w400 (totals w600), tabular, for ledgers: cents full size in tertiary ink.
+ *   axis  Plex 11/14 w400 tertiary.
  */
 export type AmountRole = "hero" | "lg" | "row" | "axis";
 
@@ -28,7 +28,7 @@ export interface AmountProps extends MoneyFormatOptions {
 }
 
 /**
- * Money, set like a bank statement: tabular figures, the currency symbol at full size (Intl `narrowSymbol`, never a
+ * Money, set like a bank statement: tabular figures in rows, the display serif for headlines, the currency symbol at full size (Intl `narrowSymbol`, never a
  * concatenated "$"), U+2212 before the symbol for negatives, no parentheses. Masked under Hide numbers.
  */
 export function Amount({ value, role, total, exact, colored, dimCents, align, className, ...opts }: AmountProps) {

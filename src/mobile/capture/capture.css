@@ -1,0 +1,239 @@
+/* Capture on the phone (docs/design/LOOK.md): one well to type into, one accent key, and a quiet line between them. */
+.ph-capture-field {
+  display: flex;
+  margin-top: 4px;
+  align-items: flex-end;
+  border-radius: var(--radius-xl);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+}
+.ph-capture-field:focus-within {
+  box-shadow: var(--edge-focus);
+}
+/* The unseen copy and the field lie on each other; the copy gives both their height, up to four lines. */
+.ph-capture-grow {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  max-height: calc(4 * 24px * var(--type-scale) + 28px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ph-capture-grow::after {
+  content: attr(data-text);
+  visibility: hidden;
+}
+.ph-capture-grow::after,
+.ph-capture-grow > textarea {
+  grid-area: 1 / 1;
+  min-width: 0;
+  padding: 14px;
+  border: 0;
+  font: inherit;
+  font-size: max(16px, calc(16px * var(--type-scale)));
+  line-height: 1.5;
+  letter-spacing: -0.006em;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ph-capture-grow > textarea {
+  overflow: hidden;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  resize: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.ph-capture-grow > textarea::placeholder {
+  color: var(--text-tertiary);
+}
+.ph-capture-photo {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 52px;
+  height: 52px;
+  color: var(--icon);
+  font-size: calc(16px * min(var(--type-scale), 1.2));
+}
+.ph-capture-photo[data-wide] {
+  padding: 0 16px;
+  color: var(--text-primary);
+}
+.ph-capture-photo > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+}
+.ph-capture-photo:active {
+  color: var(--text-primary);
+}
+.ph-capture-picture {
+  position: relative;
+  width: fit-content;
+  margin-top: 12px;
+}
+.ph-capture-picture > img {
+  display: block;
+  max-width: 100%;
+  height: 128px;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+}
+.ph-capture-picture > button {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+}
+.ph-capture-picture > button::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+
+/* What will happen, and the way to change it. It keeps its height, so nothing jumps while typing. */
+.ph-capture-says {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  color: var(--text-secondary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+}
+.ph-capture-says > p {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
+.ph-capture-line {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.ph-capture-line > span {
+  min-width: 0;
+}
+.ph-capture-line > svg {
+  flex: none;
+  color: var(--icon);
+}
+.ph-capture-line[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.ph-capture-line:active {
+  color: var(--text-primary);
+}
+.ph-capture-word {
+  flex: none;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: 500;
+}
+.ph-capture-word:active {
+  opacity: 0.6;
+}
+
+/* Task, Note, Expense in a groove; Save beside it. One line at every text size: above the keyboard the room belongs to what
+   is typed and to what will happen with it. */
+.ph-capture-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ph-capture-kinds {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 3px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+}
+.ph-capture-kinds > button {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--text-tertiary);
+  font-size: calc(15px * min(var(--type-scale), 1.05));
+  font-weight: 500;
+}
+.ph-capture-kinds > button[aria-checked="true"] {
+  background: var(--bg-raised-hover);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+}
+.ph-capture-save > .ph-btn {
+  min-width: 84px;
+  padding: 0 14px;
+  font-size: calc(16px * min(var(--type-scale), 1.2));
+}
+.ph-capture-expense > .ph-amount-hero {
+  padding: 0 0 8px;
+}
+[data-phone][data-type="large"] .ph-capture-expense > .ph-amount-hero {
+  padding: 0;
+}
+[data-phone][data-type="large"] .ph-capture-expense > .ph-amount-hero .ph-amount {
+  font-size: calc(40px * 1.1);
+}
+.ph-capture-cats {
+  gap: 8px;
+  min-height: 52px;
+  padding-inline: var(--ph-margin);
+}
+.ph-capture-cats > .ph-chip:not([aria-checked="true"]) {
+  background: var(--bg-raised-hover);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+}
+.ph-panel .ph-capture-cats > .ph-chip[aria-checked="true"] {
+  background: var(--accent-wash);
+  box-shadow: var(--ph-chosen);
+  color: var(--accent-text);
+}
+.ph-capture-added {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}

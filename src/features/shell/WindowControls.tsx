@@ -77,12 +77,12 @@ export function WindowControls({ className }: { className?: string }) {
   if (!custom) return null;
   return (
     <div className={cn("emp-wincontrols no-drag", className)} role="group" aria-label="Window">
-      <button type="button" className="emp-wincontrol" aria-label="Minimise" onClick={() => void win?.minimize()}>
+      <button type="button" className="emp-wincontrol" aria-label="Minimize" onClick={() => void win?.minimize()}>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
           <path d="M0 5h10" stroke="currentColor" strokeWidth="1" />
         </svg>
       </button>
-      <button type="button" className="emp-wincontrol" aria-label={maximized ? "Restore" : "Maximise"} onClick={() => void win?.toggleMaximize()}>
+      <button type="button" className="emp-wincontrol" aria-label={maximized ? "Restore" : "Maximize"} onClick={() => void win?.toggleMaximize()}>
         {maximized ? (
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
             <path d="M2.5 2.5V.5h7v7h-2" stroke="currentColor" strokeWidth="1" />

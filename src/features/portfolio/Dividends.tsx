@@ -1,4 +1,7 @@
-/** Dividends: monthly calendar (paid vs projected), TTM / forward 12 months and yield by holding. */
+/**
+ * Dividends (calm plan C3): what do my holdings pay me? The last 12 months in one figure, what is still to come in one
+ * sentence, and the year by month: what was paid in full colour, what is expected paler.
+ */
 import { useState } from "react";
 import { api } from "@/backend";
 import type { Id, PortfolioSummary } from "@/backend/types";
@@ -7,40 +10,57 @@ import { withAlpha } from "@/charts/axis";
 import { useChartTheme } from "@/charts/theme";
 import { Segmented } from "@/ui/Segmented";
 import { Sensitive } from "@/ui/Sensitive";
-import { fmtPct, monthLabel, num, fmtWhole } from "../finance/shared/format";
+import { Skeleton } from "@/ui/Skeleton";
+import { Figure } from "../finance/shared/Figure";
+import { fmtPct, fmtWhole, monthLabel, num } from "../finance/shared/format";
 import { useAsync } from "../finance/shared/hooks";
-import { Section, Stat } from "../finance/shared/ui";
+import { ChartKey } from "../finance/shared/ui";
+import { HeroMoney } from "../finance/MoneyHQ/widgets";
+import { useBookRev } from "./data";
 
 export default function Dividends({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
   const t = useChartTheme();
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState(String(thisYear));
-  const d = useAsync(() => api.portfolio.dividends({ instanceId, year: Number(year) }), [instanceId, year]);
+  const d = useAsync(() => api.portfolio.dividends({ instanceId, year: Number(year) }), [instanceId, year, useBookRev(s)]);
   const rows = (d.data ?? []).map((x) => ({ m: monthLabel(x.month, true), paid: num(x.paid), projected: num(x.projected) }));
-  const paid = rows.reduce((a, r) => a + r.paid, 0);
-  const proj = rows.reduce((a, r) => a + r.projected, 0);
+  // Twelve decimal strings from Rust (`portfolio_dividends`, an array per SPEC §11): added in whole cents, exact.
+  const paid = (d.data ?? []).reduce((a, x) => a + Math.round(num(x.paid) * 100), 0) / 100;
+  const due = (d.data ?? []).reduce((a, x) => a + Math.round(num(x.projected) * 100), 0) / 100;
+  const cur = s?.divTtm.currency;
   const value = s ? num(s.totalValue.amount) : 0;
+  const whole = (v: number | string) => <Sensitive>{fmtWhole(v, { currency: cur })}</Sensitive>;
   return (
-    <div className="flex flex-col gap-4">
-      <div className="fh-kpis">
-        {[
-          { l: "Last 12 months", v: s ? fmtWhole(s.divTtm.amount, { currency: s.divTtm.currency }) : "—", sub: s && value ? `${fmtPct(num(s.divTtm.amount) / value, 2)} trailing yield` : "" },
-          { l: "Next 12 months", v: s ? fmtWhole(s.divFwd12m.amount, { currency: s.divFwd12m.currency }) : "—", sub: "last regular dividend × frequency" },
-          { l: `Paid in ${year}`, v: fmtWhole(paid), sub: `${rows.filter((r) => r.paid > 0).length} months with payouts` },
-          { l: `Still expected in ${year}`, v: fmtWhole(proj), sub: "based on last year's calendar" },
-        ].map((k) => (
-          <div key={k.l} className="fh-card">
-            <Stat label={k.l} value={<Sensitive>{k.v}</Sensitive>} sub={k.sub} size="lg" />
+    <div className="mb">
+      <section aria-label="Dividends">
+        <div className="pf-hero-head">
+          <div className="mo-stand">
+            <p className="mo-label">Dividends in the last 12 months</p>
+            <div className="mo-figure">
+              {s ? (
+                <Figure id="pf.div12" block inputs={[...(value ? [{ label: "Of what you hold", value: fmtPct(num(s.divTtm.amount) / value, 2), sensitive: false }] : []), { label: "Expected in the next 12 months", value: fmtWhole(s.divFwd12m.amount, { currency: cur }) }]} note="What is expected follows each holding’s latest payout.">
+                  <HeroMoney value={num(s.divTtm.amount)} currency={cur} />
+                </Figure>
+              ) : (
+                <Skeleton width={160} height={36} radius={6} />
+              )}
+            </div>
+            <p className="mo-said">
+              {!d.data ? (
+                "\u00a0"
+              ) : (
+                <>
+                  {whole(paid)} paid in {year}
+                  {due > 0.5 ? <>, {whole(due)} more expected</> : null}.
+                </>
+              )}
+            </p>
           </div>
-        ))}
-      </div>
-      <Section
-        title="Dividend calendar"
-        subtitle="Paid and projected by month"
-        actions={<Segmented size="sm" value={year} onValueChange={setYear} aria-label="Year" options={[thisYear - 2, thisYear - 1, thisYear].map((y) => ({ value: String(y), label: String(y) }))} />}
-      >
-        <BarChart data={rows} x="m" series={[{ key: "paid", label: "Paid", color: t.accent }, { key: "projected", label: "Projected", color: withAlpha(t.accent, 0.3) }]} stacked height={260} yAxis="right" loading={d.loading && !d.data} summaryLabel={`Dividends by month, ${year}`} />
-      </Section>
+          <Segmented value={year} onValueChange={setYear} aria-label="Year" options={[thisYear - 2, thisYear - 1, thisYear].map((y) => ({ value: String(y), label: String(y) }))} />
+        </div>
+        <BarChart data={rows} x="m" series={[{ key: "paid", label: "Paid", color: t.accent }, { key: "projected", label: "Expected", color: withAlpha(t.accent, 0.3) }]} stacked height={260} yAxis="right" currency={cur} loading={d.loading && !d.data} summaryLabel={`Dividends by month, ${year}`} />
+        {due > 0.5 ? <ChartKey items={[{ label: "Paid", color: t.accent }, { label: "Expected", color: withAlpha(t.accent, 0.3) }]} /> : null}
+      </section>
     </div>
   );
 }

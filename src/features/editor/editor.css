@@ -1,0 +1,48 @@
+/*
+ * Behaviour that belongs to the editor's own features and has to come after src/styles/editor.css (the look).
+ */
+
+/* Changed somewhere else: the save indicator is a way back into the sheet, and the sheet shows both versions. */
+.emp-save-ind-ask { pointer-events: auto; text-decoration: underline; text-underline-offset: 2px; }
+.emp-conflict-body { display: flex; flex-direction: column; gap: 16px; outline: none; }
+.emp-conflict-version { min-width: 0; padding: 12px 14px; border-radius: var(--radius-lg); background: var(--bg-well); box-shadow: var(--edge-well); }
+.emp-conflict-version header { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: var(--text-tertiary); font: 400 12px/18px var(--font-ui); }
+.emp-conflict-version strong { color: var(--text-primary); font-weight: 600; }
+.emp-conflict-version p { margin: 0; color: var(--text-secondary); font: 400 14px/20px var(--font-ui); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.emp-conflict-version .is-none { color: var(--text-tertiary); }
+
+/* Tables: the menu button in the corner of the cell under the pointer. */
+.emp-table-cell-menu {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-secondary);
+}
+.emp-table-cell-menu:hover { color: var(--text-primary); background: var(--bg-raised-hover); }
+.emp-table-cell-menu[hidden] { display: none; }
+@media (hover: none), print { .emp-table-cell-menu { display: none; } }
+
+/*
+ * A numbered list starts at 1 again after any other block. `counter-reset` on the block between two lists no longer
+ * reaches the ones after it in Chromium (WebView2 on Windows): `counter-set` does. WebKit before 17.2 has no
+ * counter-set, and there the rule in styles/editor.css still works.
+ */
+@supports (counter-set: emp-num 0) {
+  .emp-block:not([data-type="numberedItem"]) { counter-reset: none; counter-set: emp-num 0; }
+}
+
+/* Captions are as tall as their text. */
+.emp-img-caption { display: block; resize: none; overflow: hidden; }
+
+/* Twelve choices and half of the next, so it is plain that there is more below. */
+.emp-slash-list { max-height: calc(12.5 * 30px + 62px); }
+
+/* Where a menu opens that has no button: the cell, or the pointer. */
+.emp-menu-anchor { position: fixed; left: var(--x); top: var(--y); width: var(--w); height: var(--h); pointer-events: none; }

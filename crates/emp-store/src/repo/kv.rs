@@ -7,11 +7,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::codec::RecordLoc;
+use crate::codec::{Codec, RecordLoc};
 use crate::vault::Session;
 use crate::{Result, Store, StoreError};
 
@@ -55,6 +55,142 @@ fn stored_key(session: &Session, ns: &str, key: &str) -> Result<String> {
             .blind_index(&format!("kv:{ns}"), key.as_bytes())?;
         Ok(full.chars().take(32).collect())
     }
+}
+
+/// Namespaces filed under one fixed key, with a check that tells their entries apart by shape.
+type FixedKey = (&'static str, &'static str, fn(&Value) -> bool);
+const FIXED_KEYS: &[FixedKey] = &[
+    ("app.prefs", "openExternalHosts", |v| v.is_array()),
+    ("emp.tour", "gettingStarted", |v| v.is_object()),
+    // Lists are objects with symbols; provider settings hold the state of keys that are gone.
+    ("market.config", "watchlists", |v| {
+        v.as_array()
+            .is_some_and(|l| l.iter().all(|w| w.get("symbols").is_some()))
+    }),
+    ("snapshots", "folder", |v| v.is_string()),
+    ("snapshots", "earlier", |v| v.is_array()),
+];
+/// Namespaces filed under the id of an installed app.
+const PER_APP: &[(&str, &str)] = &[
+    ("fin.rules", "money-hq"),
+    ("fin.budget", "money-hq"),
+    ("fin.networth", "money-hq"),
+];
+
+/// Calendars imported from files: an `index` (one entry per calendar, with how many chunks and events it has) and the
+/// events in chunks named `events:<calendar id>:<n>`.
+const CALENDAR_FILES: &str = "cal.ics";
+
+/// Which entry of [`CALENDAR_FILES`] is which, from `(stored name, value)` in the order they were written. Chunks are
+/// written calendar by calendar and the index remembers the counts, so they are only matched when every count agrees.
+fn calendar_files<'a>(entries: &[(&'a str, Value)]) -> Vec<(&'a str, String)> {
+    let is_index = |v: &Value| {
+        v.as_array()
+            .is_some_and(|l| !l.is_empty() && l.iter().all(|c| c.get("chunks").is_some()))
+    };
+    let mut indexes = entries.iter().filter(|(_, v)| is_index(v));
+    let (Some((index_name, index)), None) = (indexes.next(), indexes.next()) else {
+        return Vec::new();
+    };
+    let mut out = vec![(*index_name, "index".to_owned())];
+    let mut chunks = entries.iter().filter(|(_, v)| !is_index(v));
+    let count = |c: &Value, field: &str| c.get(field).and_then(Value::as_u64).unwrap_or(0);
+    for c in index.as_array().into_iter().flatten() {
+        let Some(id) = c.get("id").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        let mut events = 0;
+        for n in 0..count(c, "chunks") {
+            let Some((name, v)) = chunks.next() else {
+                return Vec::new();
+            };
+            events += v.as_array().map_or(0, Vec::len) as u64;
+            out.push((name, format!("events:{id}:{n}")));
+        }
+        if events != count(c, "events") {
+            return Vec::new();
+        }
+    }
+    out
+}
+
+/// After the vault got a new key ([`Store::recover_device_key`]): the names of internal entries were made with the old
+/// one and cannot be read back, only recognised by what they hold. An entry with one possible meaning is filed again:
+/// the fixed keys above, what belongs to an app that is installed exactly once, and the calendars imported from files
+/// ([`calendar_files`]). The others (price and calendar caches, the search index, undo logs) go: they would never be
+/// found again.
+pub(crate) fn rekey(tx: &Connection, codec: &Codec) -> Result<()> {
+    let name = |ns: &str, key: &str| -> Result<String> {
+        let full = codec
+            .keys()
+            .blind_index(&format!("kv:{ns}"), key.as_bytes())?;
+        Ok(full.chars().take(32).collect())
+    };
+    let mut st = tx.prepare(
+        "SELECT ns, key, enc, payload FROM kv WHERE ns NOT LIKE 'ui.%' ORDER BY updated_at, rowid",
+    )?;
+    let rows: Vec<(String, String, i64, Vec<u8>)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(st);
+    let mut found: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for (ns, stored, enc, payload) in &rows {
+        let Ok(p) = codec.decode::<KvPayload>(&RecordLoc::kv(ns, stored)?, *enc, payload) else {
+            continue;
+        };
+        if let Some((_, key, _)) = FIXED_KEYS
+            .iter()
+            .find(|(n, _, fits)| n == ns && fits(&p.value))
+        {
+            found
+                .entry((ns.clone(), (*key).to_owned()))
+                .or_default()
+                .push(stored.clone());
+        } else if let Some((_, app)) = PER_APP.iter().find(|(n, _)| n == ns) {
+            let mut st = tx.prepare("SELECT id FROM lifeapp_instances WHERE app_id = ?1")?;
+            let ids: Vec<String> = st
+                .query_map([app], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if let [id] = ids.as_slice() {
+                found
+                    .entry((ns.clone(), id.clone()))
+                    .or_default()
+                    .push(stored.clone());
+            }
+        }
+    }
+    let calendars: Vec<(&str, Value)> = rows
+        .iter()
+        .filter(|(ns, ..)| ns == CALENDAR_FILES)
+        .filter_map(|(ns, stored, enc, payload)| {
+            let loc = RecordLoc::kv(ns, stored).ok()?;
+            let p = codec.decode::<KvPayload>(&loc, *enc, payload).ok()?;
+            Some((stored.as_str(), p.value))
+        })
+        .collect();
+    for (stored, key) in calendar_files(&calendars) {
+        found.insert((CALENDAR_FILES.to_owned(), key), vec![stored.to_owned()]);
+    }
+    let mut keep: Vec<(String, String)> = Vec::new();
+    for ((ns, key), stored) in found {
+        if let [old] = stored.as_slice() {
+            let new = name(&ns, &key)?;
+            tx.execute(
+                "UPDATE kv SET key = ?3 WHERE ns = ?1 AND key = ?2",
+                params![ns, old, new],
+            )?;
+            keep.push((ns, new));
+        }
+    }
+    for (ns, stored, ..) in &rows {
+        if !keep.iter().any(|(n, k)| n == ns && k == stored) {
+            tx.execute(
+                "DELETE FROM kv WHERE ns = ?1 AND key = ?2",
+                params![ns, stored],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn get_value(store: &Store, session: &Session, ns: &str, key: &str) -> Result<Option<Value>> {
@@ -133,12 +269,16 @@ pub(crate) fn get_internal<T: serde::de::DeserializeOwned>(
 
 /// Internal: deletes a value.
 pub(crate) fn delete_internal(store: &Store, ns: &str, key: &str) -> Result<()> {
+    delete_internal_counted(store, ns, key).map(|_| ())
+}
+
+/// Internal: deletes a value; returns whether there was one (0 or 1).
+pub(crate) fn delete_internal_counted(store: &Store, ns: &str, key: &str) -> Result<usize> {
     let s = store.session()?;
     let sk = stored_key(&s, ns, key)?;
     let ns = ns.to_owned();
     store.write(move |tx| {
-        tx.execute("DELETE FROM kv WHERE ns = ?1 AND key = ?2", params![ns, sk])?;
-        Ok(())
+        Ok(tx.execute("DELETE FROM kv WHERE ns = ?1 AND key = ?2", params![ns, sk])?)
     })
 }
 

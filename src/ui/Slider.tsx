@@ -1,6 +1,7 @@
 import * as RSl from "@radix-ui/react-slider";
 import { useState, type FocusEvent, type PointerEvent } from "react";
 import { cn } from "@/lib/cn";
+import { usePrivacy } from "./motion/useReducedEffects";
 
 export interface SliderProps {
   value?: number[];
@@ -13,6 +14,8 @@ export interface SliderProps {
   disabled?: boolean;
   /** Format for the value tooltip above the thumb. */
   formatValue?: (n: number) => string;
+  /** An amount of the person's own: with Hide numbers on, the value shows only while the thumb is being moved. */
+  sensitive?: boolean;
   /** Engraved tick marks every 10% (default true). */
   ticks?: boolean;
   className?: string;
@@ -27,10 +30,11 @@ export interface SliderProps {
  * `scaleX(var(--v))` (transform, never width), and an 18px dome keycap thumb that scales to 1.12 while dragging.
  * The value pill rises in over 120ms. Dragging is 1:1.
  */
-export function Slider({ value, defaultValue, onValueChange, onValueCommit, min = 0, max = 100, step = 1, disabled, formatValue = String, ticks = true, className, onPointerUp, onBlur, ...aria }: SliderProps) {
+export function Slider({ value, defaultValue, onValueChange, onValueCommit, min = 0, max = 100, step = 1, disabled, formatValue = String, ticks = true, sensitive, className, onPointerUp, onBlur, ...aria }: SliderProps) {
   const [inner, setInner] = useState(defaultValue ?? [min]);
   const v = value ?? inner;
   const [dragging, setDragging] = useState(false);
+  const masked = usePrivacy() && !!sensitive && !dragging;
   const single = v.length === 1;
   const frac = single && max > min ? Math.max(0, Math.min(1, (v[0] - min) / (max - min))) : 0;
   return (
@@ -72,8 +76,8 @@ export function Slider({ value, defaultValue, onValueChange, onValueCommit, min 
         </span>
       ) : null}
       {v.map((val, i) => (
-        <RSl.Thumb key={i} className="emp-slider-thumb" aria-label={aria["aria-label"]}>
-          <span className="emp-slider-value tabular">{formatValue(val)}</span>
+        <RSl.Thumb key={i} className="emp-slider-thumb" aria-label={aria["aria-label"]} {...(masked ? { "aria-valuenow": undefined, "aria-valuetext": "Hidden" } : null)}>
+          <span className="emp-slider-value tabular">{masked ? "•••••" : formatValue(val)}</span>
         </RSl.Thumb>
       ))}
     </RSl.Root>

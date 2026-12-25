@@ -1,200 +1,290 @@
-/* First run (PROGRAMME-v3 K4, DESIGN v3 §5): the steps sit straight on the paper. No card, no backdrop, no shadow;
-   choices are ruled rows (a hairline between, one level), the one ink key is Continue. Tokens only. */
+/* First run (LOOK.md §6, Welcome): the floor; two questions at the left; at the right Home, building itself (preview.css).
+   Tokens only. The column keeps its place from step to step, so only its words change. */
 
-.onb-stage.emp-vault-stage {
-  align-items: flex-start;
-  background: var(--bg-canvas);
-  padding: max(56px, 12vh) 24px 56px;
-}
-
-/* One left edge for every step: a 600px column whose steps set at 480 (the recovery key uses the full width). */
-.onb-panel {
-  position: relative;
-  width: 600px;
-  max-width: 100%;
-  margin: 0 auto;
-}
-.onb-panel:not([data-wide]) > * {
-  max-width: 480px;
-}
-
-/* the step index: three words, the current one in ink */
-.onb-steps {
-  display: flex;
-  gap: 16px;
-  min-height: 16px;
-  margin: 0 0 32px;
-  padding: 0;
-  list-style: none;
-  font-size: calc(12rem / 14);
-  line-height: calc(16 / 12);
-  font-weight: 500;
-  color: var(--text-tertiary);
-}
-.onb-steps li[data-done] {
-  color: var(--text-secondary);
-}
-.onb-steps li[aria-current="step"] {
-  color: var(--text-primary);
-}
-
-.onb-mark {
+.onb-stage.emp-stage {
+  --col: 412px;
+  --col-left: clamp(40px, 6.1vw, 128px);
   display: block;
-  margin-bottom: 20px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-floor);
+}
+.onb-panel {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: flex;
+  width: calc(var(--col-left) + var(--col) + 24px);
+  padding: 0 24px 0 var(--col-left);
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+.onb-panel > div {
+  width: 100%;
+  min-width: 0;
+  /* the first question stands in the middle; every screen after it starts where it did, and nothing moves up when the
+     password opens below its choice */
+  padding-top: max(48px, calc((100vh - 660px) / 2));
 }
 
 .onb-title {
   margin: 0;
-  font-size: calc(24rem / 14);
-  line-height: calc(31 / 24);
+  font-size: calc(28rem / 14);
+  line-height: calc(36 / 28);
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.018em;
+  text-wrap: balance;
   color: var(--text-primary);
   outline: none;
 }
 .onb-sub {
-  margin: 6px 0 0;
-  font-size: 1rem;
-  line-height: calc(20 / 14);
+  margin: 8px 0 0;
+  font-size: calc(16rem / 14);
+  line-height: calc(24 / 16);
+  letter-spacing: -0.006em;
   color: var(--text-secondary);
+  text-wrap: pretty;
 }
-
 .onb-field {
   margin-top: 28px;
 }
 
-/* a section head: 14/600 (the hairline is the list's first rule) */
-.onb-section {
-  margin: 28px 0 4px;
+.onb-field label,
+.onb-label {
+  display: flex;
+  flex: 1;
+  justify-content: space-between;
+  align-self: stretch;
   font-size: 1rem;
   line-height: calc(20 / 14);
-  font-weight: 600;
-  color: var(--text-primary);
 }
-.onb-title + .onb-list,
-.onb-sub + .onb-list,
-div:has(> .onb-sub) + .onb-list,
-div:has(> .onb-title) + .onb-list {
-  margin-top: 24px;
+.onb-label > span {
+  font-weight: 400;
 }
 
-/* ── ruled rows ── */
-.onb-list {
+/* ─── choices: one grouped list, a line each ─── */
+.onb-ask {
   display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--border-subtle);
-}
-.onb-row {
-  display: flex;
-  align-items: flex-start;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 12px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  cursor: pointer;
+  margin: 28px 0 8px;
 }
-.onb-row.is-compact {
-  align-items: center;
-  min-height: var(--row-list);
-  padding: 0;
-}
-.onb-row-ctl {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 20px;
-}
-.onb-row-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-.onb-row-title {
-  flex: 1;
-  min-width: 0;
+.onb-section {
+  margin: 0;
   font-size: 1rem;
   line-height: calc(20 / 14);
   font-weight: 500;
+  color: var(--text-primary);
 }
-.onb-row.is-compact .onb-row-title {
-  font-weight: 400;
-}
-.onb-row-note {
-  margin-left: 8px;
-  font-size: calc(12rem / 14);
-  font-weight: 400;
+.onb-section-note {
+  margin: 0;
+  font-size: calc(13rem / 14);
+  line-height: calc(20 / 13);
   color: var(--text-tertiary);
 }
-.onb-row-detail {
-  font-size: calc(13rem / 14);
-  line-height: calc(18 / 13);
-  color: var(--text-secondary);
+.onb-cards {
+  border-radius: var(--radius-xl);
+  background: var(--bg-canvas);
+  box-shadow: var(--edge-sheet);
 }
-.onb-row-meta {
-  flex: none;
-  font-size: calc(12rem / 14);
-  line-height: calc(16 / 12);
-  color: var(--text-tertiary);
+.onb-sub + .onb-cards {
+  margin-top: 28px;
+}
+.onb-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto 20px;
+  align-items: center;
+  width: 100%;
+  height: 48px;
+  padding: 0 14px 0 16px;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: default;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.onb-card:first-child {
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+}
+.onb-card:last-child {
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+}
+.onb-card:not(:disabled):hover {
+  background: var(--state-hover);
+  transition-duration: 0ms;
+}
+.onb-card:not(:disabled):active {
+  background: var(--state-selected);
+}
+.onb-card:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.onb-card + .onb-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 48px;
+  height: 1px;
+  background: var(--line);
+}
+.onb-card-icon {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+  color: var(--icon);
+}
+.onb-card[aria-checked="true"]:not([data-fixed]) .onb-card-icon {
+  color: var(--icon-strong);
+}
+.onb-card .emp-choice-title {
+  font-weight: 500;
+}
+.onb-card .emp-choice-desc {
+  margin-right: 14px;
+}
+.onb-card .emp-check {
+  width: 20px;
+  height: 20px;
+}
+.onb-card-kept {
+  justify-self: center;
+  width: 16px;
+  height: 16px;
+  color: var(--icon);
+}
+/* two lines: what it means matters as much as its name */
+.onb-card[data-stacked] {
+  grid-template-columns: 32px minmax(0, 1fr) 20px;
+  grid-template-rows: 20px 20px;
+  row-gap: 1px;
+  align-content: center;
+  height: 68px;
+}
+.onb-card[data-stacked] :is(.onb-card-icon, .emp-check) {
+  grid-row: 1 / span 2;
+}
+.onb-card[data-stacked] .emp-check {
+  grid-column: 3;
+}
+.onb-card[data-stacked] .emp-choice-desc {
+  grid-area: 2 / 2;
 }
 
-.onb-note {
-  margin: 12px 0 0;
-  font-size: calc(13rem / 14);
-  line-height: calc(18 / 13);
-  color: var(--text-secondary);
+/* ─── the password ─── */
+.onb-reveal {
+  overflow: hidden;
+  /* room for the focus ring, which the reveal would otherwise cut off */
+  margin-inline: -4px;
+  padding-inline: 4px;
+}
+.onb-secret {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px 0 4px;
+}
+.onb-reveal > .onb-note {
+  padding-top: 16px;
 }
 
+/* ─── the way on: in sight whatever the height of the window ─── */
 .onb-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 32px;
+  margin-top: 12px;
+  padding: 16px 0;
+  background: var(--bg-floor);
 }
-.onb-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-right: 4px;
-  font-size: calc(12rem / 14);
+.onb-go.emp-btn {
+  flex: 1;
+}
+.onb-aside {
+  margin: 0;
+  padding-bottom: 40px;
+  text-align: center;
+  font-size: calc(13rem / 14);
+  line-height: calc(20 / 13);
   color: var(--text-tertiary);
 }
-@media (max-width: 560px) {
-  .onb-hint {
-    display: none;
+/* the recovery key in the narrow column: three across */
+.onb-panel .emp-words {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 12px;
+}
+
+/* ─── while the workspace is encrypted: in the column, the example beside it stays ─── */
+.onb-forge {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--bg-floor);
+}
+.onb-forge .emp-progress {
+  width: 220px;
+}
+.onb-forge-label {
+  font-size: 1rem;
+  line-height: calc(20 / 14);
+  color: var(--text-secondary);
+}
+
+/* a low window: the same list, closer together, so the whole question fits above its key */
+@media (max-height: 760px) {
+  .onb-panel > div {
+    padding-top: max(28px, calc((100vh - 600px) / 2));
+  }
+  :is(.onb-field, .onb-ask) {
+    margin-top: 20px;
+  }
+  .onb-sub + .onb-cards {
+    margin-top: 20px;
+  }
+  .onb-card:not([data-stacked]) {
+    height: 40px;
+  }
+  .onb-foot {
+    margin-top: 4px;
+    padding: 12px 0;
+  }
+  .onb-aside {
+    padding-bottom: 20px;
+  }
+}
+@media (max-height: 610px) {
+  .onb-panel > div {
+    padding-top: 16px;
+  }
+  .onb-sub {
+    margin-top: 4px;
+  }
+  :is(.onb-field, .onb-ask) {
+    margin-top: 14px;
+  }
+  .onb-ask {
+    margin-bottom: 6px;
+  }
+  .onb-card:not([data-stacked]) {
+    height: 36px;
+  }
+  .onb-aside {
+    padding-bottom: 12px;
   }
 }
 
-/* ── the build: one ruled row per piece of real work ── */
-.onb-build-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: var(--row-list);
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 1rem;
-  color: var(--text-primary);
-}
-.onb-build-row[data-state="pending"] {
-  color: var(--text-tertiary);
-}
-.onb-build-mark {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  color: var(--text-tertiary);
-}
-.onb-build-row[data-state="done"] .onb-build-mark {
-  color: var(--text-primary);
-}
-.onb-build-row[data-state="error"] .onb-build-mark {
-  color: var(--loss-text);
+/* no room for the example: the two questions take the middle */
+@media (max-width: 859px) {
+  .onb-stage.emp-stage {
+    --col-left: max(24px, calc((100vw - 412px) / 2));
+    --col: min(412px, calc(100vw - 48px));
+  }
 }

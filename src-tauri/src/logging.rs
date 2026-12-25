@@ -232,6 +232,8 @@ pub fn install_panic_hook() {
         if !contained {
             // Outside a catch_unwind boundary: the ticker locks the vault (D-15).
             crate::state::PANICKED.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Now, not at the ticker's next deadline (up to a minute away).
+            crate::background::wake();
         }
     }));
 }

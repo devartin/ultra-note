@@ -1,0 +1,190 @@
+/* Today (docs/design/LOOK.md): the sentence, the day strip, one list, keys, one figure. */
+.ph-nav-lead > b {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.ph-today-say {
+  min-height: calc(26px * var(--type-scale));
+  margin: 0;
+  font-size: calc(20px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(26 / 20);
+  letter-spacing: -0.017em;
+  font-variant-numeric: proportional-nums;
+  text-wrap: pretty;
+}
+.ph-today-say > span {
+  color: var(--text-tertiary);
+}
+.ph-today-strip {
+  margin-top: 16px;
+}
+.ph-today-strip + .ph-section[data-plain] {
+  margin-top: 16px;
+}
+/* "10 more" already keeps the next heading at a distance. */
+.ph-section:has(> .ph-more) + .ph-section {
+  margin-top: 8px;
+}
+/* A heading that opens its place. */
+.ph-today-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  margin: -6px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  text-align: start;
+}
+.ph-today-head > h2 {
+  margin: 0;
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(22 / 16);
+  letter-spacing: -0.014em;
+}
+.ph-today-head > svg {
+  color: var(--icon);
+}
+.ph-today-head[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+.ph-today-head:active > .ph-section-note {
+  color: var(--text-primary);
+}
+.ph-today-line {
+  margin: 0;
+  padding: 6px 0;
+  color: var(--text-tertiary);
+}
+.ph-today-money {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+.ph-today-money-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 7px;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+}
+.ph-today-money-line > b {
+  color: var(--text-primary);
+  font-size: calc(20px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(28 / 20);
+  letter-spacing: -0.014em;
+}
+.ph-today-money-line > b[data-over],
+.ph-today-alert b {
+  color: var(--late-text);
+  font-weight: 600;
+}
+/* The month as wide as the money there was: each category's piece in its own colour, then what is left. */
+.ph-today-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-bar);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+}
+.ph-today-bar > i {
+  flex: none;
+  width: var(--w);
+  min-width: 2px;
+  background: var(--c);
+}
+.ph-today-alert {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: calc(14px * var(--type-scale));
+  text-align: start;
+}
+.ph-today-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 50px;
+  color: var(--text-tertiary);
+}
+.ph-today-empty > p {
+  margin: 0;
+}
+.ph-today-empty > button {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+}
+.ph-today-done {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 50px;
+  margin: 0;
+}
+.ph-today-done > svg {
+  color: var(--accent-text);
+}
+
+/* One message at a time, cut in above the list. */
+.ph-today-notice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 48px;
+  margin-top: 16px;
+  padding: 0 4px 0 14px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+}
+.ph-today-notice-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  text-align: start;
+}
+.ph-today-notice-act {
+  flex: none;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.ph-today-notice-act[data-main] {
+  color: var(--accent-text);
+}
+.ph-today-notice-act:active {
+  opacity: 0.6;
+}

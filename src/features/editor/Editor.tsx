@@ -11,8 +11,12 @@ import { TextSelection } from '@tiptap/pm/state';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Id, PageFont, Rev, TipTapDoc } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { isPhone } from '@/lib/phone';
 import { useSettings } from '@/stores/settings';
+import { Banner } from '@/ui/Banner';
+import { Button } from '@/ui/Button';
 import '@/styles/editor.css';
+import './editor.css';
 import { editorExtensions } from './extensions';
 import { acquire, poolKey, release, retain, setPooledRev } from './editorPool';
 import { emptyParagraphBlock, infoAt } from './lib/blocks';
@@ -23,7 +27,8 @@ import { BlockHandle } from './menus/BlockHandle';
 import { BubbleToolbar } from './menus/BubbleToolbar';
 import { OverlayHost } from './menus/OverlayHost';
 import { SuggestHost } from './menus/SuggestHost';
-import { REMOTE_META, saverFor, useDocSave, type ConflictInfo, type DocSaver, type SaverSnapshot } from './useDocSave';
+import { ConflictSheet } from './page/ConflictSheet';
+import { existingSaver, REMOTE_META, saverFor, useDocSave, type DocSaver, type SaverSnapshot } from './useDocSave';
 
 const destroyTimers = new WeakMap<TEditor, ReturnType<typeof setTimeout>>();
 
@@ -48,8 +53,8 @@ export interface EditorProps {
   /** Element that receives hover tracking for the block handle (the scroll pane); defaults to the editor's parent. */
   hoverRoot?: HTMLElement | null;
   onReady?: (editor: TEditor, saver: DocSaver | null) => void;
-  onConflict?: (c: ConflictInfo) => void;
   onStatus?: (s: SaverSnapshot | null) => void;
+  /** What an empty document says. */
   placeholder?: string;
 }
 
@@ -60,7 +65,7 @@ function createEditor(props: EditorProps): TEditor {
   const doc = normaliseDocJson(props.doc);
   const vault = useSettings.getState().vault;
   const editor = new TEditor({
-    extensions: editorExtensions({ readOnly: lean }),
+    extensions: editorExtensions({ readOnly: lean, placeholder: props.placeholder }),
     content: doc,
     editable: !readOnly,
     injectCSS: false,
@@ -118,14 +123,17 @@ export function Editor(props: EditorProps) {
     };
   }, [entry, key, editor]);
 
-  // A pooled editor holding an older revision than the server: replace its content.
+  // A pooled editor holding an older revision than the server: replace its content, unless something here is not saved
+  // yet (typed before this arrived, or still being saved): the save then finds out by itself and nothing typed is lost.
   useLayoutEffect(() => {
-    if (!entry.pooled || entry.rev === props.docRev || !props.doc) return;
-    if (props.docRev > entry.rev) {
-      editor.chain().setMeta(REMOTE_META, true).setMeta('addToHistory', false).setContent(normaliseDocJson(props.doc), { emitUpdate: false }).run();
-      setPooledRev(key, props.docRev);
-      entry.rev = props.docRev;
-    }
+    if (!entry.pooled || !props.doc) return;
+    const own = existingSaver(editor);
+    const rev = Math.max(entry.rev, own?.rev ?? 0);
+    if (props.docRev <= rev || own?.isDirty || own?.saving) return;
+    editor.chain().setMeta(REMOTE_META, true).setMeta('addToHistory', false).setContent(normaliseDocJson(props.doc), { emitUpdate: false }).run();
+    setPooledRev(key, props.docRev);
+    own?.setRev(props.docRev);
+    entry.rev = props.docRev;
   }, [entry, editor, key, props.doc, props.docRev]);
 
   // Context for node views and menus.
@@ -144,18 +152,18 @@ export function Editor(props: EditorProps) {
   }, [editor, readOnly]);
 
   const saver = useMemo(() => (props.autosave ?? !readOnly ? saverFor(editor, ownerId, ownerKind, entry.rev) : null), [editor, ownerId, ownerKind, readOnly, props.autosave, entry]);
+  const [asking, setAsking] = useState(false);
   useEffect(() => {
     if (!saver) return;
-    saver.onConflict = (c) => propsRef.current.onConflict?.(c);
+    saver.onConflict = () => setAsking(true);
     saver.onSaved = (rev) => {
-      setPooledRev(key, rev);
       entry.rev = rev;
     };
     return () => {
       saver.onConflict = null;
       saver.onSaved = null;
     };
-  }, [saver, key, entry]);
+  }, [saver, entry]);
   const status = useDocSave(saver);
   useEffect(() => propsRef.current.onStatus?.(status), [status]);
 
@@ -199,18 +207,44 @@ export function Editor(props: EditorProps) {
     editor.view.focus();
   };
 
+  const conflict = status?.state === 'conflict';
+  const showTheirs = (doc: TipTapDoc) => {
+    if (!editor.isDestroyed) editor.chain().setMeta(REMOTE_META, true).setMeta('addToHistory', false).setContent(doc, { emitUpdate: true }).run();
+  };
+
   return (
     <div ref={wrapRef} className={cn('emp-editor-root', readOnly && 'is-readonly', props.className)} data-owner={ownerId}>
+      {/* A page says this above its title (PageHeader); a row has no such place. */}
+      {conflict && !asking && ownerKind === 'row' ? (
+        <Banner
+          inline
+          tone="warning"
+          className="mb-3"
+          action={
+            <Button size="sm" variant="secondary" onClick={() => saver?.askAgain()}>
+              Choose a version
+            </Button>
+          }
+        >
+          This text changed somewhere else. Yours isn’t saved yet.
+        </Banner>
+      ) : null}
       <EditorContent editor={editor} className="emp-editor-content" />
       {!readOnly ? <div className="emp-editor-tail" onMouseDown={onTailDown} aria-hidden /> : null}
       {!readOnly ? (
         <>
           <SuggestHost editor={editor} />
-          <BubbleToolbar editor={editor} />
-          <BlockHandle editor={editor} root={hoverRoot} />
+          {/* Both are made for a pointer; the iPhone has a toolbar above the keyboard (src/mobile/notes). */}
+          {isPhone ? null : (
+            <>
+              <BubbleToolbar editor={editor} />
+              <BlockHandle editor={editor} root={hoverRoot} />
+            </>
+          )}
           <OverlayHost editor={editor} />
         </>
       ) : null}
+      {saver ? <ConflictSheet open={asking && conflict} saver={saver} onOpenChange={setAsking} onTheirs={showTheirs} /> : null}
     </div>
   );
 }

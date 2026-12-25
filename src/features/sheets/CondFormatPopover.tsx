@@ -1,6 +1,6 @@
 /**
- * Conditional formatting (§11.3 `sheet_cond_format_set`): colour scales, data bars and highlight rules for the
- * selection, plus the list of rules on the sheet. Highlight rules carry their look inline as `colors: [fill, text]`.
+ * Color rules (Excel's conditional formatting; §11.3 `sheet_cond_format_set`): highlights, color scales and bars for
+ * the selection, plus the list of rules on the sheet. Highlight rules carry their look inline as `colors: [fill, text]`.
  */
 import { AnimatePresence, m } from 'motion/react';
 import { Paintbrush, Trash2 } from 'lucide-react';
@@ -17,6 +17,8 @@ import { Tooltip } from '@/ui/Tooltip';
 import { spring } from '@/ui/motion/tokens';
 import { MAX_COLS, MAX_ROWS, rectName, rectsIntersect } from './engine/addr';
 import { useGridSelector, type GridController } from './GridController';
+import { backToGrid } from './menuFocus';
+import { useDrawnColor } from './useDrawnColor';
 import { BAR_PRESETS, gradientCss, HIGHLIGHT_PRESETS, SCALE_PRESETS } from './palette';
 
 type Kind = 'scale' | 'bars' | 'highlight';
@@ -36,15 +38,19 @@ export interface CondFormatPopoverProps {
   onOpenChange: (open: boolean) => void;
   /** Where to point the popover when its toolbar key is collapsed into the toolbar's "More" menu. */
   fallbackAnchor?: RefObject<HTMLElement | null>;
+  /** Asked for with a right-click: open beside the active cell, not under the toolbar. */
+  at?: 'key' | 'cell';
+  /** No key of its own: More opens it. */
+  hideKey?: boolean;
 }
 
 function describe(rule: CondFormatRule): string {
   const where = rectName(rule.rect);
   switch (rule.kind) {
     case 'color_scale':
-      return `Colour scale · ${where}`;
+      return `Color scale · ${where}`;
     case 'data_bar':
-      return `Data bars · ${where}`;
+      return `Bars · ${where}`;
     case 'formula':
       return `Formula ${rule.formula ?? ''} · ${where}`;
     default: {
@@ -55,18 +61,30 @@ function describe(rule: CondFormatRule): string {
   }
 }
 
-export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: CondFormatPopoverProps) {
+export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor, at = 'key', hideKey }: CondFormatPopoverProps) {
   // Closed it is just a toolbar key: don't follow every selection move.
   useGridSelector(ctrl, (c) => (open ? c.version : -1));
-  const [kind, setKind] = useState<Kind>('scale');
+  const [kind, setKind] = useState<Kind>('highlight');
   const [op, setOp] = useState<Op>('gt');
   const [v1, setV1] = useState('');
   const [v2, setV2] = useState('');
   const [look, setLook] = useState(0);
+  const [othersOpen, setOthersOpen] = useState(false);
   const keyRef = useRef<HTMLButtonElement | null>(null);
+  const valueRef = useRef<HTMLInputElement | null>(null);
+  const drawnFill = useDrawnColor('fill');
+  const drawnText = useDrawnColor('text');
+  const where = useRef(at);
+  where.current = at;
   // Anchor on the toolbar key, or on "More" while the key is collapsed (an inert, invisible group).
   const anchor = useRef({
     getBoundingClientRect: (): DOMRect => {
+      const grid = where.current === 'cell' ? document.querySelector('.emp-sheet-grid:has(.emp-sheet-scroll)') : null;
+      if (grid) {
+        const g = grid.getBoundingClientRect();
+        const p = ctrl.rectPx({ r0: ctrl.active.r, c0: ctrl.active.c, r1: ctrl.active.r, c1: ctrl.active.c });
+        return new DOMRect(g.x + p.x, g.y + p.y, p.w, p.h);
+      }
       const key = keyRef.current;
       const el = key && !key.closest('[data-collapsed]') ? key : (fallbackAnchor?.current ?? key);
       return el ? el.getBoundingClientRect() : new DOMRect();
@@ -87,6 +105,13 @@ export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: 
   const rules = ctrl.cf;
   const here = rules.filter((r) => rectsIntersect(r.rect, target()));
   const others = rules.filter((r) => !here.includes(r));
+  // Colors are stored as Excel has them and drawn for the theme, here as in the cells.
+  const lookOf = (r: CondFormatRule) => {
+    const style = ctrl.style(r.styleId);
+    const fill = style.fill ?? r.colors?.[0];
+    const text = style.font?.color ?? r.colors?.[1];
+    return { background: drawnFill(fill), color: drawnText(text) };
+  };
   const add = (rule: Omit<CondFormatRule, 'rect'>) => void ctrl.setCondFormats([...rules, { ...rule, rect: target() }]);
   const remove = (rule: CondFormatRule) => void ctrl.setCondFormats(rules.filter((r) => r !== rule));
 
@@ -97,16 +122,24 @@ export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: 
   };
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover
+      open={open}
+      onOpenChange={(o) => {
+        onOpenChange(o);
+        if (!o) window.setTimeout(() => backToGrid(ctrl), 0);
+      }}
+    >
       <PopoverAnchor virtualRef={anchor} />
-      <Tooltip content="Conditional formatting">
-        <button ref={keyRef} type="button" className="emp-tb-icon-menu" aria-label="Conditional formatting" data-active={open ? '' : undefined} onClick={() => onOpenChange(!open)}>
-          <Paintbrush size={16} aria-hidden />
-        </button>
-      </Tooltip>
-      <PopoverContent form className="emp-cf-pop" align="start" onOpenAutoFocus={(e) => e.preventDefault()}>
+      {hideKey ? null : (
+        <Tooltip content="Color rules (conditional formatting)">
+          <button ref={keyRef} type="button" className="emp-tb-icon-menu" aria-label="Color rules" data-active={open ? '' : undefined} onClick={() => onOpenChange(!open)}>
+            <Paintbrush size={16} aria-hidden />
+          </button>
+        </Tooltip>
+      )}
+      <PopoverContent form className="emp-cf-pop" align={at === 'cell' ? 'start' : 'end'} onOpenAutoFocus={(e) => (e.preventDefault(), valueRef.current?.focus())}>
         <div className="emp-cf-head">
-          <span className="emp-cf-title">Conditional formatting</span>
+          <span className="emp-cf-title">Color rules</span>
           <span className="emp-cf-range">{rectName(target())}</span>
         </div>
         <Segmented<Kind>
@@ -116,9 +149,9 @@ export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: 
           onValueChange={setKind}
           aria-label="Rule type"
           options={[
-            { value: 'scale', label: 'Colour scale' },
-            { value: 'bars', label: 'Data bars' },
             { value: 'highlight', label: 'Highlight' },
+            { value: 'scale', label: 'Color scale' },
+            { value: 'bars', label: 'Bars' },
           ]}
         />
         <div className="emp-cf-body">
@@ -148,7 +181,7 @@ export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: 
             <div className="emp-cf-form">
               <Select<Op> size="sm" value={op} onValueChange={setOp} options={OPS} />
               <div className="emp-cf-values">
-                <Input size="sm" placeholder={op === 'text_contains' ? 'Text' : 'Value'} value={v1} onChange={(e) => setV1(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addHighlight()} />
+                <Input ref={valueRef} size="sm" placeholder={op === 'text_contains' ? 'Text' : 'Value'} value={v1} onChange={(e) => setV1(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addHighlight()} />
                 {op === 'between' ? <Input size="sm" placeholder="and" value={v2} onChange={(e) => setV2(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addHighlight()} /> : null}
               </div>
               <div className="emp-cf-looks" role="radiogroup" aria-label="Style">
@@ -159,7 +192,7 @@ export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: 
                     role="radio"
                     aria-checked={look === i}
                     className={cn('emp-cf-look', look === i && 'is-active')}
-                    style={{ background: p.fill || undefined, color: p.text || undefined }}
+                    style={{ background: drawnFill(p.fill), color: drawnText(p.text) }}
                     onClick={() => setLook(i)}
                   >
                     Aa
@@ -174,16 +207,16 @@ export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: 
         </div>
         {rules.length ? (
           <div className="emp-cf-rules relative">
-            <div className="emp-cf-rules-title">Rules on this sheet</div>
+            {here.length ? <div className="emp-cf-rules-title">Rules on these cells</div> : null}
             {/* DESIGN §1.6: rows rise in at full size; removals pop out of flow and the rest glide (layout="position"). */}
             <AnimatePresence initial={false} mode="popLayout">
-              {[...here, ...others].map((r) => (
+              {[...here, ...(othersOpen ? others : [])].map((r) => (
                 <m.div
                   key={r.id ?? describe(r)}
-                  className={cn('emp-cf-rule', !here.includes(r) && 'is-other')}
+                  className="emp-cf-rule"
                   layout="position"
                   initial={{ opacity: 0, y: -4 }}
-                  animate={{ opacity: here.includes(r) ? 1 : 0.6, y: 0, transition: { opacity: { duration: 0.16 }, y: spring.settle } }}
+                  animate={{ opacity: 1, y: 0, transition: { opacity: { duration: 0.16 }, y: spring.settle } }}
                   exit={{ opacity: 0, transition: { duration: 0.12 } }}
                   transition={spring.layout}
                 >
@@ -193,15 +226,22 @@ export function CondFormatPopover({ ctrl, open, onOpenChange, fallbackAnchor }: 
                       r.kind === 'color_scale'
                         ? { background: gradientCss(r.colors?.length ? r.colors : ['#F8696B', '#FFEB84', '#63BE7B']) }
                         : r.kind === 'data_bar'
-                          ? { background: `linear-gradient(90deg, ${r.colors?.[0] ?? '#7D7BF5'} 60%, transparent 60%)` }
-                          : { background: ctrl.style(r.styleId).fill ?? 'var(--bg-surface-3)' }
+                          ? { background: `linear-gradient(90deg, ${r.colors?.[0] ?? 'var(--accent-solid)'} 60%, transparent 60%)` }
+                          : lookOf(r)
                     }
-                  />
+                  >
+                    {r.kind === 'cell' || r.kind === 'formula' ? 'Aa' : null}
+                  </span>
                   <span className="emp-cf-rule-text">{describe(r)}</span>
                   <IconButton size="xs" icon={Trash2} label="Remove rule" onClick={() => remove(r)} />
                 </m.div>
               ))}
             </AnimatePresence>
+            {others.length ? (
+              <Button size="sm" variant="ghost" className="emp-cf-others" aria-expanded={othersOpen} onClick={() => setOthersOpen((o) => !o)}>
+                {othersOpen ? 'Hide the other rules' : `${others.length} ${here.length ? 'more' : others.length === 1 ? 'rule' : 'rules'} ${here.length ? '' : 'elsewhere '}on this sheet`}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </PopoverContent>

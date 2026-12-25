@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  Area, ComposedChart, Line, ReferenceLine, Tooltip, XAxis, YAxis, useActiveTooltipDataPoints, useIsTooltipActive,
-} from "recharts";
-import { lttb } from "@/lib/lttb";
-import { spanLabel, summarizeSeries } from "./a11y";
-import { MARGIN, X_AXIS_HEIGHT, edgeAwareTick, niceDomain, tickFormatter, tickStyle, valueFormatter, type ValueFormat } from "./axis";
+import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { easeOut } from "./ease";
+import { motionMs } from "@/ui/motion/register";
+import { spanLabel, summarizeSeries, xColumnLabel } from "./a11y";
+import { fitLabel, tableFormatter, tickFormatter, valueFormatter, type ValueFormat } from "./axis";
 import { ChartFrame, type ChartTable } from "./ChartFrame";
-import { defaultSeriesColor, resolveColor, useChartTheme, seriesColor, type ChartTheme } from "./theme";
+import { areaPath, deviceRatio, linePath, sampler, track, type Curve } from "./geometry";
+import { drawLines, type LineDrawing } from "./lineDrawing";
+import { Crosshair, Grid, LineEnds, ScrubLayer, ScrubTip, SeriesKey, Surface, useScrub, useScrubIndex, XTicks, YTicks, type Scrub } from "./Plot";
+import { defaultSeriesColor, isNeutral, resolveColor, seriesColor, useChartTheme } from "./theme";
 import { ChartTooltip } from "./Tooltip";
 
 export type Datum = Record<string, unknown>;
@@ -15,11 +16,13 @@ export interface SeriesDef {
   key: string;
   label: string;
   color?: string;
-  /** Projection style: dasharray 4 4 (§13.5). */
+  /** What the chart is compared with (a benchmark, last year, what was paid in): a thin quiet line behind the others. */
   dashed?: boolean;
-  /** Fill this series with a flat 8% wash (multi-series only; defaults to chart-level `area`). */
+  /** A flat fill under this series (defaults to chart-level `area`). */
   area?: boolean;
-  /** Render in the tooltip only (no line). */
+  /** Words at the end of the line instead of the label ("You put in $168,680"), when `legend` is on. */
+  endLabel?: string;
+  /** Show in the tooltip only (no line). */
   hidden?: boolean;
 }
 
@@ -29,93 +32,156 @@ export interface LineChartProps<T extends Datum> {
   series: SeriesDef[];
   height?: number;
   /** monotoneX: net worth & projections · linear: prices · stepAfter: balances (§13.5). */
-  curve?: "monotoneX" | "linear" | "stepAfter";
+  curve?: Curve;
   format?: ValueFormat;
   currency?: string;
   /** Formats x values for ticks and tooltip titles. */
   xFormat?: (v: unknown) => string;
   xTooltipFormat?: (v: unknown) => string;
+  /** The x column's name in "View as table" (default: a name for the key, see `xColumnLabel`). */
+  xLabel?: string;
   /** Right for price / net-worth series, left for categories (§13.5). */
   yAxis?: "left" | "right" | "none";
   area?: boolean;
-  /**
-   * Colour a single series by the sign of last − first. Default: single-series trend lines are ink (--chart-line,
-   * §5.6) and direction lives in the Delta text above the chart; pass `true` to colour the line itself.
-   */
+  /** Colour a single series by the sign of last − first. Default: the accent; the change in words above the chart says the rest. */
   colorBySign?: boolean;
-  /** Hero treatment (S5): pen draw-in, end-dot keycap pulses. Set by HeroAreaChart. */
+  /** The one hero chart of a screen: the value axis fits the data even with a fill under the line. */
   hero?: boolean;
-  /** Dashed reference at the first value (default with colorBySign). */
+  /** A dashed level line at the first value, to read above and below from. */
   startReference?: boolean;
   /** @deprecated live halos are retired (charts are still at rest); accepted and ignored. */
   live?: boolean;
   includeZero?: boolean;
   tooltip?: boolean;
+  /** Name the series at the ends of their lines (on a narrow chart: one line of names under it). Off when they are named elsewhere. */
+  legend?: boolean;
   /** Fires with the hovered/keyboard-scrubbed index (null on leave) — header readout pattern. */
   onScrub?: (index: number | null) => void;
   summaryLabel?: string;
+  /** The accessible summary, when the caller describes its numbers better than the default one does. */
+  summary?: string;
   loading?: boolean;
   empty?: boolean | string;
   cached?: boolean | string;
   header?: ReactNode;
   footer?: ReactNode;
   className?: string;
-  /** Extra Recharts children (reference areas, bands). */
+  /** Extra SVG inside the plot (the chart's own pixels). */
   children?: ReactNode;
   /** Additional values to include when computing the y-domain (bands). */
   extraDomainValues?: number[];
 }
 
-interface Layout<T> {
-  plotted: T[];
-  domain: [number, number];
-  ticks: number[];
-  yWidth: number;
-  xTicks: unknown[];
-}
+const numbers = <T extends Datum>(data: readonly T[], key: string): Float64Array => {
+  const out = new Float64Array(data.length);
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i][key];
+    // A missing value (a blank cell) is a gap, not a 0.
+    out[i] = v === null || v === undefined || v === "" ? NaN : Number(v);
+  }
+  return out;
+};
 
-function ScrubReporter<T>({ data, onScrub }: { data: readonly T[]; onScrub: (i: number | null) => void }) {
-  const active = useIsTooltipActive();
-  const pts = useActiveTooltipDataPoints<T>();
-  const last = useRef<number | null>(null);
-  useEffect(() => {
-    const idx = active && pts && pts.length ? data.indexOf(pts[0]) : null;
-    const next = idx === -1 ? null : idx;
-    if (next !== last.current) {
-      last.current = next;
-      onScrub(next);
-    }
-  });
-  return null;
+interface Mark {
+  color: string;
+  /** Thin and quiet: what the others are compared with. */
+  compare?: boolean;
+  /** A comparison in a colour of its own keeps its dashes, so it is not told apart by hue alone. */
+  dashed?: boolean;
 }
+const markSig = (ms: readonly Mark[]) => ms.map((m) => `${m.color}${m.compare ? "-" : ""}${m.dashed ? "." : ""}`).join("|");
 
-/** Scrub dot: a 4px dot in the series colour with a 2px paper ring. No glow. */
-function ActiveDot({ cx, cy, color, t }: { cx?: number; cy?: number; color: string; t: ChartTheme }) {
-  if (cx === undefined || cy === undefined) return null;
-  return <circle cx={cx} cy={cy} r={4} fill={color} stroke={t.canvas} strokeWidth={2} />;
-}
-
-/** End dot: a quiet 3px dot at the last value. No halo, no pulse (v3 charts are still at rest). */
-function LastDot({ cx, cy, color }: { cx?: number; cy?: number; color: string }) {
-  if (cx === undefined || cy === undefined) return null;
+/** Every line and fill of the chart, at rest: memoised, so a scrub, a tooltip or a header readout never redraws it. */
+const Drawn = memo(function Drawn({ d, marks, areas, morph }: { d: LineDrawing; marks: Mark[]; areas: readonly number[]; morph: number }) {
+  const root = useRef<SVGGElement>(null);
+  useMorph(root, d, morph);
+  // What the chart is compared with lies under the rest.
+  const order = marks.map((_, s) => s).sort((a, b) => Number(!!marks[b].compare) - Number(!!marks[a].compare) || b - a);
   return (
-    <g className="emp-end-dot">
-      <circle cx={cx} cy={cy} r={3} fill={color} />
+    <g ref={root}>
+      {areas.map((s, k) => (
+        <path key={`a${s}`} data-fill={s} className="ch-fill recharts-area emp-reveal" d={d.fills[k]} fill={marks[s].color} />
+      ))}
+      {d.reference ? <path className="ch-ref" d={d.reference} /> : null}
+      {order.map((s) => (
+        <path key={s} data-line={s} className="ch-line recharts-line emp-reveal" data-compare={marks[s].compare ? "" : undefined} data-dashed={marks[s].dashed ? "" : undefined} data-many={marks.length > 1 && s > 0 ? "" : undefined} d={d.lines[s]} stroke={marks[s].color} />
+      ))}
     </g>
   );
-}
+});
 
-/** Estimate a y-axis width from its tick labels (Recharts can't auto-size). */
-function axisWidth(labels: string[]): number {
-  const longest = labels.reduce((m, s) => Math.max(m, s.length), 0);
-  return Math.max(28, Math.round(longest * 6.6 + 10));
+/** The latest value: a ringed dot, away while another point is being read. */
+function EndDot({ scrub, x, y, color }: { scrub: Scrub; x: number; y: number; color: string }) {
+  return useScrubIndex(scrub) === null ? (
+    <g className="emp-end-dot">
+      <circle className="ch-dot" cx={x} cy={y} r={5} fill={color} />
+    </g>
+  ) : null;
 }
 
 /**
- * Time-series line chart (docs/DESIGN.md §6.5). One ink line on nothing: a single series is a 1.75px ink line, no
- * gridlines, no gradient fill, quiet tertiary axis on the right (3–5 ticks), a dotted 1px reference line at the start
- * value, a 1px crosshair and a plain dot. Colour only for multi-series (muted categorical hues, 1.5px). Lines draw in
- * on the first data load only (≤ 220ms, CSS); a data change morphs for 200ms. `onScrub` feeds the header figure.
+ * A new range or new numbers glide into place once (register chartMorph, 200 ms): the drawn heights are sampled every few
+ * pixels and mixed, so a chart of 60 points can become one of 1,800. The final paths are the exact ones React rendered.
+ */
+function useMorph(root: React.RefObject<SVGGElement | null>, d: LineDrawing, ms: number) {
+  const shown = useRef<{ d: LineDrawing; lines: Float64Array[]; floor: number } | null>(null);
+  useLayoutEffect(() => {
+    const step = 3;
+    const n = Math.max(2, Math.floor((d.box.x1 - d.box.x0) / step) + 1);
+    const xs = Float64Array.from({ length: n }, (_, k) => d.box.x0 + k * step);
+    const take = (t: LineDrawing["tracks"][number]) => {
+      const y = sampler(t);
+      return Float64Array.from(xs, (x) => y(x));
+    };
+    const was = shown.current;
+    const g = root.current;
+    const same = was && was.d !== d && was.d.box.x1 === d.box.x1 && was.d.box.y1 === d.box.y1 && was.d.tracks.length === d.tracks.length;
+    if (!ms || !same || !g) {
+      // Sampling is only worth its half millisecond once a change can follow: the next one starts from these pixels.
+      shown.current = { d, lines: [], floor: d.floor };
+      return;
+    }
+    const from = was.lines.length === d.tracks.length && was.lines[0]?.length === n ? was.lines : was.d.tracks.map(take);
+    const to = d.tracks.map(take);
+    const now = to.map((a) => a.slice());
+    shown.current = { d, lines: now, floor: d.floor };
+    const lines = d.tracks.map((_, s) => g.querySelector(`[data-line="${s}"]`));
+    const fills = [...g.querySelectorAll("[data-fill]")];
+    const f0 = was.floor;
+    let frame = 0;
+    let begin = 0;
+    const paint = (time: number) => {
+      begin ||= time;
+      const u = Math.min(1, (time - begin) / ms);
+      const k = easeOut(u);
+      for (let s = 0; s < to.length; s++) for (let i = 0; i < n; i++) now[s][i] = from[s][i] + (to[s][i] - from[s][i]) * k;
+      if (u < 1) {
+        const tracks = now.map((ys) => track(xs, ys));
+        tracks.forEach((t, s) => lines[s]?.setAttribute("d", linePath(t)));
+        fills.forEach((el) => el.setAttribute("d", areaPath(tracks[Number(el.getAttribute("data-fill"))], f0 + (d.floor - f0) * k)));
+        frame = requestAnimationFrame(paint);
+      } else rest();
+    };
+    const rest = () => {
+      lines.forEach((el, s) => el?.setAttribute("d", d.lines[s]));
+      fills.forEach((el, k) => el.setAttribute("d", d.fills[k]));
+    };
+    paint(performance.now());
+    return () => {
+      cancelAnimationFrame(frame);
+      rest();
+    };
+  }, [root, d, ms]);
+}
+
+/** Room for names at the line ends: below this width they go on a line under the chart. */
+const ENDS_FROM = 460;
+
+/**
+ * Time-series line chart (docs/design/LOOK.md §6). One series is a 2.25px accent line, optionally over a flat 9% fill; several
+ * take the content colours; what they are compared with is a thin quiet line. At most three gridlines, no gradient. The lines
+ * reveal on the first data load only (≤ 220 ms, CSS); a new range glides for 200 ms; nothing moves at rest. Pointer, touch
+ * drag and arrow keys read any point; `onScrub` feeds the header figure.
  */
 export function LineChart<T extends Datum>({
   data,
@@ -124,19 +190,21 @@ export function LineChart<T extends Datum>({
   height = 240,
   curve = "monotoneX",
   format = "money",
-  currency = "USD",
+  currency,
   xFormat = (v) => String(v),
   xTooltipFormat,
+  xLabel,
   yAxis = "right",
   area = false,
   colorBySign,
   startReference,
-  live,
   hero,
   includeZero,
   tooltip = true,
+  legend,
   onScrub,
   summaryLabel = "Chart",
+  summary: summaryOverride,
   loading,
   empty,
   cached,
@@ -147,222 +215,147 @@ export function LineChart<T extends Datum>({
   extraDomainValues,
 }: LineChartProps<T>) {
   const t = useChartTheme();
-  const [animate, setAnimate] = useState(false);
-  useEffect(() => {
-    const id = window.setTimeout(() => setAnimate(true), 300);
-    return () => window.clearTimeout(id);
-  }, []);
-
-  const visible = series.filter((s) => !s.hidden);
-  const bySign = colorBySign ?? visible.length === 1;
-  const first = visible[0] ? Number(data[0]?.[visible[0].key]) : NaN;
-  const lastV = visible[0] ? Number(data[data.length - 1]?.[visible[0].key]) : NaN;
-  const signColor = lastV >= first ? t.gain : t.loss;
-  const colorOf = (s: SeriesDef, i: number) =>
-    resolveColor(s.color) ?? (colorBySign === true ? signColor : defaultSeriesColor(t, i, visible.length));
-
-  const isEmpty = empty ?? data.length < 2;
+  const scrub = useScrub();
+  // Callers pass inline lambdas and arrays: read through a ref, compared by content, so they never redraw the chart.
   const fmt = valueFormatter(format, currency);
-  const tf = tickFormatter(format, currency, t.privacy);
+  const live = useRef({ xFormat, xTooltipFormat, fmt, tableFmt: tableFormatter(format, currency), onScrub, series });
+  live.current = { xFormat, xTooltipFormat, fmt, tableFmt: tableFormatter(format, currency), onScrub, series };
+  const sig = series.map((s) => [s.key, s.label, s.color, s.dashed, s.area, s.hidden, s.endLabel].join("\u0000")).join("\u0001");
+  const visible = useMemo(() => live.current.series.filter((s) => !s.hidden), [sig]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Latest formatters by ref: callers pass inline lambdas, which must not bust the layout cache below.
-  const fmtRef = useRef({ xFormat, xTooltipFormat, fmt });
-  fmtRef.current = { xFormat, xTooltipFormat, fmt };
+  const plan = useMemo(() => {
+    const areas = visible.map((s, i) => ((s.area ?? area) ? i : -1)).filter((i) => i >= 0);
+    // A fill says "how much", so its axis starts at zero, except where the story is the change since the first value.
+    const byStart = startReference ?? colorBySign ?? visible.length === 1;
+    return { areas, fromZero: areas.length > 0 && !byStart && !hero };
+  }, [visible, area, startReference, colorBySign, hero]);
 
-  // The morph animation only runs on a real data change: an always-active Recharts animation re-measures the
-  // path (getTotalLength) on every scrub re-render.
-  const prevData = useRef(data);
-  const morphUntil = useRef(0);
-  if (prevData.current !== data) {
-    const p = prevData.current;
-    // Compare plotted values, not row identity: callers often rebuild equal rows (a recomputed plan, a refetch), and
-    // that must not morph the line after the route has settled.
-    const keys = [x as string, ...series.map((s) => s.key as string)];
-    const same = (a: T, b: T) => a === b || keys.every((k) => (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k]);
-    // The first real data (from nothing) is the reveal's job, not a morph.
-    if (p.length >= 2 && (p.length !== data.length || p.some((d, i) => !same(d, data[i])))) morphUntil.current = performance.now() + 300;
-    prevData.current = data;
-  }
-  const dataMorph = performance.now() < morphUntil.current;
-
-  // Layout (decimation, y-domain, ticks) depends on data, width and series keys only — cached across scrub renders.
-  const seriesKey = series.map((s) => s.key).join("|");
-  const layoutCache = useRef<{ key: unknown[]; out: Layout<T> } | null>(null);
-  const layout = (width: number): Layout<T> => {
-    const key = [data, width, seriesKey, visible.length, includeZero, extraDomainValues?.join(","), yAxis, t.privacy, format, currency, x];
-    const c = layoutCache.current;
-    if (c && c.key.length === key.length && c.key.every((k, i) => k === key[i])) return c.out;
-    // Decimate above 2× pixel width (Rust does this for real data; this protects ad-hoc callers).
-    const maxPts = Math.max(64, width * 2);
-    const plotted = data.length > maxPts && visible.length === 1 ? lttb(data, maxPts, (_d, i) => i, (d) => Number(d[visible[0].key])) : data;
-    const values: number[] = [];
-    for (const d of plotted) for (const s of series) values.push(Number(d[s.key]));
-    if (extraDomainValues) values.push(...extraDomainValues);
-    const { domain, ticks } = niceDomain(values, { includeZero });
-    const yWidth = yAxis === "none" ? 0 : axisWidth(ticks.map(tf));
-    // One tick per distinct label (months on daily data), thinned to ≥64px apart (§13.5). Ticks are always explicit
-    // (interval 0) so Recharts never measures tick text (getStringSize forces layout).
-    const xf = fmtRef.current.xFormat;
-    const firsts: unknown[] = [];
-    let prev = "";
-    for (const d of plotted) {
-      const l = xf(d[x]);
-      if (l !== prev) firsts.push(d[x]);
-      prev = l;
-    }
-    const cap = Math.max(2, Math.floor((width - yWidth) / 64));
-    const step = Math.max(1, Math.ceil(firsts.length / cap));
-    const xTicks = firsts.filter((_, i) => i % step === 0);
-    const out = { plotted, domain, ticks, yWidth, xTicks };
-    layoutCache.current = { key, out };
-    return out;
+  const values = useMemo(() => visible.map((s) => numbers(data, s.key)), [data, visible]);
+  const first = values[0]?.[0] ?? NaN;
+  const last = values[0]?.[values[0].length - 1] ?? NaN;
+  const markOf = (s: SeriesDef, i: number): Mark => {
+    if (colorBySign === true) return { color: last >= first ? t.gain : t.loss };
+    const compare = !!s.dashed;
+    if (compare && isNeutral(s.color)) return { color: t.compare, compare };
+    return { color: resolveColor(s.color) ?? defaultSeriesColor(t, i, visible.length), compare, dashed: compare };
   };
+  const marks = visible.map(markOf);
+  const marksRef = useRef(marks);
+  if (markSig(marksRef.current) !== markSig(marks)) marksRef.current = marks;
 
-  // Latest scrub callback by ref, so the cached chart element below never calls a stale one.
-  const onScrubRef = useRef(onScrub);
-  onScrubRef.current = onScrub;
-  const seriesSig = series.map((s) => [s.key, s.label, s.color, s.dashed, s.area, s.hidden].join("\u0000")).join("\u0001");
-  // The chart subtree is cached by identity: a hero readout update (scrub → header re-render) must not re-render the
-  // Recharts tree — Recharts' Line calls getTotalLength() on every render, and re-renders re-run tick layout.
-  const chartCache = useRef<{ key: unknown[]; el: ReactNode } | null>(null);
+  // Only a real change of numbers glides: callers often rebuild equal rows (a refetch, a recomputed plan).
+  const seen = useRef<{ values: Float64Array[]; version: number }>({ values, version: 0 });
+  if (seen.current.values !== values) {
+    const a = seen.current.values;
+    const equal = a.length === values.length && a.every((v, s) => v.length === values[s].length && v.every((n, i) => Object.is(n, values[s][i])));
+    const real = !equal && (a[0]?.length ?? 0) >= 2;
+    seen.current = { values, version: seen.current.version + (real ? 1 : 0) };
+  }
+  const morph = seen.current.version > 0 && !t.reducedMotion ? motionMs("chartMorph") : 0;
 
-  const content = (size: { width: number; height: number }) => {
-    const lay = layout(size.width);
-    const { plotted, domain, ticks, yWidth, xTicks } = lay;
-    const lastIndex = plotted.length - 1;
-    const morph = animate && dataMorph && plotted.length <= 500 && !t.reducedMotion;
-    const strokeW = visible.length > 1 ? 1.5 : 1.75;
-    const cacheKey = [lay, size.height, t, morph, seriesSig, live, hero, tooltip, !!onScrub, children, startReference, curve, area, yAxis, colorBySign];
-    const hit = chartCache.current;
-    if (hit && hit.key.length === cacheKey.length && hit.key.every((k, i) => k === cacheKey[i])) return hit.el;
-
-    const el = (
-      <ComposedChart width={size.width} height={size.height} data={plotted} margin={MARGIN} accessibilityLayer>
-        <XAxis
-          dataKey={x as string as never}
-          tickLine={false}
-          axisLine={false}
-          tick={edgeAwareTick(t, (v) => fmtRef.current.xFormat(v), size.width)}
-          tickFormatter={(v) => fmtRef.current.xFormat(v)}
-          height={X_AXIS_HEIGHT}
-          tickMargin={8}
-          minTickGap={28}
-          ticks={xTicks as never}
-          interval={0}
-        />
-        <YAxis
-          hide={yAxis === "none"}
-          orientation={yAxis === "left" ? "left" : "right"}
-          width={yWidth}
-          axisLine={false}
-          tickLine={false}
-          tick={tickStyle(t)}
-          ticks={ticks}
-          domain={domain}
-          tickFormatter={tf}
-          interval={0}
-          tickMargin={6}
-          allowDataOverflow
-        />
-        {(startReference ?? bySign) && Number.isFinite(first) ? <ReferenceLine y={first} stroke={t.textTertiary} strokeOpacity={0.7} strokeWidth={1} strokeDasharray="1 3" ifOverflow="hidden" /> : null}
-        {children}
-        {visible.map((s, i) =>
-          (s.area ?? area) && colorOf(s, i) !== t.chartLine ? (
-            <Area
-              key={`a-${s.key}`}
-              type={curve}
-              dataKey={s.key}
-              stroke="none"
-              fill={colorOf(s, i)}
-              fillOpacity={0.08}
-              isAnimationActive={morph}
-              animationDuration={200}
-              animationEasing="ease-out"
-              activeDot={false}
-              tooltipType="none"
-            />
-          ) : null,
-        )}
-        {visible.map((s, i) => {
-          const c = colorOf(s, i);
-          return (
-            <Line
-              key={s.key}
-              type={curve}
-              dataKey={s.key}
-              name={s.label}
-              stroke={c}
-              strokeWidth={strokeW}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeDasharray={s.dashed ? "4 4" : undefined}
-              isAnimationActive={morph}
-              animationDuration={200}
-              animationEasing="ease-out"
-              dot={(p: { cx?: number; cy?: number; index?: number }) =>
-                p.index === lastIndex && i === 0 ? <LastDot key="last" cx={p.cx} cy={p.cy} color={c} /> : <g key={`d${p.index}`} />
-              }
-              activeDot={(p: { cx?: number; cy?: number }) => <ActiveDot cx={p.cx} cy={p.cy} color={c} t={t} />}
-            />
-          );
-        })}
-        {tooltip ? (
-          <Tooltip
-            cursor={{ stroke: t.textTertiary, strokeWidth: 1 }}
-            isAnimationActive={false}
-            offset={14}
-            content={(p) => {
-              const payload = ((p as unknown as { payload?: { dataKey?: unknown; value?: unknown }[] }).payload ?? []) as { dataKey?: unknown; value?: unknown }[];
-              if (!p.active || !payload.length) return null;
-              return (
-                <ChartTooltip
-                  privacy={t.privacy}
-                  title={(fmtRef.current.xTooltipFormat ?? fmtRef.current.xFormat)((p as unknown as { label?: unknown }).label)}
-                  rows={series.map((s, i) => {
-                    const item = payload.find((it) => it.dataKey === s.key);
-                    return { key: s.key, label: s.label, value: item ? fmtRef.current.fmt(Number(item.value)) : "—", color: colorOf(s, Math.max(0, visible.indexOf(s))) ?? seriesColor(t, i), dashed: s.dashed };
-                  })}
-                />
-              );
-            }}
-          />
-        ) : (
-          <Tooltip cursor={{ stroke: t.textTertiary, strokeWidth: 1 }} content={() => null} isAnimationActive={false} />
-        )}
-        {onScrub ? <ScrubReporter data={plotted} onScrub={(i) => onScrubRef.current?.(i === null ? null : data.indexOf(plotted[i]))} /> : null}
-      </ComposedChart>
-    );
-    chartCache.current = { key: cacheKey, el };
-    return el;
+  const extra = extraDomainValues?.join(",");
+  const cache = useRef<{ key: unknown[]; d: LineDrawing } | null>(null);
+  // With names at the line ends the values move to the left, so the two never share a side.
+  const named = (width: number) => !!legend && visible.length > 1 && width >= ENDS_FROM;
+  const sideOf = (width: number) => (named(width) && yAxis === "right" ? "left" : yAxis);
+  const draw = (width: number): LineDrawing => {
+    const ratio = deviceRatio();
+    const ends = named(width) ? visible.map((s) => fitLabel(s.endLabel ?? s.label, 140, t.fontFamily)) : undefined;
+    const key = [values, plan, width, height, curve, includeZero, extra, yAxis, t.privacy, format, currency, x, ratio, t.fontFamily, startReference, ends?.join("\u0000")];
+    const hit = cache.current;
+    if (hit && hit.key.every((k, i) => k === key[i])) return hit.d;
+    const d = drawLines({
+      values,
+      areas: plan.areas,
+      fromZero: includeZero || plan.fromZero,
+      reference: startReference ? values[0]?.[0] : undefined,
+      curves: visible.map(() => curve),
+      extra: extraDomainValues,
+      yAxis: sideOf(width),
+      ends,
+      width,
+      height,
+      font: t.fontFamily,
+      ratio,
+      formatY: tickFormatter(format, currency, t.privacy),
+      labelAt: (i) => live.current.xFormat(data[i][x]),
+    });
+    cache.current = { key, d };
+    return d;
   };
 
   const summary = useMemo(() => {
+    if (summaryOverride) return summaryOverride;
     const s = visible[0];
     if (!s) return summaryLabel;
     // The span names years when the range needs them ("from Dec 2025 to Nov 2026"), not the axis's short labels.
     const span = data.length ? spanLabel(data[0][x], data[data.length - 1][x], (v) => xFormat(v)) : "";
-    return summarizeSeries(summaryLabel, data.map((d) => Number(d[s.key])), fmt, undefined, undefined, span);
+    return summarizeSeries(summaryLabel, Array.from(values[0]), fmt, undefined, undefined, span);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, summaryLabel]);
+  }, [values, summaryLabel, summaryOverride]);
 
   // Built lazily — only when "View as table" is opened (formatting every row × series on each render is costly).
-  const seriesLabels = series.map((s) => `${s.key}\u0000${s.label}`).join("\u0001");
   const table = useMemo(
     () => (): ChartTable => {
-      const { xFormat: xf, xTooltipFormat: xtf, fmt: f } = fmtRef.current;
+      const { xFormat: xf, xTooltipFormat: xtf, tableFmt: f, series: all } = live.current;
       return {
-        columns: [String(x), ...series.map((s) => s.label)],
-        rows: data.map((d) => [(xtf ?? xf)(d[x]), ...series.map((s) => f(Number(d[s.key])))]),
-        sensitiveCols: series.map((_, i) => i + 1),
+        columns: [xColumnLabel(String(x), xLabel), ...all.map((s) => s.label)],
+        rows: data.map((d) => [(xtf ?? xf)(d[x]), ...all.map((s) => (d[s.key] == null ? "" : f(Number(d[s.key]))))]),
+        sensitiveCols: all.map((_, i) => i + 1),
       };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, seriesLabels, x],
+    [data, sig, x, xLabel],
   );
 
+  const words = (i: number) => {
+    const row = data[i];
+    if (!row) return "";
+    const when = (live.current.xTooltipFormat ?? live.current.xFormat)(row[x]);
+    if (t.privacy) return `${when}: values hidden`;
+    const parts = series.map((s) => (row[s.key] == null ? "" : `${series.length > 1 ? `${s.label} ` : ""}${live.current.fmt(Number(row[s.key]))}`)).filter(Boolean);
+    return `${when}: ${parts.join(", ")}`;
+  };
+
+  const names = <SeriesKey items={visible.map((s, i) => ({ key: s.key, label: s.label, color: marks[i].color, dashed: s.dashed }))} />;
   return (
-    <ChartFrame height={height} summary={summary} title={summaryLabel} loading={loading} empty={isEmpty} cached={cached} table={table} header={header} footer={footer} className={className} hero={hero}>
-      {content}
+    <ChartFrame height={height} summary={summary} title={summaryLabel} loading={loading} empty={empty ?? data.length < 2} cached={cached} table={table} header={header} footer={footer} below={legend ? (width) => (named(width) ? null : names) : undefined} className={className} hero={hero}>
+      {(size) => {
+        const d = draw(size.width);
+        const step = d.count > 1 ? (d.box.x1 - d.box.x0) / (d.count - 1) : 0;
+        const at = (i: number) => d.box.x0 + i * step;
+        const end = values[0]?.[d.count - 1];
+        return (
+          <div className="ch-plot recharts-wrapper">
+            <Surface width={size.width} height={size.height}>
+              <Grid grid={d.grid} base={d.base} />
+              <XTicks ticks={d.xTicks} height={size.height} />
+              <YTicks ticks={d.yTicks} side={sideOf(size.width)} box={d.box} width={size.width} />
+              <Drawn d={d} marks={marksRef.current} areas={plan.areas} morph={morph} />
+              {children}
+              <LineEnds ends={d.ends} x={d.box.x1 + 13} />
+              {end === end && d.count > 0 ? <EndDot scrub={scrub} x={d.box.x1} y={d.yOf(end)} color={marks[0]?.color} /> : null}
+              <Crosshair scrub={scrub} box={d.box} at={at} dots={(i) => visible.map((_, s) => ({ y: d.yOf(values[s][i]), color: marks[s].compare && !marks[s].dashed ? t.textTertiary : marks[s].color }))} />
+            </Surface>
+            <ScrubLayer scrub={scrub} box={d.box} count={d.count} find={(px) => (step ? Math.round(px / step) : 0)} label={summaryLabel} say={words} onIndex={(i) => live.current.onScrub?.(i)} />
+            {tooltip ? (
+              <ScrubTip scrub={scrub} box={d.box} width={size.width} at={at}>
+                {(i) => (
+                  <ChartTooltip
+                    privacy={t.privacy}
+                    title={(live.current.xTooltipFormat ?? live.current.xFormat)(data[i]?.[x])}
+                    rows={series.map((s, k) => {
+                      const v = data[i]?.[s.key];
+                      const m = marks[visible.indexOf(s)];
+                      return { key: s.key, label: s.label, value: v == null ? "—" : fmt(Number(v)), color: series.length > 1 ? (m?.color ?? seriesColor(t, k)) : undefined, dashed: s.dashed, muted: !!m?.compare };
+                    })}
+                  />
+                )}
+              </ScrubTip>
+            ) : null}
+          </div>
+        );
+      }}
     </ChartFrame>
   );
 }

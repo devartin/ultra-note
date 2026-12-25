@@ -6,9 +6,9 @@ export interface SparklineProps {
   data: readonly number[];
   width?: number | string;
   height?: number;
-  /** "ink" = --chart-line (default, DESIGN §2.3: single-series trend lines are ink — gain/loss lives on the delta pill); "trend" colours by sign of last − first; "accent"; or any CSS colour / var(). */
+  /** "ink" (default): quiet ink with a full-ink end dot; "accent"; "trend" colours by sign of last − first; a stored name or any CSS colour. */
   color?: "trend" | "ink" | "accent" | string;
-  /** Show the 4px end dot. */
+  /** Show the 5px end dot. */
   endDot?: boolean;
   area?: boolean;
   strokeWidth?: number;
@@ -19,16 +19,16 @@ export interface SparklineProps {
 }
 
 /**
- * Sparkline (docs/DESIGN.md §6.5): a 1.5px ink line on nothing, a 4px end dot, no fill, no halo, still at rest. Pure
- * SVG (no Recharts) so dozens can render in a dashboard cheaply; downsampled with LTTB above 120 points. Uses a
- * 100-wide viewBox stretched to the box. `area` draws a flat 6% wash only for coloured (non-ink) lines.
+ * Sparkline: a 1.5px quiet line and a dot at the latest value, still at rest. Pure SVG so dozens can render in a dashboard
+ * cheaply; downsampled with LTTB above 120 points. Uses a 100-wide viewBox stretched to the box. `area` adds the flat 9% fill.
  */
 export function Sparkline({ data, width = "100%", height = 32, color = "ink", endDot = true, area = false, strokeWidth = 1.5, className, live: _live, ...aria }: SparklineProps) {
   void _live;
   const t = useChartTheme();
   const pts = useMemo(() => (data.length > 120 ? lttbValues(data, 120) : data.slice()), [data]);
   const stroke =
-    color === "trend" ? ((pts[pts.length - 1] ?? 0) >= (pts[0] ?? 0) ? t.gain : t.loss) : color === "accent" ? t.accent : color === "ink" ? t.chartLine : (resolveColor(color) ?? color);
+    color === "trend" ? ((pts[pts.length - 1] ?? 0) >= (pts[0] ?? 0) ? t.gain : t.loss) : color === "accent" ? t.accent : color === "ink" ? "var(--icon)" : (resolveColor(color) ?? color);
+  const dot = color === "ink" ? t.text : stroke;
   const geom = useMemo(() => {
     if (pts.length < 2) return null;
     let min = Infinity;
@@ -51,7 +51,7 @@ export function Sparkline({ data, width = "100%", height = 32, color = "ink", en
       {geom ? (
         <>
           <svg width="100%" height={height} viewBox={`0 0 100 ${height}`} preserveAspectRatio="none" aria-hidden style={{ overflow: "visible" }}>
-            {area && stroke !== t.chartLine ? <path d={geom.areaPath} fill={stroke} fillOpacity={0.06} /> : null}
+            {area ? <path d={geom.areaPath} fill={stroke} fillOpacity={0.09} /> : null}
             <path d={geom.line} fill="none" stroke={stroke} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
           </svg>
           {endDot ? (
@@ -60,19 +60,19 @@ export function Sparkline({ data, width = "100%", height = 32, color = "ink", en
               aria-hidden
               style={{
                 position: "absolute",
-                left: `calc(${geom.end[0]}% - 2px)`,
-                top: geom.end[1] - 2,
-                width: 4,
-                height: 4,
+                left: `calc(${geom.end[0]}% - 3px)`,
+                top: geom.end[1] - 2.5,
+                width: 5,
+                height: 5,
                 borderRadius: 9999,
-                background: stroke,
+                background: dot,
               }}
             />
           ) : null}
         </>
       ) : (
         <svg width="100%" height={height} aria-hidden>
-          <line x1="0" x2="100%" y1={height / 2} y2={height / 2} stroke={t.border} strokeDasharray="3 3" />
+          <line x1="0" x2="100%" y1={height / 2} y2={height / 2} stroke="var(--line-strong)" />
         </svg>
       )}
     </div>

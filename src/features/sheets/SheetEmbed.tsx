@@ -3,25 +3,34 @@
  * (selectable, accessible) with the workbook's formats, fills, conditional formats and data bars, and stays live
  * through `sheet:changed`. "Open" jumps to the sheet.
  */
+import { cellShown } from './region';
 import { ArrowUpRight, Sheet as SheetIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { navigate } from '@/app/router';
 import { api, errorMessage, listen } from '@/backend';
 import type { CellStyle, Id, Rect, SheetMeta } from '@/backend/types';
 import { useTree } from '@/stores/tree';
-import { Button } from '@/ui/Button';
 import { Skeleton } from '@/ui/Skeleton';
 import { useRootAttr } from '@/ui/motion/useReducedEffects';
 import { cellKey, colName, parseRect, rectName, splitSheetRef } from './engine/addr';
-import { adaptFill, adaptText } from './GridCanvas';
+import { adaptFill, adaptLine, adaptText } from './GridCanvas';
+// Spreadsheet chrome loads with the embed (3c perf P1-8).
+import '@/styles/grid.css';
 
 export interface SheetEmbedProps {
   pageId: Id;
   sheetId?: Id;
   range?: string;
+  /**
+   * The spreadsheet's edited time: the range is read again when it moves. The desktop app sends `sheet:changed` only
+   * for outside refreshes, so edits and removed sheets reach a page left open this way.
+   */
+  version?: number | null;
 }
 
 interface Loaded {
+  /** How much was asked for, before it was cut to what an embed shows. */
+  asked: { rows: number; cols: number };
   sheet: SheetMeta;
   rect: Rect;
   styles: Record<number, CellStyle>;
@@ -33,7 +42,52 @@ interface Loaded {
 const MAX_ROWS_EMBED = 200;
 const MAX_COLS_EMBED = 26;
 
-export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) {
+
+/** A spreadsheet with nothing in it yet: a few empty cells that open it, so the first click lands in the real grid. */
+function EmptyGrid({ onOpen }: { onOpen: () => void }) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="cursor-pointer"
+      aria-label="Open and add data"
+      title="Open and add data"
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        onOpen();
+      }}
+    >
+      <table aria-hidden>
+        <tbody>
+          <tr>
+            <td className="emp-embed-num" />
+            {[0, 1, 2, 3, 4].map((c) => (
+              <td key={c} className="emp-embed-num">
+                {colName(c)}
+              </td>
+            ))}
+          </tr>
+          {[1, 2, 3, 4].map((r) => (
+            <tr key={r}>
+              <td className="emp-embed-num">
+                {r}
+              </td>
+              {[0, 1, 2, 3, 4].map((c) => (
+                <td key={c} className="text-tertiary">
+                  {r === 1 && c === 0 ? 'Click to add data' : ''}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export default function SheetEmbed({ pageId, sheetId, range, version }: SheetEmbedProps) {
   const title = useTree((s) => s.byId.get(pageId)?.title);
   const theme = useRootAttr('data-theme');
   const dark = theme === 'dark' || theme === 'midnight';
@@ -62,9 +116,10 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
         const parsed = range ? splitSheetRef(range) : null;
         const byName = parsed?.sheet ? wb.sheets.find((s) => s.name.toLowerCase() === parsed.sheet!.toLowerCase()) : undefined;
         const sheet = byName ?? wb.sheets.find((s) => s.id === sheetId) ?? wb.sheets.find((s) => !s.hidden) ?? wb.sheets[0];
-        if (!sheet) throw new Error('This workbook has no sheets');
+        if (!sheet) throw new Error('This spreadsheet has no sheets');
         let rect = parsed ? parseRect(parsed.ref.replace(/\$/g, '')) : null;
         if (!rect) rect = { r0: 0, c0: 0, r1: Math.max(0, sheet.maxRow), c1: Math.max(0, sheet.maxCol) };
+        const asked = { rows: Math.min(rect.r1, Math.max(rect.r0, sheet.maxRow)) - rect.r0 + 1, cols: Math.min(rect.c1, Math.max(rect.c0, sheet.maxCol)) - rect.c0 + 1 };
         rect = { ...rect, r1: Math.min(rect.r1, rect.r0 + MAX_ROWS_EMBED - 1, Math.max(rect.r0, sheet.maxRow)), c1: Math.min(rect.c1, rect.c0 + MAX_COLS_EMBED - 1, Math.max(rect.c0, sheet.maxCol)) };
         const res = await api.sheet.getRange({ sheetId: sheet.id, rect });
         const cells: Loaded['cells'] = new Map();
@@ -81,7 +136,7 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
         let styles = wb.styles;
         if ([...cells.values()].some((c) => (c.cf && !styles[c.cf]) || (c.barStyle && !styles[c.barStyle]))) styles = (await api.sheet.workbookGet({ id: pageId })).styles;
         if (!live) return;
-        setData({ sheet, rect, styles, cells, merges: res.merges, widths: new Map(res.colWidths) });
+        setData({ sheet, rect, asked, styles, cells, merges: res.merges, widths: new Map(res.colWidths) });
         setError(null);
       } catch (e) {
         if (live) setError(errorMessage(e) || 'This range couldn’t be loaded');
@@ -90,7 +145,7 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
     return () => {
       live = false;
     };
-  }, [pageId, sheetId, range, tick]);
+  }, [pageId, sheetId, range, tick, version]);
 
   const covered = useMemo(() => {
     const set = new Set<number>();
@@ -131,20 +186,21 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
   const cols: number[] = [];
   for (let c = rect.c0; c <= rect.c1; c++) cols.push(c);
   const empty = cells.size === 0;
+  const open = () => navigate({ t: 'sheet', id: pageId, sheetId: sheet.id });
+  // The whole sheet needs no cells beside its name; a part of it does, and a part cut short says so.
+  const part = !empty && !!range && (rect.r0 > 0 || rect.c0 > 0 || rect.r1 < sheet.maxRow || rect.c1 < sheet.maxCol);
+  const { rows: allRows, cols: allCols } = data.asked;
+  const cut = rows.length < allRows ? `The first ${rows.length} of ${allRows.toLocaleString()} rows.` : cols.length < allCols ? `The first ${cols.length} of ${allCols.toLocaleString()} columns.` : null;
   return (
     <div className="emp-sheet-embed" data-embed="sheet">
-      <div className="emp-sheet-embed-head">
-        <SheetIcon size={14} aria-hidden />
+      <button type="button" className="emp-sheet-embed-head" title="Open the spreadsheet" onClick={open}>
+        <SheetIcon size={16} aria-hidden />
         <b>{title || 'Untitled spreadsheet'}</b>
-        <span>· {sheet.name}</span>
-        <span className="emp-sheet-embed-range">{rectName(rect)}</span>
-        <span className="flex-1" />
-        <Button size="xs" variant="ghost" iconRight={ArrowUpRight} onClick={() => navigate({ t: 'sheet', id: pageId, sheetId: sheet.id })}>
-          Open
-        </Button>
-      </div>
+        <span>{part ? `${sheet.name}, ${rectName(rect)}` : sheet.name}</span>
+        <ArrowUpRight size={14} className="emp-sheet-embed-go" aria-hidden />
+      </button>
       {empty ? (
-        <div className="px-3 py-6 text-center text-[13px] text-tertiary">This range is empty. Open the workbook to add data.</div>
+        <EmptyGrid onOpen={open} />
       ) : (
         <div className="emp-sheet-embed-scroll">
           <table aria-label={`${sheet.name} ${rectName(rect)}`}>
@@ -173,8 +229,8 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
                     if (st.font?.size && st.font.size !== 13) css.fontSize = `${st.font.size / 14}rem`;
                     if (st.align?.h) css.textAlign = st.align.h;
                     if (st.align?.wrap) css.whiteSpace = 'normal';
-                    if (st.border?.b) css.borderBottom = `${st.border.b.style === 'medium' ? 2 : 1}px solid ${adaptText(st.border.b.color, dark)}`;
-                    if (st.border?.t) css.borderTop = `${st.border.t.style === 'medium' ? 2 : 1}px solid ${adaptText(st.border.t.color, dark)}`;
+                    if (st.border?.b) css.borderBottom = `${st.border.b.style === 'medium' ? 2 : 1}px solid ${adaptLine(st.border.b.color, dark)}`;
+                    if (st.border?.t) css.borderTop = `${st.border.t.style === 'medium' ? 2 : 1}px solid ${adaptLine(st.border.t.color, dark)}`;
                     const bar = cd?.bar !== undefined && cd.bar > 0 ? { width: `calc(${cd.bar * 100}% - 6px)`, background: style(cd.barStyle).fill ?? 'var(--accent-solid)' } : null;
                     return (
                       <td
@@ -187,7 +243,7 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
                         title={cd?.d && cd.d.length > 40 ? cd.d : undefined}
                       >
                         {bar ? <span className="emp-embed-bar" style={bar} aria-hidden /> : null}
-                        <span className="emp-embed-text">{cd?.d ?? ''}</span>
+                        <span className="emp-embed-text">{cd ? cellShown(cd, st.role) : ''}</span>
                       </td>
                     );
                   })}
@@ -197,12 +253,11 @@ export default function SheetEmbed({ pageId, sheetId, range }: SheetEmbedProps) 
           </table>
         </div>
       )}
-      <div className="emp-sheet-embed-foot">
-        <span>
-          {colName(rect.c0)}–{colName(rect.c1)} · {rect.r1 - rect.r0 + 1} rows
-        </span>
-        <span>Live from the workbook</span>
-      </div>
+      {cut ? (
+        <button type="button" className="emp-sheet-embed-foot" onClick={open}>
+          {cut} Open the spreadsheet for the rest.
+        </button>
+      ) : null}
     </div>
   );
 }

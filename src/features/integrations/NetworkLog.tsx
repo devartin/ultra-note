@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, listen } from "@/backend";
 import type { NetworkLogEntry } from "@/backend/types";
 import { cn } from "@/lib/cn";
+import { dayText, formatTime, isoDay } from "@/lib/dates";
 import { formatBytes } from "@/lib/format";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
@@ -23,10 +24,7 @@ import "./integrations.css";
 const CONNECTOR_LABEL: Record<string, string> = { google: "Google", frankfurter: "Frankfurter", stooq: "Stooq", coingecko: "CoinGecko", finnhub: "Finnhub", tiingo: "Tiingo", yahoo: "Yahoo", updater: "Updates", "remote-image": "Images" };
 
 function time(at: number): string {
-  const d = new Date(at);
-  const today = new Date();
-  const sameDay = d.toDateString() === today.toDateString();
-  return sameDay ? d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return isoDay(at) === isoDay() ? formatTime(at) : dayText(at, { month: "short", day: "numeric" });
 }
 
 export function OfflineSwitch() {
@@ -37,7 +35,7 @@ export function OfflineSwitch() {
     try {
       await api.network.setOffline({ offline: on });
       await useSettings.getState().load();
-      notify.info(on ? "Offline mode is on" : "Offline mode is off", { description: on ? "Ultra Note won’t make any network requests, including update checks." : undefined });
+      notify.info(on ? "Offline mode is on" : "Offline mode is off", { description: on ? "Ultranote won’t make any network requests, including update checks." : undefined });
     } catch (e) {
       notify.fromError(e, "Couldn’t change offline mode");
     } finally {
@@ -51,7 +49,7 @@ export function OfflineSwitch() {
       </span>
       <div className="min-w-0 flex-1">
         <div className="text-body font-semibold text-primary">Offline mode</div>
-        <div className="text-caption text-secondary">{offline ? "Every request is refused — Google, market data and updates." : "Ultra Note only contacts services you’ve connected."}</div>
+        <div className="text-caption text-secondary">{offline ? "Every request is refused: Google, market data and updates." : "Ultranote only contacts services you’ve connected, and price providers when you open Markets or Investments."}</div>
       </div>
       <Switch checked={offline} disabled={busy} onCheckedChange={(v) => void set(v)} aria-label="Offline mode" />
     </div>
@@ -151,7 +149,7 @@ export function NetworkLog({ limit = 1000, height = 420 }: { limit?: number; hei
               {totals.failed ? ` · ${totals.failed} failed` : ""}
             </span>
             <span aria-hidden>·</span>
-            Query strings are never logged. Ultra Note sends no telemetry.
+            Query strings are never logged. Ultranote sends no telemetry.
           </m.p>
         ) : null}
       </AnimatePresence>

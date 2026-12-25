@@ -5,13 +5,15 @@
  */
 import { ArrowBigUp, Eye, EyeOff } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { api, latestRequest } from "@/backend";
 import type { PasswordStrength } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
 import { StrengthMeter } from "@/ui/StrengthMeter";
+import { sendsPassword } from "./newPassword";
+import { guessTime, LEVEL_LABEL, strengthLevel, strengthTip } from "./strength";
 import "./vault.css";
 
 export interface PasswordFieldProps {
@@ -24,10 +26,11 @@ export interface PasswordFieldProps {
   size?: "lg" | "xl";
   autoFocus?: boolean;
   disabled?: boolean;
-  /** Show the strength meter and report the score. */
+  /** Show the strength meter (what may be set is `useNewPassword`'s to say). */
   strength?: boolean;
-  onStrength?: (s: PasswordStrength | null) => void;
   onEnter?: () => void;
+  /** Where Tab goes instead of the controls inside the field. */
+  onTab?: () => void;
   /** "current-password" for unlock, "new-password" for create. */
   purpose?: "current" | "new";
   name?: string;
@@ -50,8 +53,8 @@ export function PasswordField({
   autoFocus,
   disabled,
   strength,
-  onStrength,
   onEnter,
+  onTab,
   purpose = "current",
   name,
   id,
@@ -63,21 +66,19 @@ export function PasswordField({
   const [shown, setShown] = useState(false);
   const [caps, setCaps] = useState(false);
   const result = useStrength(strength ? value : null);
-  const onStrengthRef = useRef(onStrength);
-  onStrengthRef.current = onStrength;
-  useEffect(() => {
-    if (strength) onStrengthRef.current?.(result);
-  }, [result, strength]);
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (typeof e.getModifierState === "function") setCaps(e.getModifierState("CapsLock"));
-    if (e.key === "Enter" && onEnter) {
+    if (sendsPassword(e) && onEnter) {
       e.preventDefault();
       onEnter();
+    } else if (onTab && e.type === "keydown" && e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      onTab();
     }
   };
 
-  const meterHelper = strength && value ? <StrengthHelper result={result} length={[...value].length} /> : null;
+  const meterHelper = strength && value ? <StrengthHelper result={result} length={[...value].length} tips={!error} /> : null;
 
   return (
     <div className={cn("flex flex-col gap-2", className)}>
@@ -115,6 +116,7 @@ export function PasswordField({
                   className="emp-caps-chip"
                   role="status"
                   initial={{ opacity: 0, scale: 0.9 }}
+                  // motion: confirmation (the strength chip)
                   animate={{ opacity: 1, scale: 1, transition: { duration: 0.12 } }}
                   exit={{ opacity: 0, transition: { duration: 0.08 } }}
                 >
@@ -137,6 +139,7 @@ export function PasswordField({
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
+                    // motion: iconSwap
                     transition={{ duration: 0.12 }}
                     style={{ display: "flex" }}
                   >
@@ -150,7 +153,7 @@ export function PasswordField({
       />
       {strength ? (
         <div className="flex flex-col gap-1.5">
-          <StrengthMeter score={value ? (result?.score ?? null) : null} />
+          <StrengthMeter score={value && result ? strengthLevel(result, [...value].length) : null} />
           {meterHelper}
         </div>
       ) : null}
@@ -158,19 +161,15 @@ export function PasswordField({
   );
 }
 
-const SCORE_LABEL = ["Very weak", "Weak", "Fair", "Strong", "Very strong"] as const;
-
-function StrengthHelper({ result, length }: { result: PasswordStrength | null; length: number }) {
-  if (!result) return <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>Checking…</span>;
-  const tip = length < 10 ? "Use at least 10 characters." : result.warning || result.suggestions[0];
-  const tone = result.score >= 3 ? "var(--gain-text)" : result.score === 2 ? "var(--warning-text)" : "var(--loss-text)";
+/** One word when it will do; a word and what to change when it will not. How long guessing takes is in its tooltip. */
+function StrengthHelper({ result, length, tips }: { result: PasswordStrength | null; length: number; tips: boolean }) {
+  if (!result) return <span className="emp-strength">Checking…</span>;
+  const level = strengthLevel(result, length);
+  const tip = !tips || level > 1 ? undefined : result.common ? "Found in lists of leaked passwords" : strengthTip(result, length);
   return (
-    <span className="flex flex-wrap items-baseline gap-x-2 text-caption" style={{ fontWeight: 400 }}>
-      <span style={{ color: tone, fontWeight: 600 }}>{SCORE_LABEL[result.score]}</span>
-      <span className="text-tertiary">
-        {result.common ? "Found in lists of leaked passwords" : `Would take ${result.crackTime} to guess offline`}
-        {tip ? ` · ${tip}` : ""}
-      </span>
+    <span className="emp-strength" data-weak={level < 2 ? "" : undefined} title={result.common ? undefined : guessTime(result)}>
+      <b>{LEVEL_LABEL[level]}</b>
+      {tip ? ` ${tip}` : null}
     </span>
   );
 }
@@ -197,11 +196,6 @@ export function useStrength(password: string | null): PasswordStrength | null {
     return () => window.clearTimeout(t);
   }, [password, latest]);
   return res;
-}
-
-/** §9.10: zxcvbn ≥ 3 and ≥ 10 characters (the byte cap is enforced by the backend). */
-export function passwordAcceptable(pw: string, s: PasswordStrength | null): boolean {
-  return [...pw].length >= 10 && !!s && s.score >= 3 && !s.common;
 }
 
 export default PasswordField;

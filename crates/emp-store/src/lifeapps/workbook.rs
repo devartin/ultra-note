@@ -2,11 +2,13 @@
 //! (`workbooks` / `sheets` / `sheet_bands` payloads, §10.2), ready to be written inside the install transaction.
 //!
 //! Conventions (§16.5): input cells carry `role:'input'`, outputs are bold, constants are named ranges on Inputs,
-//! header rows are frozen, dates are ISO, check results colour the tab.
+//! header rows are frozen, check results colour the tab. Templates write dates as ISO text (`2027-01-01`) and style
+//! them `yyyy-mm-dd`; both are shown in the workspace's date format (`date_fmt`, e.g. `mmm d, yyyy` for the US).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use emp_sheets::dialect::RowValue;
 use emp_sheets::workbook::persist::WorkbookFile;
 use emp_sheets::workbook::sheet::CondFormatRule;
 use emp_sheets::workbook::style::{CellRole, FontStyle};
@@ -44,14 +46,43 @@ fn sheet_err(e: emp_sheets::SheetError) -> StoreError {
     crate::repo::workbooks::sheet_err(e)
 }
 
+/// The number format templates use for dates; shown in the workspace's date format instead.
+const ISO_DATE_FMT: &str = "yyyy-mm-dd";
+
+/// The number format a template asks for, as the workspace writes it: `yyyy-mm-dd` in its date format, `currency` (and
+/// `currency0`, without cents) in its currency.
+fn workspace_fmt(f: &str, date_fmt: &str, currency: &str) -> String {
+    match f {
+        ISO_DATE_FMT => date_fmt.to_owned(),
+        "currency" => emp_sheets::numfmt::currency_format(currency, None),
+        "currency0" => emp_sheets::numfmt::currency_format(currency, Some(0)),
+        other => other.to_owned(),
+    }
+}
+
+/// A typed ISO date (`2027-01-01`), which the sheet engine reads as a date and formats `yyyy-mm-dd`.
+fn is_iso_date(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
 fn fill_sheet(
     wb: &mut Workbook,
     sid: emp_sheets::SheetId,
     s: &SheetSpec,
     scope: &Scope<'_>,
     actx: &AnswerContext,
+    date_fmt: &str,
 ) -> Result<()> {
     let mut edits = Vec::new();
+    let mut dates = Vec::new();
     for g in &s.grid {
         let (r0, c0) =
             parse_a1(&g.at).ok_or_else(|| StoreError::invalid(format!("bad cell {}", g.at)))?;
@@ -60,10 +91,18 @@ fn fill_sheet(
                 if input.is_empty() {
                     continue;
                 }
+                let (r, c) = (
+                    r0 + u32::try_from(i).unwrap_or(0),
+                    c0 + u32::try_from(j).unwrap_or(0),
+                );
+                let text = render(input, scope, actx);
+                if is_iso_date(text.trim()) {
+                    dates.push(Rect::cell(r, c));
+                }
                 edits.push(CellEdit {
-                    row: r0 + u32::try_from(i).unwrap_or(0),
-                    col: c0 + u32::try_from(j).unwrap_or(0),
-                    input: Some(render(input, scope, actx)),
+                    row: r,
+                    col: c,
+                    input: Some(text),
                 });
             }
         }
@@ -75,6 +114,18 @@ fn fill_sheet(
             s.name, e.message
         )));
     }
+    // Typed dates (the first payment, the changelog's day) read in the workspace's date format.
+    if !dates.is_empty() && date_fmt != ISO_DATE_FMT {
+        let patch = StylePatch {
+            num_fmt: Some(Some(date_fmt.to_owned())),
+            ..StylePatch::default()
+        };
+        wb.set_style(sid, &dates, &patch).map_err(sheet_err)?;
+    }
+    let currency = match actx.answers.get("currency") {
+        Some(RowValue::Text(code)) => code.to_string(),
+        _ => "USD".to_owned(),
+    };
     for st in &s.styles {
         let patch = StylePatch {
             font: (st.bold || st.italic || st.color.is_some()).then(|| {
@@ -86,7 +137,10 @@ fn fill_sheet(
                 })
             }),
             fill: st.fill.clone().map(Some),
-            num_fmt: st.num_fmt.clone().map(Some),
+            num_fmt: st
+                .num_fmt
+                .as_deref()
+                .map(|f| Some(workspace_fmt(f, date_fmt, &currency))),
             role: match st.role.as_deref() {
                 Some("input") => Some(Some(CellRole::Input)),
                 Some("output") => Some(Some(CellRole::Output)),
@@ -181,6 +235,7 @@ pub fn build(
     ids: &IdGen,
     scope: &Scope<'_>,
     actx: &AnswerContext,
+    date_fmt: &str,
 ) -> Result<WorkbookRows> {
     let mut wb = Workbook::empty(Arc::new(CacheHost::new()));
     let mut sheet_ids = Vec::new();
@@ -201,7 +256,7 @@ pub fn build(
             .map_err(sheet_err)?;
     }
     for (s, sid) in sheets.iter().zip(&sheet_ids) {
-        fill_sheet(&mut wb, *sid, s, scope, actx)?;
+        fill_sheet(&mut wb, *sid, s, scope, actx, date_fmt)?;
     }
     if spec.post.as_deref() == Some("settle") {
         settle(&mut wb)?;
@@ -263,12 +318,16 @@ pub fn build(
                 col_widths: sf.col_widths.clone(),
                 row_heights: sf.row_heights.clone(),
                 merges: sf.merges.clone(),
+                lists: Vec::new(),
                 cond_formats: sf
                     .cond_formats
                     .iter()
                     .filter_map(|c| serde_json::to_value(c).ok())
                     .collect(),
                 charts: sf.charts.clone(),
+                filter: sf.filter.clone(),
+                col_styles: sf.col_styles.clone(),
+                row_styles: sf.row_styles.clone(),
                 max_row: mr,
                 max_col: mc,
             },

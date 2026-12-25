@@ -21,6 +21,9 @@ pub struct PageFlags {
     pub template: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline: Option<bool>,
+    /// A project: a doc page whose children are its contents (Ultranote 1.0 brief §2.2, §3). Absent means `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<bool>,
 }
 
 impl PageFlags {
@@ -29,7 +32,9 @@ impl PageFlags {
         macro_rules! merge {
             ($($f:ident),*) => { $( if patch.$f.is_some() { self.$f = patch.$f; } )* };
         }
-        merge!(full_width, small_text, font, locked, template, inline);
+        merge!(
+            full_width, small_text, font, locked, template, inline, project
+        );
     }
 }
 
@@ -157,6 +162,9 @@ pub struct PageCreate {
     /// Initial document.
     #[serde(default)]
     pub doc: Option<TipTapDoc>,
+    /// Initial flags (merged over the defaults, e.g. `{ project: true }`).
+    #[serde(default)]
+    pub flags: Option<PageFlags>,
 }
 
 impl PageCreate {
@@ -172,6 +180,7 @@ impl PageCreate {
             after_id: None,
             template_page_id: None,
             doc: None,
+            flags: None,
         }
     }
 }
@@ -229,6 +238,12 @@ pub struct Backlink {
     pub block_id: Option<String>,
     /// ±60 characters around the link.
     pub snippet: String,
+    /// `row` when the link is in the note of a database row (`source_id` is the row).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+    /// Rows: the database (and the pages above it), root first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_path: Vec<String>,
 }
 
 /// One heading of `page_outline`.

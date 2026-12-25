@@ -2,47 +2,58 @@
 
 .fh-page {
   width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 28px 40px 56px;
+  /* the wide column and the gutter every page shares (tokens.css page anatomy, VIS-04): anchored at the left gutter,
+     not centred, so it starts where databases and Calendar start at any window width, sidebar shown or hidden */
+  max-width: calc(var(--page-wide) + 2 * var(--page-gutter));
+  margin: 0;
+  padding: var(--page-top) var(--page-gutter) 56px;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* The page is a size container: its sections reflow by the room the page really has, not by the window's width, so
+     the side panel docked beside it (320 px) narrows them as a narrower window would (fix1 r2 review: at 900-1000 px
+     with the panel open the column is 224-324 px). */
+  container: fh-page / inline-size;
 }
-.fh-page-wide { max-width: 1320px; }
-@media (max-width: 900px) { .fh-page { padding: 20px 20px 48px; } }
+/* Markets (HubPage wide) shares the one wide column: a wider literal gave it a third left edge (VIS-04). */
+@media (max-width: 900px) { .fh-page { padding-bottom: 48px; } }
 
-.fh-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
-.fh-title { margin: 0; font-size: calc(30rem / 14); line-height: calc(39 / 30); font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
-.fh-subtitle { margin-top: 2px; font-size: calc(13rem / 14); color: var(--text-tertiary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.fh-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.fh-tabs { margin-bottom: 24px; }
+/* The actions wrap under the title when both don't fit on one line (never drawn over it). */
+.fh-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 20px; }
+/* a narrow hub (a 900px window with the sidebar shown) keeps every tab in view: the gap closes from 20 to 14px, and
+   tabs that still don't fit go on a second row rather than out of sight (the underline follows the active tab) */
 .fh-body { display: flex; flex-direction: column; gap: 32px; min-width: 0; }
 
 /* Grids */
 .fh-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 36px 32px; }
-.fh-span-3 { grid-column: span 3; }
 .fh-span-4 { grid-column: span 4; }
-.fh-span-5 { grid-column: span 5; }
-.fh-span-6 { grid-column: span 6; }
-.fh-span-7 { grid-column: span 7; }
 .fh-span-8 { grid-column: span 8; }
 .fh-span-12 { grid-column: span 12; }
-@media (max-width: 1100px) {
-  .fh-span-3 { grid-column: span 6; }
-  .fh-span-4, .fh-span-5, .fh-span-7, .fh-span-8 { grid-column: span 12; }
+/* By the page's own width (fh-page): 760 px is a 1100 px window with the sidebar shown and no side panel, 480 px about
+   a 900 px window with the side panel open. */
+@container fh-page (max-width: 760px) {
+  .fh-span-4, .fh-span-8 { grid-column: span 12; }
 }
-@media (max-width: 760px) { .fh-span-3, .fh-span-6 { grid-column: span 12; } }
-.fh-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 1100px) { .fh-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Below 480 px twelve tracks and their 32 px gaps need 352 px on their own: one column, every card full width. */
+@container fh-page (max-width: 480px) {
+  .fh-grid { grid-template-columns: minmax(0, 1fr); }
+  .fh-grid > * { grid-column: 1 / -1; }
+}
 
 /* Sections: ruled, not boxed (DESIGN v3 §1.4) — a 14/600 head over a hairline, no frame, no fill, one level. */
 .fh-card { position: relative; min-width: 0; }
+/* Placeholder of a secondary card (shared/ui Pending): the skeleton's look, not a loading marker for route-ready. */
+.fh-pending { display: block; border-radius: var(--radius-xs); background: rgba(var(--text-rgb), 0.06); }
+.fh-pending[data-kind="row"] { height: 24px; border-radius: 4px; }
+.fh-pending[data-kind="card"] { height: 44px; border-radius: 6px; }
+.fh-pending[data-kind="chart"] { height: 400px; border-radius: 10px; }
+/* The net worth chart's room before it mounts (Overview, 3d M1): LineChart's own height there. */
 .fh-card-flush { padding: 0; }
-.fh-groove { height: 1px; background: var(--border); border: 0; }
-.fh-card-head { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 12px; padding-bottom: 8px; min-height: 28px; border-bottom: 1px solid var(--border); }
-.fh-card-title { margin: 0; font-size: calc(14rem / 14); line-height: 20px; font-weight: 600; letter-spacing: 0; color: var(--text-primary); }
-.fh-card-sub { margin-top: 1px; font-size: calc(12rem / 14); color: var(--text-tertiary); }
+/* A narrow page: a card's actions (a range control, buttons) go under its title rather than past the card. */
+/* Segmented controls that may wrap onto a second row in a narrow column (the kit's control stays one row elsewhere). */
+.emp-seg.fh-seg-wrap { flex-wrap: wrap; height: auto; max-width: 100%; }
+.emp-seg.fh-seg-wrap .emp-seg-item { height: 24px; }
+.emp-seg.fh-seg-wrap[data-size="sm"] .emp-seg-item { height: 20px; }
 
 .fh-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fh-stat[data-align="end"] { align-items: flex-end; text-align: right; }
@@ -56,13 +67,18 @@
 
 /* Hero numbers: currency symbol at .7× in secondary (§5.10) */
 
-/* Disclaimer */
-.fh-disclaimer {
-  margin-top: 28px; display: flex; align-items: flex-start; gap: 8px; padding: 12px 14px; border-radius: var(--radius-lg);
-  font-size: calc(12rem / 14); line-height: 18px; color: var(--text-tertiary);
-  background: var(--well-bg); 
+/* Disclaimer: one quiet line, no box. */
+.fh-disclaimer { max-width: 720px; margin-top: 40px; font-size: calc(12rem / 14); line-height: 16px; color: var(--text-tertiary); }
+
+/* A closed section that remembers (shared/Fold.tsx) */
+.fh-fold-head {
+  display: flex; align-items: baseline; gap: 10px; width: calc(100% + 24px); margin: 0 -12px; padding: 8px 12px; border-radius: var(--radius-md); text-align: left;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
-.fh-disclaimer svg { margin-top: 2px; flex: none; }
+.fh-fold-head > .emp-caret { align-self: center; color: var(--icon); }
+.fh-fold-head:hover { background: var(--state-hover); transition-duration: 0ms; }
+.fh-fold-head:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.fh-fold-body { padding: 8px 0 24px; }
 
 /* Freshness + market state */
 /* Freshness is a status line (dot + words), not a badge: no fill, so a row of tiles never reads as pill overload. */
@@ -79,47 +95,34 @@
 .fh-fresh[data-fresh="delayed"] .fh-fresh-dot { background: var(--warning); }
 .fh-fresh[data-fresh="cached"] { color: var(--warning-text); }
 .fh-fresh[data-fresh="cached"] .fh-fresh-dot { background: var(--warning); }
-.fh-mstate { display: inline-flex; align-items: center; gap: 6px; font-size: calc(12rem / 14); color: var(--text-tertiary); }
-.fh-mstate-dot { width: 7px; height: 7px; border-radius: 9999px; background: var(--text-disabled); }
-.fh-mstate[data-state="open"] .fh-mstate-dot { background: var(--gain); }
-.fh-mstate[data-state="pre"] .fh-mstate-dot, .fh-mstate[data-state="post"] .fh-mstate-dot { background: var(--warning); }
+.fh-price-day:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: var(--radius-xs); }
 /* Live ping (the one allowed loop, §5.4.6): a halo pseudo that scales — transform/opacity only. */
-.fh-fresh[data-fresh="live"] .fh-fresh-dot, .fh-mstate[data-state="open"] .fh-mstate-dot { position: relative; animation: none; }
-.fh-fresh[data-fresh="live"] .fh-fresh-dot::after, .fh-mstate[data-state="open"] .fh-mstate-dot::after {
+.fh-fresh[data-fresh="live"] .fh-fresh-dot { position: relative; animation: none; }
+.fh-fresh[data-fresh="live"] .fh-fresh-dot::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--gain);
   display: none;
 }
-:root:is([data-motion="reduced"], [data-effects="reduced"]) :is(.fh-fresh-dot, .fh-mstate-dot)::after { animation: none !important; display: none; }
-
-/* Insights */
-.fh-insight { display: flex; gap: 12px; padding: 12px 0; }
-.fh-insight + .fh-insight { border-top: 1px solid var(--border); }
-.fh-insight[data-compact] { padding: 12px; }
-.fh-insight-icon { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--text-secondary); }
-.fh-insight[data-sev="tip"] .fh-insight-icon { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--text-secondary); }
-.fh-insight[data-sev="warn"] .fh-insight-icon { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--text-secondary); }
-.fh-insight[data-sev="critical"] .fh-insight-icon { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--text-secondary); }
-.fh-insight-title { margin: 1px 0 0; font-size: calc(13rem / 14); line-height: 18px; font-weight: 600; color: var(--text-primary); }
-.fh-insight-body { margin: 4px 0 0; font-size: calc(13rem / 14); line-height: 19px; color: var(--text-secondary); }
-.fh-insight-math { overflow: hidden; margin: 10px 0 0; padding: 4px 10px; border-radius: 6px; background: var(--well-bg);  font-size: calc(12rem / 14); }
+:root:is([data-motion="reduced"], [data-effects="reduced"]) .fh-fresh-dot::after { animation: none !important; display: none; }
 
 /* Quiet empty state */
-.fh-quiet { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 36px 16px; }
-.fh-quiet-icon { display: inline-flex; color: var(--text-tertiary); margin-bottom: 12px; }
-.fh-quiet-title { font-size: calc(14rem / 14); font-weight: 600; color: var(--text-primary); }
-.fh-quiet-body { margin-top: 4px; font-size: calc(13rem / 14); color: var(--text-secondary); max-width: 360px; }
+.fh-quiet { max-width: 480px; padding: 4px 0 16px; }
+.fh-quiet-title { margin: 0; font-size: calc(20rem / 14); line-height: 28px; font-weight: 600; letter-spacing: -0.014em; color: var(--text-primary); }
+.fh-quiet-body { margin: 4px 0 0; line-height: 20px; color: var(--text-secondary); }
+.fh-quiet-action { margin-top: 16px; }
 
 /* Tables */
 .fh-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(13rem / 14); }
+/* A table wider than a narrow page scrolls inside its card, never the page; secondary columns drop out first. */
+.fh-table-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+@container fh-page (max-width: 480px) { .fh-table .fh-col-opt { display: none; } }
 .fh-table th {
-  position: sticky; top: 0; z-index: 1; height: 32px; padding: 0 10px; text-align: left; white-space: nowrap;
-  font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary);
-  background: var(--panel-top); border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 1; height: var(--row-head, 32px); padding: 0 10px; text-align: left; white-space: nowrap;
+  font-size: calc(12rem / 14); font-weight: 400; color: var(--text-tertiary); background: var(--bg-canvas); border-bottom: 1px solid var(--line);
 }
-.fh-table td { height: 40px; padding: 0 10px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); color: var(--text-primary); white-space: nowrap; }
+.fh-table td { height: var(--row-table, 36px); padding: 0 10px; border-bottom: 1px solid var(--line); color: var(--text-primary); white-space: nowrap; }
 .fh-table tr:last-child td { border-bottom: 0; }
-.fh-table tbody tr { transition: background-color 160ms var(--ease-out); }
-.fh-table tbody tr:hover { background: var(--ghost-hover); transition-duration: 120ms; }
+.fh-table tbody tr { transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-table tbody tr:hover { background: var(--state-hover); transition-duration: 0ms; }
 .fh-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .fh-table th.num { text-align: right; }
 .fh-table td:first-child, .fh-table th:first-child { padding-left: 0; }
@@ -127,180 +130,133 @@
 .fh-table tr[data-clickable] { cursor: default; }
 .fh-table tr[data-clickable]:hover td:first-child { color: var(--text-primary); }
 
-/* Segmented range pill inside chart headers */
-.fh-range { display: inline-flex; gap: 2px; }
-
-/* Meter bar (drift, utilisation, brackets) */
-.fh-meter { position: relative; height: 4px; border-radius: 4px; background: var(--well-bg);  overflow: hidden; }
-.fh-meter > i { position: absolute; inset: 0; border-radius: inherit; background: var(--lit-a);  transform-origin: left; transition: none; }
-
-/* Pill links */
-.fh-link { color: var(--text-secondary); text-decoration: none; border-radius: 6px; }
-.fh-link:hover { color: var(--text-primary); }
-
-/* Hover lift rows (lists of cards) */
-.fh-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 6px; transition: background-color 120ms var(--ease-out); min-width: 0; }
-.fh-row:hover { background: var(--ghost-hover); transition-duration: 0ms; }
-button.fh-row:active { background: var(--ghost-press); transition-duration: 0ms; }
-button.fh-row:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-:root[data-motion="reduced"] button.fh-row:active { transform: none; }
-.fh-row[data-selected] { background: var(--state-selected); }
-
-.fh-divider { height: 1px; background: var(--border); margin: 4px 0; }
-.fh-kbd-hint { font-size: calc(11rem / 14); color: var(--text-tertiary); }
-
 /* Shimmer-free placeholder blocks */
 
 /* Number tick micro-animation for list values */
 
 /* Money HQ widgets */
-.fh-envelope {
-  display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 6px; min-width: 0; text-align: left;
-  transition: background-color 120ms var(--ease-out);
+/* A narrow page gives the bill's name the room: the Autopay badge goes (Plan · Recurring still shows it). */
+
+/* Transactions: one tool row, then the list, which fills the window. */
+.fh-txns { display: flex; flex-direction: column; gap: 12px; }
+.fh-txn-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.fh-txn-search { width: 280px; max-width: 100%; }
+.fh-txn-tools-end { display: inline-flex; align-items: center; gap: 16px; margin-left: auto; }
+.fh-txn-card { container: fh-txns / inline-size; }
+/* The rows bleed into the margin; words do not. */
+.fh-txn-scroll > .fh-quiet { margin: 12px 32px 0; }
+/* top bar 44, band 60, tools 44, foot 40, the quiet line under it and the air between */
+/* The text stands on the page's margins; the highlight reaches past them, and the box to tick stands in it. */
+.fh-txn-scroll { height: max(320px, calc(100vh - 292px)); margin: 0 -12px 0 -32px; overflow: auto; overscroll-behavior: contain; contain: strict; }
+.fh-txn-main { display: flex; align-items: center; gap: 12px; min-height: var(--row-list); padding: 0 12px 0 32px; border-radius: var(--radius-md); position: relative; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-txn-main:hover { background: var(--state-hover); transition-duration: 0ms; }
+.fh-txn-main:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+/* Keyboard selection is instant (register rowSelect C0). */
+.fh-txn.is-selected .fh-txn-main { background: var(--accent-soft); transition-duration: 0ms; }
+.fh-txn-date { width: 84px; flex: none; font-size: calc(13rem / 14); white-space: nowrap; color: var(--text-tertiary); }
+.fh-txn-payee { flex: 1.4 1 0; min-width: 96px; display: flex; align-items: baseline; gap: 10px; text-align: left; border-radius: var(--radius-xs); }
+.fh-txn-payee > :first-child { flex: 0 1 auto; }
+.fh-txn-note { flex: 1 1 0; min-width: 0; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.fh-txn-cat { flex: 0 1 200px; min-width: 0; display: flex; }
+.fh-txn-cat .mo-cat { max-width: 100%; flex: 0 1 auto; padding: 0 8px; margin-left: -8px; }
+button.mo-cat:hover, button.mo-cat[data-state="open"] { background: var(--state-hover); }
+.fh-txn-caret { flex: none; opacity: 0; color: var(--icon); transition: opacity var(--dur-hover-out) var(--ease-out); }
+:is(.fh-txn-main:hover, .fh-txn-main:focus-visible, .fh-txn-main:focus-within) .fh-txn-caret, .mo-cat[aria-expanded="true"] .fh-txn-caret { opacity: 1; transition-duration: 0ms; }
+button[data-cat][aria-expanded="true"]:not([data-state]) .fh-txn-caret, .fh-catpick-move[aria-expanded="true"] .fh-catpick-caret { transform: rotate(180deg); }
+.fh-catpick-caret { color: var(--icon); }
+.fh-txn-acct { flex: 0 1 172px; min-width: 0; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.fh-txn-amt { width: 108px; flex: none; display: flex; justify-content: flex-end; }
+/* What a row can do keeps its place, so nothing moves when it shows: on hover, on focus, while anything is selected, by touch. */
+.fh-txn-sel { position: absolute; left: 4px; top: 50%; display: flex; transform: translateY(-50%); opacity: 0; }
+.fh-txn-end { flex: none; display: flex; align-items: center; justify-content: flex-end; }
+.fh-txn-more { opacity: 0; }
+:is(.fh-txn-main:hover, .fh-txn-main:focus-visible, .fh-txn-main:focus-within) :is(.fh-txn-sel, .fh-txn-more), .fh-txn-more[data-state="open"], [data-selecting] .fh-txn-sel { opacity: 1; }
+@media (hover: none) { .fh-txn-sel, .fh-txn-more, .fh-txn-caret { opacity: 1; } }
+[data-oneaccount] .fh-txn-acct:empty { display: none; }
+.fh-txn-split { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 96px 0 96px; font-size: calc(13rem / 14); color: var(--text-secondary); }
+.fh-txn-foot { display: flex; align-items: center; gap: 12px; height: 40px; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+/* As the list narrows the account goes first, then the columns tighten; the payee always keeps room (fix1 walk-plain#1). */
+@container fh-txns (max-width: 820px) { .fh-txn-acct { display: none; } }
+@container fh-txns (max-width: 640px) {
+  .fh-txn-main { gap: 8px; }
+  .fh-txn-date { width: 78px; }
+  .fh-txn-cat { flex: none; width: 148px; }
+  .fh-txn-amt { width: 92px; }
+  .fh-txn-split { padding: 0 40px; }
 }
-.fh-envelope:hover { background: var(--ghost-hover); transition-duration: 0ms; }
-.fh-envelope:active { background: var(--ghost-press); }
-.fh-env-bar { display: block; height: 4px; margin-top: 6px; border-radius: 4px; background: var(--bg-surface-3); overflow: hidden; }
-.fh-env-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--text-primary); transform-origin: left; }
-.fh-env-bar > i[data-tone="over"] { background: var(--loss); }
-.fh-envelope:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-
-.fh-metric {
-  display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 0; text-align: left; min-width: 0; flex: 1 1 0;
+/* Narrower still (about 508 px): two lines, the payee and the amount on the first, the day and the category on the second. */
+@container fh-txns (max-width: 520px) {
+  .fh-txn-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "payee payee more amt" "date cat more ."; gap: 0 8px; padding-block: 6px; }
+  .fh-txn-date { grid-area: date; width: auto; }
+  .fh-txn-payee { grid-area: payee; min-width: 0; }
+  .fh-txn-cat { grid-area: cat; }
+  .fh-txn-amt { grid-area: amt; width: auto; }
+  .fh-txn-end { grid-area: more; }
 }
-.fh-metrics > .fh-metric + .fh-metric { border-top: 1px solid var(--border); }
-.fh-metric:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.fh-metric-value { margin-top: 2px; font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; color: var(--text-primary); white-space: nowrap; }
-.fh-metric[data-tone="warn"] .fh-metric-value { margin-top: 2px; font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; color: var(--text-primary); white-space: nowrap; }
-.fh-metric[data-tone="good"] .fh-metric-value { margin-top: 2px; font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; color: var(--text-primary); white-space: nowrap; }
-
-.fh-insights { display: flex; flex-direction: column; }
-
-.fh-date-chip { width: 34px; flex: none; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
-.fh-date-chip span { font-size: calc(11rem / 14); font-weight: 500; color: var(--text-tertiary); }
-.fh-date-chip b { margin-top: 3px; font-size: calc(14rem / 14); font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.fh-glyph-unknown { color: var(--text-tertiary); }
-
-/* Transactions ledger */
-.fh-txn-head, .fh-txn-main { display: flex; align-items: center; gap: 12px; padding: 0 12px 0 16px; }
-.fh-txn-head { height: 34px; border-bottom: 1px solid var(--border); font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
-.fh-txn-scroll { height: max(420px, calc(100vh - 330px)); overflow: auto; overscroll-behavior: contain; contain: strict; }
-.fh-txn-date { width: 92px; flex: none; font-size: calc(12rem / 14); white-space: nowrap; }
-.fh-txn-cat { width: 196px; flex: none; min-width: 0; display: flex; }
-.fh-txn-acct { width: 150px; flex: none; }
-.fh-txn-amt { width: 112px; flex: none; text-align: right; display: flex; justify-content: flex-end; }
-@media (max-width: 1100px) { .fh-txn-acct { display: none; } }
-.fh-txn { border-top: 1px solid transparent; }
-.fh-txn.is-newday { border-top-color: color-mix(in oklab, var(--groove-dark) 80%, transparent); }
-.fh-txn:first-child { border-top-color: transparent; }
-.fh-txn-main { min-height: 52px; transition: background-color 160ms var(--ease-out); }
-.fh-txn-main:hover { background: var(--ghost-hover); transition-duration: 120ms; }
-.fh-txn.is-selected .fh-txn-main { background: var(--state-selected); }
-.fh-txn-more { opacity: 0; transition: opacity 120ms var(--ease-out); }
-.fh-txn-main:hover .fh-txn-more, .fh-txn-more[data-state="open"], .fh-txn-more:focus-visible { opacity: 1; }
-.fh-txn-split { display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 140px; min-height: 34px; background: var(--well-bg);  }
-.fh-txn-foot { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 18px; border-top: 1px solid var(--border); font-size: calc(12rem / 14); }
 
 /* Category chip = tag-shaped keycap (--edge 1.5px): presses on click, latched while its picker is open. */
 .fh-chip {
   position: relative; display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 100%; padding: 0 6px; border-radius: 4px;
   font-size: calc(12rem / 14); font-weight: 500; color: var(--text-secondary); white-space: nowrap; background: var(--bg-surface-2);
-  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  transition: background-color var(--dur-hover-out) var(--ease-out), color var(--dur-hover-out) var(--ease-out);
 }
-button.fh-chip:hover { background: var(--bg-surface-3); color: var(--text-primary); }
+button.fh-chip:hover { background: var(--bg-surface-3); color: var(--text-primary); transition-duration: var(--dur-hover); }
 button.fh-chip:active, button.fh-chip[data-state="open"] { background: var(--bg-surface-3); color: var(--text-primary); }
 button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 /* Uncategorised is a quiet invitation, not a warning: a dozen amber chips in a ledger read as alarm. The review count lives in the tab. */
 .fh-chip[data-kind="none"] { color: var(--text-tertiary); background: transparent; border: 1px solid var(--border-field); }
 .fh-chip[data-kind="transfer"] { color: var(--text-tertiary); background: transparent; border: 1px solid var(--border); margin-bottom: 0; }
+/* A statement row the file splits into parts (MO-16): reads as set, not as "Categorise". */
+.fh-chip[data-kind="split"] { color: var(--text-secondary); }
 
 .fh-suggest, .fh-bulk { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: 10px; }
-.fh-suggest { background: var(--well-bg);  }
+.fh-suggest { padding: 6px 8px 6px 14px; border-radius: var(--radius-lg); background: var(--bg-raised); box-shadow: var(--edge-raised); }
 /* Bulk actions: an opaque floating bar (E2), no blur. */
 .fh-bulk {
-  background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
+  position: sticky; bottom: 20px; z-index: 5; align-self: center; margin-top: -60px; padding: 6px 6px 6px 16px;
+  border-radius: var(--radius-xl); background: var(--bg-overlay); box-shadow: var(--edge-float);
 }
 
 .fh-catpick { width: 280px; padding: 0 !important; overflow: hidden; }
 .fh-catpick-search { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border); }
 .fh-catpick-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: calc(13rem / 14); color: var(--text-primary); }
 .fh-catpick-list { max-height: 320px; overflow: auto; padding: 4px; }
-.fh-catpick-group { padding: 8px 8px 4px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
+.fh-catpick-group { padding: 8px 8px 4px; font-size: calc(12rem / 14); font-weight: 400;   color: var(--text-tertiary); }
 .fh-catpick-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: 6px; font-size: calc(13rem / 14); color: var(--text-primary); text-align: left; }
-.fh-catpick-item { transition: background-color 120ms var(--ease-out); }
+.fh-catpick-item { transition: background-color var(--dur-hover-out) var(--ease-out); }
 .fh-catpick-item[data-hi] { background: var(--ghost-hover);  }
 .fh-catpick-clear { width: 100%; height: 34px; border-top: 1px solid var(--border); font-size: calc(12rem / 14); color: var(--text-secondary); }
 .fh-catpick-clear:hover { background: var(--ghost-hover); color: var(--text-primary); }
 
 /* Budget */
-.fh-budget-hero { display: flex; align-items: center; gap: 32px; padding: 20px 22px; }
-.fh-budget-hero > :first-child { flex: 1; }
-.fh-budget-figs { display: flex; gap: 28px; padding: 0 24px; border-left: 1px solid var(--border-subtle); }
-@media (max-width: 1100px) { .fh-budget-figs { display: none; } }
-.fh-bud-row { display: flex; align-items: center; gap: 14px; min-height: 36px; padding: 0 18px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); transition: background-color 140ms var(--ease-out); }
-.fh-bud-row:not(.fh-bud-head):not(.fh-bud-group):hover { background: var(--ghost-hover); }
-.fh-bud-head { min-height: 34px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
-.fh-bud-group { min-height: 36px; background: color-mix(in oklab, var(--well-bg) 70%, transparent); border-top: 1px solid var(--border); font-size: calc(12rem / 14); font-weight: 600; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.fh-bud-group:hover { color: var(--text-primary); }
-.fh-bud-num { width: 120px; flex: none; display: flex; justify-content: flex-end; font-size: calc(13rem / 14); font-variant-numeric: tabular-nums; }
-.fh-bud-bar { width: 150px; flex: none; }
-@media (max-width: 1100px) { .fh-bud-bar { display: none; } }
+/* The headline keeps at least 220 px: when it and the buttons don't fit side by side, the buttons go under it. */
+/* The budget table is a size container (fix1 walk-enc#13): the progress column goes first, then the money columns and
+   gaps tighten so category names keep their room at a 900 px window. */
+/* Narrower still (the side panel open at an 1100 px window: a 424 px card), a row takes two lines (fix1 review): the
+   name on the first at full width, its money under it in the same three columns as the header. */
 /* Inline Assigned field: at rest it reads as plain "$2,150.00" money text whose right edge lines up with the header and
    the group totals (the well's 8px padding hangs into the column gap). The input sizes to its content so the tertiary
    "$" sits beside the digits; engines without field-sizing fall back to a full-width field. */
-.fh-bud-input { width: calc(100% + 8px); margin-right: -8px; justify-content: flex-end; gap: 1px; }
-.fh-bud-input input { flex: 0 1 auto; field-sizing: content; min-width: 3ch; height: calc(18.57rem / 14); line-height: inherit; text-align: right; font-variant-numeric: tabular-nums; }
-.emp-input.fh-bud-input { border-color: transparent; background: transparent; box-shadow: none; transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out); }
-.emp-input.fh-bud-input .emp-input-affix { color: var(--text-tertiary); }
-@supports not (field-sizing: content) { .fh-bud-input input { flex: 1 1 auto; } }
-.fh-bud-row:hover .emp-input.fh-bud-input { background: var(--well-bg);  }
-.emp-input.fh-bud-input:focus-within { background: color-mix(in oklab, var(--well-bg), var(--panel-top) 55%);  }
-/* Available is a ledger figure: ink text, no chip. Colour appears only when the category is over budget (DESIGN §2.2). */
-.fh-avail {
-  display: inline-flex; align-items: center; height: 22px;
-  font-size: calc(13rem / 14); font-weight: 500; color: var(--text-primary); font-variant-numeric: tabular-nums;
-}
-.fh-avail[data-tone="zero"] { color: var(--text-tertiary); font-weight: 400; }
-.fh-avail[data-tone="over"] { color: var(--loss-text); }
-.fh-roll { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 6px; color: var(--text-tertiary); background: var(--well-bg);  }
-.fh-target-hint { height: 20px; padding: 0 7px; border-radius: 9999px; font-size: calc(11rem / 14); font-weight: 600; color: var(--text-primary); background: var(--bg-surface-2);  opacity: 0; transition: opacity 120ms var(--ease-out); }
-.fh-bud-row:hover .fh-target-hint, .fh-target-hint:focus-visible { opacity: 1; transform: none; }
 
 /* Accounts */
-.fh-acct { display: flex; align-items: center; gap: 14px; padding: 12px 18px; transition: background-color 160ms var(--ease-out); }
-.fh-acct + .fh-acct { border-top: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); }
-.fh-acct:hover { background: var(--ghost-hover); transition-duration: 120ms; }
-.fh-acct-spark { width: 120px; flex: none; }
-.fh-acct-mid { width: 160px; flex: none; display: flex; justify-content: flex-start; }
-@media (max-width: 1100px) { .fh-acct-spark, .fh-acct-mid { display: none; } }
+/* A narrow page: name on its own line beside the glyph, the balance and Reconcile under it. */
 .fh-recon { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--warning-soft); color: var(--warning-text);  }
 .fh-recon[data-ok] { background: var(--bg-surface-2); color: var(--text-secondary); }
 .fh-recon .text-body-sm { color: var(--text-primary); }
-
-/* Recurring */
-.fh-sub { display: flex; align-items: center; gap: 12px; padding: 10px 18px; transition: background-color 160ms var(--ease-out); }
-.fh-sub + .fh-sub { border-top: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); }
-.fh-sub:hover { background: var(--ghost-hover); }
-.fh-sub-logo {
-  width: 24px; height: 24px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center;
-  font-size: calc(12rem / 14); font-weight: 500; color: var(--text-secondary); background: var(--bg-surface-2);
-}
-/* A price rise is a delta written as text (DESIGN §6.2), in warning ink because up is bad here. */
-.fh-rise { display: inline-flex; align-items: center; gap: 2px; height: 18px; font-size: calc(12rem / 14); font-weight: 500; color: var(--warning-text); font-variant-numeric: tabular-nums; }
 /* Detected series: ruled rows like every other list on the page, not filled plates. */
-.fh-detect { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); overflow: hidden; }
 .fh-cal { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 4px; }
-.fh-cal-day { display: flex; flex-direction: column; align-items: center; gap: 6px; border-radius: 6px; padding: 4px 0; outline-offset: 1px; transition: background-color 120ms var(--ease-out); }
-.fh-cal-day:hover { background: var(--ghost-hover); }
-.fh-cal-bars { position: relative; width: 100%; height: 64px; display: flex; align-items: flex-end; justify-content: center; gap: 2px; }
-.fh-cal-in, .fh-cal-out { width: 6px; border-radius: 4px; transform-origin: bottom; min-height: 3px; }
+/* Thirty days need about 640 px; a narrower page shows them as two or three weeks-ish rows. */
+@container fh-page (max-width: 640px) { .fh-cal { grid-template-columns: repeat(15, minmax(0, 1fr)); row-gap: 10px; } }
+@container fh-page (max-width: 360px) { .fh-cal { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
+.fh-cal-day { display: flex; flex-direction: column; align-items: center; gap: 6px; border-radius: 6px; padding: 4px 0; outline-offset: 1px; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-cal-day:hover { background: var(--ghost-hover); transition-duration: var(--dur-hover); }
+.fh-cal-bars { position: relative; width: 100%; height: 56px; display: flex; align-items: flex-end; justify-content: center; gap: 2px; }
+.fh-cal-in, .fh-cal-out { width: 6px; border-radius: var(--radius-bar); transform-origin: bottom; min-height: 3px; }
 /* Two series: money out in ink, money in as the first muted data hue (colour only inside multi-series charts). */
-.fh-cal-in { background: var(--cat-2); }
-.fh-cal-out { background: var(--lit-a); }
-.fh-cal-num { font-size: calc(11rem / 14); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-.fh-cal-day[data-weekend] .fh-cal-num { color: var(--text-disabled); }
-.fh-cal-day[data-today] .fh-cal-num { color: var(--slab-p-fg); background: var(--text-primary);  border-radius: 9999px; padding: 0 5px; font-weight: 600; }
+.fh-cal-in { background: var(--c-green); }
+.fh-cal-out { background: rgba(var(--text-rgb), 0.42); }
+.fh-cal-num { font-size: calc(12rem / 14); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.fh-cal-day[data-today] .fh-cal-num { color: var(--text-primary); font-weight: 600; }
 :root[data-motion="reduced"] .fh-cal-in, :root[data-motion="reduced"] .fh-cal-out { transform: none !important; }
 
 /* Diverging bars */
@@ -320,37 +276,8 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-div-note { grid-column: 1 / 4; font-size: calc(12rem / 14); color: var(--text-tertiary); }
 
 /* Debt planner */
-/* Strategy choice = raised plate that latches (ChoiceCard recipe) */
-.fh-strat {
-  position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; text-align: left;
-  border: 1px solid var(--border); background: transparent; transition: background-color 120ms var(--ease-out);
-}
-.fh-strat:hover { background: var(--state-hover); }
-.fh-strat:active { background: var(--state-active); }
-.fh-strat[data-selected] { border-color: transparent; outline: 2px solid var(--text-primary); outline-offset: -1px; }
-.fh-strat:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 /* A plain glyph, no tile (DESIGN §5 "no coloured tiles"); the selection is the card's ink outline. */
-.fh-strat-icon { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-tertiary); flex: none; }
-.fh-strat[data-selected] .fh-strat-icon { color: var(--text-primary); }
-.fh-strat-check { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; color: var(--lit-fg); background: var(--lit-a); }
 :root[data-motion="reduced"] :is(.fh-strat, .fh-strat:hover, .fh-strat:active, .fh-strat[data-selected]) { transform: none; }
-/* Plan facts: ruled rows (label left, figure right), not filled stat tiles (DESIGN §5). */
-.fh-facts { display: flex; flex-direction: column; margin: 0 0 16px; }
-.fh-fact { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; min-height: 36px; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
-.fh-fact:first-child { padding-top: 0; }
-.fh-fact dd { margin: 0; text-align: right; }
-.fh-fact.is-good dd { color: var(--gain-text); }
-/* Plain notes under the import drop zone: text only, one hairline between. */
-.fh-notes { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.fh-notes > li { padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
-.fh-notes > li:last-child { border-bottom: 0; }
-.fh-order { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.fh-order-item { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; }
-.fh-order-item:hover { background: var(--ghost-hover); }
-.fh-order-n { width: 24px; height: 24px; border-radius: 9999px; flex: none; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: var(--lit-fg); background: var(--lit-a);  font-variant-numeric: tabular-nums; }
-.fh-debt-head, .fh-debt-row { display: flex; align-items: center; gap: 10px; padding: 0 16px; }
-.fh-debt-head { height: 32px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); border-bottom: 1px solid var(--border); }
-.fh-debt-row { min-height: 48px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); }
 
 /* Alerts, keys, goals */
 .fh-alert { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 10px; }
@@ -359,45 +286,32 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-alert[data-tone="ok"] { background: var(--bg-surface-2); color: var(--text-secondary); }
 .fh-alert[data-tone="info"] { background: var(--info-soft); color: var(--info-text); }
 .fh-alert .text-body-sm, .fh-alert b { color: var(--text-primary); }
-.fh-key { display: inline-block; width: 14px; height: 3px; border-radius: 4px; }
-.fh-key-band { height: 9px; border-radius: 4px; background: color-mix(in oklab, var(--chart-line) 14%, transparent); }
-.fh-goals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 1000px) { .fh-goals { grid-template-columns: minmax(0, 1fr); } }
-.fh-goal { padding: 16px 0 4px; display: flex; flex-direction: column; gap: 14px; border-top: 1px solid var(--border); }
-.fh-goal-foot { display: flex; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); font-size: calc(12rem / 14); color: var(--text-secondary); }
 
 /* Import wizard */
-.fh-map { overflow: auto; border-radius: 10px; border: 1px solid var(--border); max-height: 300px; }
-.fh-map .fh-table th { vertical-align: top; height: auto; min-width: 140px; }
-.fh-parsed { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; background: var(--well-bg);  }
-.fh-import-sum { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
-.fh-import-stat { display: flex; flex-direction: column; padding: 10px 12px; border-radius: 10px; background: var(--well-bg);  }
-.fh-import-stat .tabular { font-size: calc(20rem / 14); line-height: 26px; font-weight: 500; letter-spacing: 0; color: var(--text-primary); }
-.fh-import-stat > span:last-child { font-size: calc(12rem / 14); color: var(--text-tertiary); }
-.fh-import-stat[data-tone="accent"] { background: transparent;  }
-.fh-import-stat[data-tone="accent"] .tabular { color: var(--text-primary); }
-.fh-import-stat[data-tone="warning"] { background: color-mix(in oklab, var(--warning) 10%, var(--well-bg)); }
-.fh-review { max-height: 52vh; overflow: auto; border-radius: 10px; border: 1px solid var(--border); }
-.fh-review-row { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 12px; border-bottom: 1px solid color-mix(in oklab, var(--groove-dark) 70%, transparent); transition: opacity 160ms var(--ease-out), background-color 160ms var(--ease-out); }
-.fh-review-row:hover { background: var(--ghost-hover); }
+.fh-map { overflow: auto; max-height: 300px; }
+.fh-map .fh-table th { vertical-align: top; height: auto; min-width: 140px; background: var(--bg-overlay); }
+.fh-parsed { display: flex; flex-direction: column; gap: 8px; }
+.fh-import-sum { margin: 0; line-height: 20px; color: var(--text-secondary); }
+.fh-review { max-height: 40vh; margin: 0 -12px; overflow: auto; }
+.fh-review-row { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 12px; border-radius: var(--radius-md); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-review-row:hover { background: var(--state-hover); transition-duration: 0ms; }
 .fh-review-row[data-skipped] { opacity: 0.5; }
-.fh-conf { margin-left: 2px; padding: 0 5px; border-radius: 4px; font-size: calc(11rem / 14); font-weight: 500;   background: color-mix(in oklab, currentColor 14%, transparent); }
+.fh-conf { margin-left: 4px; font-size: calc(12rem / 14); font-weight: 400; color: var(--text-tertiary); }
 .fh-conf:empty { display: none; }
 
 /* Rules editor */
 .fh-rules { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; min-height: 420px; }
-.fh-rules-list { padding-right: 16px; border-right: 1px solid var(--border); }
-.fh-rule-item { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 8px; border-radius: 10px; transition: background-color 160ms var(--ease-out); }
-.fh-rule-item:hover { background: var(--ghost-hover); }
-.fh-rule-item.is-sel { background: var(--bg-surface-2);  }
-.fh-rule-n { width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: var(--text-secondary); background: var(--well-bg);  font-variant-numeric: tabular-nums; }
-.fh-rule-item.is-sel .fh-rule-n { color: var(--lit-fg); background: var(--lit-a);  }
-.fh-rule-move { display: flex; flex-direction: column; opacity: 0; transition: opacity 120ms var(--ease-out); }
-.fh-rule-item:hover .fh-rule-move, .fh-rule-item:focus-within .fh-rule-move { opacity: 1; }
+.fh-rules-list { padding-right: 4px; }
+.fh-rule-item { position: relative; display: flex; align-items: center; gap: 10px; width: calc(100% + 8px); min-height: 48px; margin: 0 -8px 0 0; padding: 0 8px; border-radius: var(--radius-md); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.fh-rule-item:hover { background: var(--state-hover); transition-duration: 0ms; }
+.fh-rule-item.is-sel { background: var(--bg-raised); box-shadow: var(--edge-raised); }
+.fh-rule-n { flex: none; width: 14px; font-size: calc(13rem / 14); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.fh-rule-move { display: flex; flex-direction: column; opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }
+.fh-rule-item:hover .fh-rule-move, .fh-rule-item:focus-within .fh-rule-move { opacity: 1; transition-duration: var(--dur-hover); }
 .fh-rule-move button { height: 16px !important; }
-.fh-rules-h { margin-bottom: 8px; font-size: calc(11rem / 14); font-weight: 600;   color: var(--text-tertiary); }
-.fh-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-radius: 10px; background: var(--well-bg);  }
-.fh-dry { padding: 12px 14px; border-radius: 10px; background: transparent;  }
+.fh-rules-h { margin-bottom: 8px; font-weight: 500; }
+.fh-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.fh-dry { padding: 0; }
 
 /* ════════════════ v2 "Slab" — signature moments ════════════════ */
 
@@ -405,6 +319,9 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Scrub readouts update every frame; containment keeps each forced layout (recharts measures in a layout effect)
    scoped to the hero card instead of the whole page. */
 .fh-hero { overflow: hidden; contain: layout style; }
+/* In a narrow page (a 900-1100 px window with the side panel open leaves a 224-424 px column) the range control takes
+   a row of its own under the figure and its options share that row: Investments' six ranges need 254 px at their
+   usual width, which the hero's overflow would otherwise cut off (fix1 r4). */
 
 /* S10 KPI plates: individual translate/scale compose with motion's projection transform. */
 
@@ -412,23 +329,8 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 
 /* arrow nudge on its plate hover (5.7) */
 
-
-
-/* Share bars: the sorted list that replaces the donut (DESIGN v3 §6.3). */
-.fh-share { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.fh-share-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 6px; width: 100%; padding: 7px 8px; margin: 0 -8px; border-radius: 6px; text-align: left; font-size: calc(13rem / 14); color: var(--text-secondary); box-sizing: content-box; transition: background-color 120ms var(--ease-out); }
-.fh-share-row:hover { background: var(--ghost-hover); color: var(--text-primary); transition-duration: 0ms; }
-.fh-share-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.fh-share-label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-.fh-share-val { color: var(--text-primary); font-variant-numeric: tabular-nums; text-align: right; }
-.fh-share-bar { grid-column: 1 / -1; height: 4px; border-radius: 4px; background: var(--bg-surface-2); overflow: hidden; }
-.fh-share-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--text-primary); transform-origin: left; transition: transform 200ms var(--ease-out); }
-:root[data-motion="reduced"] .fh-share-bar > i { transition: none; }
-
 /* Row cascade (16ms, cap 12) and the budget "balanced" chip */
 @keyframes fh-fade { from { opacity: 0; } }
-/* "Balanced" is a quiet status in words, not a green pill. */
-.fh-balanced { display: inline-flex; align-items: center; gap: 4px; height: 22px; font-size: calc(12rem / 14); font-weight: 500; color: var(--text-secondary); align-self: center; }
 /* Debt race */
 .fh-race { display: flex; flex-direction: column; gap: 14px; cursor: default; }
 .fh-race:not([data-done]) { cursor: pointer; }
@@ -456,11 +358,11 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-race-runner-rail { position: absolute; left: 0; top: 0; bottom: 0; width: 0; pointer-events: none; }
 .fh-race-runner { position: absolute; left: -11px; top: 50%; margin-top: -14px; display: inline-flex; }
 .fh-race-lane[data-won] .fh-race-runner {  }
-.fh-race-result { display: flex; align-items: center; gap: 6px; font-size: calc(13rem / 14); font-weight: 600; color: var(--text-primary); white-space: nowrap; }
-.fh-race-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-@media (max-width: 760px) { .fh-race-lane { grid-template-columns: minmax(0, 1fr); } .fh-race-scale { margin: 0; } }
+/* The month over the winner's label: side by side they overran the 96 px column (and the section) at 1280 px. */
+.fh-race-result { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; font-size: calc(13rem / 14); font-weight: 600; line-height: 1.3; color: var(--text-primary); white-space: nowrap; }
+.fh-race-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+@container fh-page (max-width: 480px) { .fh-race-lane { grid-template-columns: minmax(0, 1fr); } .fh-race-scale { margin: 0; } }
 :root[data-motion="reduced"] .fh-race-runner { animation: none !important; }
-.fh-slide-text { position: relative; display: inline-flex; overflow: hidden; vertical-align: top; padding: 0.06em 0; margin: -0.06em 0; }
 
 /* Forecast fan reveal: the median draws in, then the bands open outward from it — inner first, outer after. */
 .fh-fan[data-reveal] .recharts-area,
@@ -468,19 +370,13 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 .fh-fan[data-reveal] .recharts-area { animation-delay: 300ms; }
 .fh-fan[data-reveal] .recharts-area + .recharts-area { animation-delay: 160ms; }
 .fh-fan[data-reveal] .recharts-line { animation: fh-fade 200ms var(--ease-out) both; }
-:root[data-motion="reduced"] .fh-fan[data-reveal] :is(.recharts-area, .recharts-line) { animation: fh-fade 140ms linear both; transform: none; }
+:root[data-motion="reduced"] .fh-fan[data-reveal] :is(.recharts-area, .recharts-line) { animation: none; transform: none; }
 
 /* Import: the done mark is a quiet gain disc. */
-.fh-done-badge {
-  width: 64px; height: 64px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; color: var(--gain-text);
-  background: var(--gain-soft);
-}
-:root[data-effects="reduced"] .fh-done-badge {  }
 .fh-cell-role[data-role="date"], .fh-cell-role[data-role="payee"], .fh-cell-role[data-role="amount"] { color: var(--text-primary); }
 .fh-baseline :is(.emp-roll-col, .emp-roll-sym) { vertical-align: baseline; }
 /* category chip with a tinted keycap face */
 .fh-chip[data-kind="cat"] { color: var(--text-secondary); }
-.fh-bulk { position: sticky; bottom: 16px; z-index: 6; align-self: center; min-width: min(560px, 100%); }
 
 /* Odometer digits sit on the text baseline inside finance pages (tables, inline figures). */
 :is(.fh-page, .emp-sheet) :is(.emp-roll-col, .emp-roll-sym) { vertical-align: baseline; }
@@ -511,4 +407,18 @@ button.fh-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2
 /* Reconcile success — the C3 signature moment; its timing comes from the motion register (ReconcileDialog.tsx). */
 .fh-recon-done { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 0 8px; color: var(--gain-text); }
 .fh-recon-ring, .fh-recon-tick { stroke: currentColor; }
-.fh-bud-head .fh-bud-num { font-size: inherit; }
+
+/* Reconcile: what is not cleared yet, ticked against the statement. */
+.fh-recon-list { margin: 6px 0 0; padding: 0; list-style: none; max-height: 240px; overflow-y: auto; border-top: 1px solid var(--border-subtle); }
+.fh-recon-list > li { padding: 5px 2px; border-bottom: 1px solid var(--border-subtle); }
+.fh-recon-list > li[data-match] { background: var(--state-hover); }
+.fh-recon-list label { flex: 1 1 auto; min-width: 0; }
+.fh-recon-day { width: 48px; flex: none; }
+.fh-recon-list .emp-check-row { display: flex; }
+
+/* The Overview before the first transaction: three steps. */
+.fh-catpick-move { width: calc(100% - 8px); margin: 4px 4px 0; }
+.fh-chart-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 0; padding: 0; list-style: none; font-size: calc(12rem / 14); color: var(--text-secondary); }
+.fh-chart-key li { display: inline-flex; align-items: center; gap: 6px; }
+.fh-chart-key i { width: 14px; border-top: 2px solid var(--c); }
+.fh-chart-key i[data-dashed] { border-top-style: dashed; }

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeDevCommand": "VITE_PHONE=only npm run dev",
+    "beforeBuildCommand": "VITE_PHONE=only npm run build -- --outDir src-tauri/dist-ios --emptyOutDir",
+    "frontendDist": "dist-ios"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Ultranote",
+        "visible": true,
+        "devtools": false,
+        "allowLinkPreview": false,
+        "disableInputAccessoryView": true
+      }
+    ],
+    "security": {
+      "capabilities": ["mobile"]
+    }
+  },
+  "bundle": {
+    "longDescription": "Ultranote keeps your notes, tasks, habits and money on your iPhone, optionally encrypted with 256-bit XChaCha20-Poly1305 under a key protected by your password using Argon2id.",
+    "iOS": {
+      "minimumSystemVersion": "16.0",
+      "frameworks": ["LocalAuthentication", "UserNotifications"]
+    }
+  }
+}

@@ -192,6 +192,7 @@ fn csv_into_databases_and_exports() {
             TableTarget::Existing {
                 database_id: r.database_id.clone(),
                 mapping,
+                match_by: None,
             },
             None,
             &NoProgress,
@@ -363,6 +364,97 @@ fn notion_zip_import() {
     assert!(
         e.store
             .import_notion(&ws, None, &bad, ZipLimits::DEFAULT, &NoProgress)
+            .is_err()
+    );
+}
+
+/// The same list again, newer: rows that are there get the new values and keep the rest, the others are added.
+#[test]
+fn importing_a_list_again_updates_its_rows() {
+    let e = env(false);
+    let ws = e.workspace();
+    let made = e
+        .store
+        .db_import_table(
+            "people.csv",
+            b"Name,Email,City,Age\nAnn,ann@x.io,Rome,31\nBob,bob@x.io,Oslo,40\n",
+            TableTarget::New {
+                workspace_id: ws.clone(),
+                parent_id: None,
+                title: "People".into(),
+            },
+            None,
+            &NoProgress,
+        )
+        .unwrap();
+    let db = made.database_id;
+    let schema = e.store.db_get_schema(&db).unwrap();
+    let id = |n: &str| schema.property_named(n).unwrap().id.clone();
+    let ann = e.store.db_row_titles(&db).unwrap()[0].0.clone();
+    let mapping: std::collections::BTreeMap<String, String> = ["Name", "Email", "City", "Age"]
+        .iter()
+        .map(|n| ((*n).to_owned(), id(n)))
+        .collect();
+    // Ann moved (and is in the file twice: the last line counts), Bob's city is empty, Eve is new.
+    let csv: &[u8] = b"Name,Email,City,Age\nAnn,ANN@x.io ,Paris,31\nAnn B,ann@x.io,Milan,32\nBob,bob@x.io,,40\nEve,eve@x.io,Bern,20\n,,Lima,1\n";
+    let there = e
+        .store
+        .db_import_matches("people.csv", csv, &db, &mapping)
+        .unwrap();
+    assert_eq!(there.get(&id("Email")), Some(&2));
+    assert_eq!(there.get(&id("Name")), Some(&2));
+    let r = e
+        .store
+        .db_import_table(
+            "people.csv",
+            csv,
+            TableTarget::Existing {
+                database_id: db.clone(),
+                mapping: mapping.clone(),
+                match_by: Some(id("Email")),
+            },
+            None,
+            &NoProgress,
+        )
+        .unwrap();
+    assert_eq!(
+        (r.updated, r.unchanged, r.inserted),
+        (1, 1, 2),
+        "{:?}",
+        r.warnings
+    );
+    let show = || -> Vec<String> {
+        let (_, rows) = e.store.db_export_rows(&db, None).unwrap();
+        let mut v: Vec<String> = rows.into_iter().map(|r| r.1.join("|")).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        show(),
+        [
+            "Ann B|ann@x.io|Milan|32",
+            "Bob|bob@x.io|Oslo|40",
+            "Eve|eve@x.io|Bern|20",
+            "||Lima|1"
+        ]
+    );
+    assert_eq!(
+        e.store.db_row_titles(&db).unwrap()[0].0,
+        ann,
+        "the same row"
+    );
+    // Taking the import back puts the old values in place and removes the new rows.
+    e.store.import_undo(&r.import_id).unwrap();
+    assert_eq!(show(), ["Ann|ann@x.io|Rome|31", "Bob|bob@x.io|Oslo|40"]);
+    // Something that no column goes into can not tell rows apart.
+    let bad = TableTarget::Existing {
+        database_id: db.clone(),
+        mapping: std::iter::once(("Name".to_owned(), id("Name"))).collect(),
+        match_by: Some(id("Email")),
+    };
+    assert!(
+        e.store
+            .db_import_table("p.csv", csv, bad, None, &NoProgress)
             .is_err()
     );
 }

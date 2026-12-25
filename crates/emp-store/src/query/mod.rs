@@ -13,6 +13,7 @@
 //! The store-facing commands (`db_query`, `db_chart_data`, …) are `Store` methods in `crate::repo::rows`.
 
 pub mod agg;
+pub mod amount;
 pub mod cells;
 pub mod chart;
 pub mod compute;

@@ -3,26 +3,35 @@
  * "+N more" overflow, "+" on a day creates a row dated that day, weekends toggle, Today, and drag a chip to
  * reschedule (duration and time of day are preserved). Rows come from `db_query_range` for the visible weeks.
  */
-import { addDays, addMonths, differenceInCalendarDays, format as dfmt, isSameMonth, isToday, startOfDay, startOfMonth, startOfWeek } from 'date-fns';
+import { addDays, addMonths, differenceInCalendarDays, endOfMonth, format as dfmt, isSameMonth, isToday, startOfDay, startOfMonth, startOfWeek } from 'date-fns';
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, listen } from '@/backend';
 import type { CellValue, DateValue, Id, Property, RowDTO } from '@/backend/types';
+import { hue } from '@/charts/hue';
 import { cn } from '@/lib/cn';
 import { getWeekStart } from '@/lib/dates';
+import { formatInteger } from '@/lib/format';
 import { notify } from '@/stores/toasts';
+import { undoable } from '@/stores/undo';
 import { Button } from '@/ui/Button';
+import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { Popover, PopoverAnchor, PopoverContent } from '@/ui/Popover';
 import { useDbView } from '../context';
-import { cellFor } from '../engine/filter';
-import { isDateLike } from '../engine/schema';
+import { cellFor, matchesSearch, searchTerms } from '../engine/filter';
+import { defaultConfig, isDateLike } from '../engine/schema';
+import { reloadSchema } from '../store';
 import { cellDateRange, isoDayOf, optionById, plainText } from '../engine/values';
-import { RowIcon } from '../properties/CellView';
+import { RowContextMenu } from './RowMenu';
+import { swallowDragClick } from '@/lib/swallowClick';
 
 const LANE_H = 22;
-const MAX_LANES = 5;
+/** Lines in a day before "2 more" (D8). */
+const MAX_LANES = 3;
+/** Rows the list of one day shows. */
+const MAX_DAY_LIST = 100;
 
 interface Ev {
   row: RowDTO;
@@ -55,7 +64,7 @@ function shiftDate(v: DateValue, days: number): DateValue {
 }
 
 export function CalendarView() {
-  const { schema, view, propsById, openRow, newRow, readOnly, inline, databaseId, patchView } = useDbView();
+  const { schema, view, propsById, openRow, newRow, readOnly, inline, databaseId, patchView, search } = useDbView();
   const dateProp = view.calendar?.dateProp ? propsById.get(view.calendar.dateProp) : undefined;
   const weekends = view.calendar?.showWeekends ?? true;
   const [month, setMonth] = useState(() => startOfMonth(new Date()));
@@ -69,16 +78,18 @@ export function CalendarView() {
   const colorProp = useMemo(() => view.visibleProps.map((id) => propsById.get(id)).find((p): p is Property => !!p && (p.type === 'select' || p.type === 'status')), [view.visibleProps, propsById]);
 
   const gridStart = startOfWeek(startOfMonth(month), { weekStartsOn: ws });
-  const days = useMemo(() => Array.from({ length: 42 }, (_, i) => addDays(gridStart, i)), [gridStart.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Only the weeks that hold a day of this month: four to six.
+  const weekCount = Math.ceil((differenceInCalendarDays(endOfMonth(month), gridStart) + 1) / 7);
+  const days = useMemo(() => Array.from({ length: weekCount * 7 }, (_, i) => addDays(gridStart, i)), [gridStart.getTime(), weekCount]); // eslint-disable-line react-hooks/exhaustive-deps
   const dayCols = useMemo(() => days.slice(0, 7).map((d, i) => ({ i, weekend: d.getDay() === 0 || d.getDay() === 6 })).filter((c) => weekends || !c.weekend), [days, weekends]);
 
   const load = useCallback(async () => {
     if (!dateProp) return;
     try {
-      const r = await api.db.queryRange({ databaseId, viewId: view.id, dateProp: dateProp.id, from: isoDayOf(days[0].getTime()), to: isoDayOf(days[41].getTime()) });
+      const r = await api.db.queryRange({ databaseId, viewId: view.id, dateProp: dateProp.id, from: isoDayOf(days[0].getTime()), to: isoDayOf(days[days.length - 1].getTime()) });
       setRows(r);
     } catch (e) {
-      notify.fromError(e, "Couldn't load the calendar");
+      notify.fromError(e, "Couldn’t load the calendar");
     } finally {
       setLoading(false);
     }
@@ -88,9 +99,11 @@ export function CalendarView() {
   }, [load, view.filter]);
   useEffect(() => listen('db:changed', (e) => e.databaseId === databaseId && void load()), [databaseId, load]);
 
+  const terms = useMemo(() => searchTerms(search), [search]);
   const events: Ev[] = useMemo(() => {
     if (!dateProp) return [];
     return rows
+      .filter((row) => matchesSearch(row, schema.properties, terms))
       .map((row): Ev | null => {
         const r = cellDateRange(cellFor(row, dateProp.type === 'created_time' ? '$created' : dateProp.type === 'updated_time' ? '$updated' : dateProp.id));
         if (!r) return null;
@@ -100,17 +113,16 @@ export function CalendarView() {
       })
       .filter((x): x is Ev => !!x)
       .sort((a, b) => a.start.getTime() - b.start.getTime() || b.end.getTime() - b.start.getTime() - (a.end.getTime() - a.start.getTime()));
-  }, [rows, dateProp, titleProp.id, colorProp]);
+  }, [rows, dateProp, titleProp.id, colorProp, schema.properties, terms]);
 
   const weeks = useMemo(() => {
     const out: { days: Date[]; segs: Seg[]; overflow: Map<number, number>; height: number }[] = [];
-    for (let w = 0; w < 6; w++) {
+    for (let w = 0; w < days.length / 7; w++) {
       const wd = days.slice(w * 7, w * 7 + 7);
       const ws0 = wd[0];
       const we = wd[6];
       const lanes: number[][] = [];
-      const segs: Seg[] = [];
-      const overflow = new Map<number, number>();
+      const all: Seg[] = [];
       for (const ev of events) {
         if (ev.end < ws0 || ev.start > we) continue;
         const a = Math.max(0, differenceInCalendarDays(ev.start, ws0));
@@ -118,14 +130,13 @@ export function CalendarView() {
         let lane = 0;
         while (lanes[lane]?.some((x) => x >= a && x <= b)) lane++;
         (lanes[lane] ??= []).push(...Array.from({ length: b - a + 1 }, (_, k) => a + k));
-        if (lane >= MAX_LANES) {
-          for (let k = a; k <= b; k++) overflow.set(k, (overflow.get(k) ?? 0) + 1);
-          continue;
-        }
-        segs.push({ ev, col: a, span: b - a + 1, lane, contL: ev.start < ws0, contR: ev.end > we });
+        all.push({ ev, col: a, span: b - a + 1, lane, contL: ev.start < ws0, contR: ev.end > we });
       }
-      const used = Math.min(MAX_LANES, lanes.length);
-      out.push({ days: wd, segs, overflow, height: Math.max(112, 30 + used * LANE_H + (overflow.size ? LANE_H : 0) + 6) });
+      // The line "1 more" would take is the line the one more thing fits on.
+      const max = lanes.length <= MAX_LANES + 1 ? MAX_LANES + 1 : MAX_LANES;
+      const overflow = new Map<number, number>();
+      for (const s of all) if (s.lane >= max) for (let k = s.col; k < s.col + s.span; k++) overflow.set(k, (overflow.get(k) ?? 0) + 1);
+      out.push({ days: wd, segs: all.filter((s) => s.lane < max), overflow, height: Math.max(96, 30 + Math.min(lanes.length, MAX_LANES + 1) * LANE_H + 4) });
     }
     return out;
   }, [days, events]);
@@ -162,7 +173,7 @@ export function CalendarView() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       if (!started) return;
-      window.addEventListener('click', (c) => c.stopPropagation(), { capture: true, once: true });
+      swallowDragClick();
       const to = dayAt(pe.clientX, pe.clientY);
       setDrag(null);
       if (!to) return;
@@ -171,9 +182,12 @@ export function CalendarView() {
       const cur = ev.row.values[dateProp.id];
       if (cur?.t !== 'date' || !cur.v) return;
       const next: CellValue = { t: 'date', v: shiftDate(cur.v, delta) };
-      setRows((rs) => rs.map((r) => (r.id === ev.row.id ? { ...r, values: { ...r.values, [dateProp.id]: next } } : r)));
-      api.db.rowsUpdate({ updates: [{ id: ev.row.id, values: { [dateProp.id]: next } }] }).catch((err) => {
-        notify.fromError(err, "Couldn't reschedule");
+      const put = (cell: CellValue) => {
+        setRows((rs) => rs.map((r) => (r.id === ev.row.id ? { ...r, values: { ...r.values, [dateProp.id]: cell } } : r)));
+        return api.db.rowsUpdate({ updates: [{ id: ev.row.id, values: { [dateProp.id]: cell } }] });
+      };
+      undoable({ label: 'Reschedule', do: () => put(next), undo: () => put(cur) }).catch((err: unknown) => {
+        notify.fromError(err, "Couldn’t reschedule");
         void load();
       });
     };
@@ -182,24 +196,50 @@ export function CalendarView() {
   };
 
   if (!dateProp) {
+    // Offer the date properties there are, or add one when there is none (never a dead end, as the board does).
     const dateProps = schema.properties.filter((p) => isDateLike(p));
+    const addDate = async () => {
+      try {
+        const taken = new Set(schema.properties.map((p) => p.name.toLowerCase()));
+        const name = ['Date', 'Due', 'When'].find((n) => !taken.has(n.toLowerCase())) ?? 'Date 2';
+        const p = await api.db.propertyCreate({ databaseId: schema.database.id, name, type: 'date', config: defaultConfig('date') });
+        patchView({ calendar: { dateProp: p.id, showWeekends: true } });
+        await reloadSchema(schema.database.id);
+      } catch (e) {
+        notify.fromError(e, "Couldn’t add the date property");
+      }
+    };
     return (
-      <div className="edb-empty-view">
-        <span>Show rows on a calendar by one of their dates.</span>
-        <div className="flex gap-2 flex-wrap justify-center">
-          {dateProps.map((p) => (
-            <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ calendar: { dateProp: p.id, showWeekends: true } })}>
-              Use {p.name}
-            </Button>
-          ))}
-        </div>
+      <div className="edb-empty-rows">
+        <EmptyState
+          icon={CalendarDays}
+          title="Show rows on a calendar"
+          body={dateProps.length ? 'Choose which date places each row.' : 'A calendar places each row on its date. Add a date property to start.'}
+          actions={
+            readOnly
+              ? undefined
+              : dateProps.length
+                ? dateProps.slice(0, 4).map((p) => (
+                    <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ calendar: { dateProp: p.id, showWeekends: true } })}>
+                      Use {p.name}
+                    </Button>
+                  ))
+                : (
+                    <Button size="sm" variant="secondary" icon={Plus} onClick={() => void addDate()}>
+                      Add a date property
+                    </Button>
+                  )
+          }
+        />
       </div>
     );
   }
 
-  const moreList = more ? events.filter((e) => e.start <= more.day && e.end >= more.day) : [];
+  const dayList = more ? events.filter((e) => e.start <= more.day && e.end >= more.day) : [];
+  const moreList = dayList.slice(0, MAX_DAY_LIST);
 
   return (
+    <RowContextMenu>
     <div className={cn('edb-cal-wrap', inline && 'is-inline')}>
       <div className="edb-cal-head">
         <h3 className="edb-cal-month">
@@ -209,12 +249,13 @@ export function CalendarView() {
             </m.span>
           </AnimatePresence>
         </h3>
-        <span className="flex-1" />
-        <Button size="sm" variant="secondary" onClick={() => setMonth(startOfMonth(new Date()))}>
-          Today
-        </Button>
         <IconButton size="sm" icon={ChevronLeft} label="Previous month" onClick={() => setMonth((x) => addMonths(x, -1))} />
         <IconButton size="sm" icon={ChevronRight} label="Next month" onClick={() => setMonth((x) => addMonths(x, 1))} />
+        {isSameMonth(month, new Date()) ? null : (
+          <Button size="sm" variant="ghost" onClick={() => setMonth(startOfMonth(new Date()))}>
+            Today
+          </Button>
+        )}
       </div>
       <div className="edb-cal" style={{ ['--cols' as string]: dayCols.length }} ref={gridRef} data-loading={loading ? '' : undefined}>
         <div className="edb-cal-dows">
@@ -231,9 +272,13 @@ export function CalendarView() {
               const key = isoDayOf(d.getTime());
               const over = w.overflow.get(c.i) ?? 0;
               return (
-                <div key={c.i} className={cn('edb-cal-day', !isSameMonth(d, month) && 'is-outside', c.weekend && 'is-weekend', drag?.overDay === key && 'is-drop')} data-day={key} onDoubleClick={() => !readOnly && void create(d)}>
+                <div key={c.i} className={cn('edb-cal-day', !isSameMonth(d, month) && 'is-outside', c.weekend && 'is-weekend', isToday(d) && 'is-today', drag?.overDay === key && 'is-drop')} data-day={key} onDoubleClick={() => !readOnly && void create(d)}>
                   <div className="edb-cal-daynum">
-                    <span className={cn(isToday(d) && 'emp-month-today edb-today')}>{d.getDate() === 1 ? dfmt(d, 'MMM d') : d.getDate()}</span>
+                    <span className="edb-cal-date">
+                      {/* The 1st names its month beside the number. */}
+                      {d.getDate() === 1 ? <span className="edb-cal-mon">{dfmt(d, 'MMM')}</span> : null}
+                      <span className={cn(isToday(d) && 'edb-today')}>{d.getDate()}</span>
+                    </span>
                     {!readOnly && dateProp.type === 'date' ? (
                       <button type="button" className="edb-cal-add" aria-label={`New on ${dfmt(d, 'MMM d')}`} onClick={() => void create(d)}>
                         <Plus size={12} aria-hidden />
@@ -241,8 +286,8 @@ export function CalendarView() {
                     ) : null}
                   </div>
                   {over ? (
-                    <button type="button" className="edb-cal-more" style={{ top: 28 + Math.min(MAX_LANES, Math.max(...w.segs.map((x) => x.lane + 1), 0)) * LANE_H }} onClick={(e) => setMore({ day: d, el: e.currentTarget })}>
-                      +{over} more
+                    <button type="button" className="edb-cal-more" style={{ top: 28 + MAX_LANES * LANE_H }} onClick={(e) => setMore({ day: d, el: e.currentTarget })}>
+                      {over} more
                     </button>
                   ) : null}
                 </div>
@@ -256,18 +301,18 @@ export function CalendarView() {
                   <m.button
                     key={s.ev.row.id + ':' + wi}
                     type="button"
-                    className={cn('edb-ev', s.ev.color && 'is-colored', s.contL && 'cont-l', s.contR && 'cont-r', drag?.id === s.ev.row.id && 'is-dragging')}
+                    data-row={s.ev.row.id}
+                    className={cn('edb-ev', s.span > 1 && 'is-long', s.contL && 'cont-l', s.contR && 'cont-r', drag?.id === s.ev.row.id && 'is-dragging')}
                     style={{
                       left: `calc(${vs.start} * (100% / var(--cols)) + 4px)`,
                       width: `calc(${vs.span} * (100% / var(--cols)) - 8px)`,
                       top: 28 + s.lane * LANE_H,
-                      ...(s.ev.color ? { ['--ev-fg' as string]: `var(--block-${s.ev.color}-text)`, ['--ev-bg' as string]: `var(--block-${s.ev.color}-bg)` } : null),
+                      ...(s.ev.color ? { ['--ev' as string]: hue(s.ev.color) } : null),
                     }}
                     onClick={() => openRow(s.ev.row.id)}
                     onPointerDown={(e) => startDrag(e, s.ev, w.days[s.col])}
                     title={s.ev.title}
                   >
-                    {s.ev.row.icon ? <RowIcon icon={s.ev.row.icon} size={12} /> : null}
                     <span className="truncate">{s.ev.title || 'Untitled'}</span>
                   </m.button>
                 );
@@ -287,14 +332,16 @@ export function CalendarView() {
           <PopoverContent className="edb-cal-pop">
             <div className="emp-menu-header !px-1">{dfmt(more.day, 'EEEE, MMM d')}</div>
             {moreList.map((e) => (
-              <button key={e.row.id} type="button" className="emp-menu-item w-full" onClick={() => (setMore(null), openRow(e.row.id))}>
-                <span className="edb-ev-dot" style={e.color ? { background: `var(--block-${e.color}-text)` } : undefined} />
+              <button key={e.row.id} type="button" data-row={e.row.id} className="emp-menu-item w-full" onClick={() => (setMore(null), openRow(e.row.id))}>
+                <span className="edb-ev-dot" style={e.color ? { background: hue(e.color) } : undefined} />
                 <span className="emp-menu-label text-left">{e.title || 'Untitled'}</span>
               </button>
             ))}
+            {dayList.length > moreList.length ? <div className="edb-picker-empty">{formatInteger(dayList.length - moreList.length)} more on this day</div> : null}
           </PopoverContent>
         </Popover>
       ) : null}
     </div>
+    </RowContextMenu>
   );
 }

@@ -31,6 +31,7 @@ pub mod goals;
 pub mod import;
 pub mod insights;
 pub mod ledger;
+pub mod merchants;
 pub mod metrics;
 pub mod money;
 pub mod networth;

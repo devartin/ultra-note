@@ -1,219 +1,177 @@
 /**
- * Spreadsheet Studio hub (§16.5): start a workbook from a well-built template (a tune-up that adds a workbook), import
- * a file or a Google Sheet, and pick up recent workbooks from anywhere in the workspace.
+ * Spreadsheet Studio hub (§16.5): start from a template that already works (`lifeapp_add_workbook`: a new, ordinary
+ * spreadsheet next to the hub on every press), from a blank one, or from a file or a Google Sheet; and pick up any
+ * spreadsheet of the workspace. The templates are the manifest's `intent` step (the same on both backends), in the order
+ * people reach for them; this file adds their glyphs.
  */
-import { FileSpreadsheet, FileUp, Sheet as SheetIcon } from "lucide-react";
+import { CircleHelp, FileInput, FileSpreadsheet, FileUp, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { api, errorMessage } from "@/backend";
-import type { LifeAppInstance } from "@/backend/types";
+import { createSheetAndOpen } from "@/app/commands";
 import { navigate } from "@/app/router";
+import { api } from "@/backend";
+import type { LifeAppInstance } from "@/backend/types";
+import { GoogleImportDialog } from "@/features/integrations/GoogleImport";
+import { PageIcon } from "@/features/shell/PageIcon";
 import { formatRelative } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
-import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
-import { Card } from "@/ui/Card";
 import { Dialog } from "@/ui/Dialog";
-import { Input } from "@/ui/Input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/Menu";
 import { Spinner } from "@/ui/Spinner";
-import { Switch } from "@/ui/Switch";
-import { PageIcon } from "@/features/shell/PageIcon";
-import { GoogleSetupSheet } from "@/features/integrations/GoogleSetupSheet";
 import { AppHeader } from "../AppHeader";
-import { useMetrics } from "../data";
-import { SHEET_INTENTS } from "../engine/manifests";
-import { SHEET_TITLES } from "../engine/plan";
+import { useManifest } from "../data";
 import { iconByName, identity } from "../identity";
+import "./studio.css";
 
-/** A tiny abstract thumbnail per template: header row, input cells, an output cell. */
-const THUMBS: Record<string, { in: number[]; out: number[] }> = {
-  loan: { in: [6, 7, 8], out: [24] },
-  budget: { in: [6, 11, 16], out: [19, 24] },
-  decision: { in: [6, 7, 8, 11, 12, 13], out: [9, 14] },
-  project_budget: { in: [7, 12, 17], out: [23] },
-  timesheet: { in: [6, 7, 11, 12, 16, 17], out: [24] },
-  inventory: { in: [7, 8, 12, 13], out: [14, 24] },
-  split: { in: [7, 12, 17], out: [21, 22] },
-  savings: { in: [6, 11], out: [9, 14, 19, 24] },
-  blank: { in: [6, 11], out: [24] },
+const GLYPHS: Record<string, string> = {
+  budget: "wallet",
+  loan: "landmark",
+  compound: "sprout",
+  split: "split",
+  timesheet: "clock",
+  project: "hammer",
+  decision: "scale",
+  inventory: "package",
+  blank: "table-2",
 };
+const ORDER = Object.keys(GLYPHS);
+/** Spreadsheets listed at rest; the rest opens in place, a page of them at a time. */
+const REST = 5;
+const PAGE = 50;
 
 export default function Studio({ instance }: { instance: LifeAppInstance }) {
   const [creating, setCreating] = useState<string | null>(null);
+  // The shared Google Sheets import (link check, connect guidance, the password step on an encrypted workspace,
+  // progress, Cancel and Open).
   const [gsOpen, setGsOpen] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
-  const [url, setUrl] = useState("");
-  const [asDb, setAsDb] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const ws = useWorkspace((s) => s.workspace);
-  const color = identity("spreadsheet-studio").color;
-  const { metrics } = useMetrics(instance.id, ["workbook_count"]);
+  const [howOpen, setHowOpen] = useState(false);
+  const [count, setCount] = useState(REST);
+  const manifest = useManifest(instance.appId);
+  const templates = useMemo(() => {
+    const all = manifest?.steps.find((st) => st.id === "intent")?.options ?? [];
+    return ORDER.flatMap((v) => all.filter((o) => o.value === v));
+  }, [manifest]);
   const byId = useTree((s) => s.byId);
-  const recent = useMemo(() => {
+  /** Every live spreadsheet in the workspace (what the backend's `workbook_count` counts), newest first; kept live by the tree. */
+  const sheets = useMemo(() => {
     const out = [];
     for (const p of byId.values()) if (p.kind === "sheet" && !p.deletedAt) out.push(p);
-    return out.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }, [byId]);
-  const pathOf = (id: string) => {
-    const parts: string[] = [];
-    let cur = byId.get(id)?.parentId ?? null;
-    while (cur) {
-      const p = byId.get(cur);
-      if (!p) break;
-      parts.unshift(p.title || "Untitled");
-      cur = p.parentId;
-    }
-    return parts.join(" / ");
+  const homeOf = (id: string) => {
+    const parent = byId.get(byId.get(id)?.parentId ?? "");
+    return parent ? `in ${parent.title || "Untitled"}` : "";
   };
 
-  const create = async (intent: string) => {
-    setCreating(intent);
+  // New and imported spreadsheets go where Studio's templates go: next to the hub (inside the project that holds it, or
+  // at the top level), so they list under Spreadsheets like any other.
+  const hub = byId.get(instance.rootPageId);
+  const sheetParent = hub?.parentId && byId.get(hub.parentId) && !byId.get(hub.parentId)?.deletedAt ? hub.parentId : null;
+
+  const make = async (key: string, run: () => Promise<unknown>) => {
+    setCreating(key);
     try {
-      const job = await api.lifeapp.tuneupApply({ instanceId: instance.id, answers: { intent }, acceptConflicts: [] });
-      const res = await job.result;
-      const id = res.changed[0];
-      notify.success(`${SHEET_TITLES[intent] ?? "Workbook"} created`, { description: "Inputs are tinted; formulas and checks are ready." });
-      if (id) navigate({ t: "page", id });
+      await run();
     } catch (e) {
-      notify.fromError(e, "Couldn’t create the workbook");
+      notify.fromError(e, "Couldn’t create the spreadsheet");
     } finally {
       setCreating(null);
     }
   };
+  // The new spreadsheet opening is the answer: no message on top of it.
+  const create = (intent: string) =>
+    make(intent, async () => {
+      const meta = await api.lifeapp.addWorkbook({ instanceId: instance.id, intent });
+      navigate({ t: "page", id: meta.id });
+    });
 
-  const importSheet = async () => {
-    if (!ws) return;
-    setImporting(true);
-    try {
-      const status = await api.google.status();
-      const acct = status.accounts[0];
-      if (!acct) {
-        setGsOpen(false);
-        setSetupOpen(true);
-        return;
-      }
-      if (!acct.scopes.includes("https://www.googleapis.com/auth/spreadsheets.readonly")) {
-        const j = await api.google.connect({ feature: "sheets_import", accountId: acct.id });
-        await j.result;
-      }
-      const job = await api.gsheets.import({ accountId: acct.id, url, workspaceId: ws.id, parentId: instance.rootPageId, asDatabase: asDb });
-      const res = await job.result;
-      setGsOpen(false);
-      setUrl("");
-      notify.success("Imported from Google Sheets", { description: res.warnings[0] });
-      navigate({ t: "page", id: res.page.id });
-    } catch (e) {
-      notify.error("Couldn’t import", { description: errorMessage(e) });
-    } finally {
-      setImporting(false);
-    }
-  };
-
+  const left = sheets.length - count;
   return (
     <div className="la-hub">
       <AppHeader
         instance={instance}
-        title="Spreadsheet Studio"
-        subtitle={`Calculators and trackers built to be audited · ${Number(metrics?.workbook_count?.value ?? recent.length)} workbooks`}
+        title={identity("spreadsheet-studio").name}
+        subtitle={sheets.length ? undefined : "Blue cells are yours to fill in. Bold cells are worked out for you."}
         actions={
           <>
-            <Button size="sm" variant="ghost" icon={FileUp} onClick={() => useUi.getState().setImportOpen(true)}>
-              Import file
-            </Button>
-            <Button size="sm" variant="ghost" icon={FileSpreadsheet} onClick={() => setGsOpen(true)}>
-              Google Sheets
+            <Menu>
+              <MenuTrigger asChild>
+                <Button variant="ghost" icon={FileInput}>
+                  Import
+                </Button>
+              </MenuTrigger>
+              <MenuContent align="end" width={216}>
+                <MenuItem icon={FileUp} onSelect={() => useUi.getState().setImportOpen(true)}>
+                  A file…
+                </MenuItem>
+                <MenuItem icon={FileSpreadsheet} onSelect={() => window.setTimeout(() => setGsOpen(true), 0)}>
+                  Google Sheets…
+                </MenuItem>
+              </MenuContent>
+            </Menu>
+            <Button variant="primary" icon={Plus} loading={creating === "new"} disabled={!!creating && creating !== "new"} onClick={() => void make("new", () => createSheetAndOpen(sheetParent))}>
+              New spreadsheet
             </Button>
           </>
         }
+        menuItems={
+          <MenuItem icon={CircleHelp} onSelect={() => window.setTimeout(() => setHowOpen(true), 0)}>
+            How these are built
+          </MenuItem>
+        }
+        setupLabel="Choose what templates include…"
       />
-      <div className="la-hub-body" style={{ ["--app" as string]: color }}>
-        <div className="lo-grid">
-          <div className="flex min-w-0 flex-col gap-8">
-            <section>
-              <h2 className="la-section-title">Start from a template <span className="la-dim">· inputs, checks and a legend included</span></h2>
-              <div className="st-grid">
-                {SHEET_INTENTS.map((t) => {
-                  const Icon = iconByName(t.icon) ?? SheetIcon;
-                  const th = THUMBS[t.value] ?? THUMBS.blank;
-                  return (
-                    <button key={t.value} type="button" className="st-tpl panel" aria-busy={creating === t.value || undefined} onClick={() => void create(t.value)} disabled={!!creating}>
-                      <div className="st-thumb well" data-static="" aria-hidden>
-                        {Array.from({ length: 25 }, (_, k) => {
-                          const kind = th.in.includes(k) ? "is-in" : th.out.includes(k) ? "is-out" : k < 5 ? "is-h" : undefined;
-                          return <span key={k} className={kind} />;
-                        })}
-                      </div>
-                      <div className="st-meta">
-                        <div className="flex items-center gap-2">
-                          {creating === t.value ? <Spinner size={14} /> : <Icon size={14} className="text-tertiary" aria-hidden />}
-                          <span className="text-body-sm font-semibold text-primary">{t.label}</span>
-                        </div>
-                        <span className="text-caption text-tertiary">{t.description}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-            <section>
-              <h2 className="la-section-title">Recent workbooks</h2>
-              <Card pad="md">
-                {recent.length ? (
-                  <ul className="flex flex-col">
-                    {recent.map((p) => (
-                      <li key={p.id}>
-                        <button type="button" className="st-wb-row w-full" onClick={() => navigate({ t: "page", id: p.id })}>
-                          <PageIcon icon={p.icon} kind="sheet" size={20} />
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate text-body font-medium text-primary">{p.title || "Untitled"}</span>
-                            <span className="truncate text-caption text-tertiary">{pathOf(p.id) || "Workspace"}</span>
-                          </span>
-                          <span className="text-caption text-tertiary">{formatRelative(p.updatedAt)}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="py-6 text-center text-body-sm text-tertiary">Your workbooks will show up here.</p>
-                )}
-              </Card>
-            </section>
+      <div className="st-hub">
+        <section aria-labelledby="st-templates">
+          <h2 id="st-templates">Start from a template</h2>
+          <div className="st-grid">
+            {!manifest ? ORDER.map((k) => <div key={k} className="st-tpl" aria-hidden />) : null}
+            {templates.map((t) => {
+              const Icon = iconByName(GLYPHS[t.value]) ?? FileSpreadsheet;
+              return (
+                <button key={t.value} type="button" className="st-tpl" aria-busy={creating === t.value || undefined} onClick={() => void create(t.value)} disabled={!!creating}>
+                  {creating === t.value ? <Spinner size={16} /> : <Icon size={18} strokeWidth={1.75} aria-hidden />}
+                  <b>{t.label}</b>
+                  <span>{t.description}</span>
+                </button>
+              );
+            })}
           </div>
-          <div className="flex min-w-0 flex-col gap-5">
-            <Card title="How these workbooks are built">
-              <ul className="flex flex-col gap-2.5 text-body-sm text-secondary">
-                <li className="flex gap-2.5"><span className="st-legend" style={{ background: `color-mix(in oklab, ${color} 26%, transparent)`, boxShadow: "inset 0 0 0 1px color-mix(in oklab, var(--app) 30%, transparent)" }} />Tinted cells are inputs. Change these.</li>
-                <li className="flex gap-2.5"><span className="st-legend" style={{ background: `linear-gradient(180deg, color-mix(in oklab, ${color} 70%, white), ${color})` }} /><span><strong className="font-semibold text-primary">Bold</strong> cells are outputs.</span></li>
-                <li className="flex gap-2.5"><span className="st-legend bg-gain-soft" style={{ boxShadow: "inset 0 0 0 1px color-mix(in oklab, var(--gain) 35%, transparent)" }} />Checks turn green when the model adds up.</li>
-                <li className="flex gap-2.5"><span className="st-legend well" data-static="" />Constants live in named ranges; headers are frozen; dates are ISO.</li>
-              </ul>
-            </Card>
-          </div>
-        </div>
+        </section>
+        {sheets.length ? (
+          <section aria-labelledby="st-recent">
+            <h2 id="st-recent">Recent</h2>
+            <ul className="st-recent">
+              {sheets.slice(0, count).map((p) => (
+                <li key={p.id}>
+                  <button type="button" className="st-wb-row" onClick={() => navigate({ t: "page", id: p.id })}>
+                    <PageIcon icon={p.icon} kind="sheet" size={16} />
+                    <b>{p.title || "Untitled"}</b>
+                    <small>{homeOf(p.id)}</small>
+                    <time>{formatRelative(p.updatedAt)}</time>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {left > 0 ? (
+              <Button size="sm" variant="ghost" onClick={() => setCount((n) => (n === REST ? PAGE : n + PAGE))}>
+                {`${left} more`}
+              </Button>
+            ) : null}
+          </section>
+        ) : null}
       </div>
-      <Dialog
-        open={gsOpen}
-        onOpenChange={setGsOpen}
-        title="Import from Google Sheets"
-        description="Paste a link to a spreadsheet you can open. Unsupported functions keep their last value and get an amber corner flag."
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setGsOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" loading={importing} disabled={!/\/spreadsheets\/d\//.test(url)} onClick={importSheet}>
-              Import
-            </Button>
-          </>
-        }
-      >
-        <div className="flex flex-col gap-4">
-          <Input label="Spreadsheet link" placeholder="https://docs.google.com/spreadsheets/d/…" value={url} onChange={(e) => setUrl(e.currentTarget.value)} autoFocus />
-          <Switch checked={asDb} onCheckedChange={setAsDb} label="Import as a database" description="Best for lists with one header row. Keep as a spreadsheet for models with formulas." />
-        </div>
+      <GoogleImportDialog open={gsOpen} onOpenChange={setGsOpen} kind="sheet" parentId={sheetParent} />
+      <Dialog open={howOpen} onOpenChange={setHowOpen} size="sm" title="How these are built" footer={<Button variant="secondary" onClick={() => setHowOpen(false)}>Done</Button>}>
+        <ul className="st-how">
+          <li>Blue cells are yours to change.</li>
+          <li>Bold cells are the answers.</li>
+          <li>The Checks tab says if something is off.</li>
+          <li>Headings stay in view as you scroll.</li>
+        </ul>
       </Dialog>
-      <GoogleSetupSheet open={setupOpen} onOpenChange={setSetupOpen} feature="sheets_import" />
     </div>
   );
 }

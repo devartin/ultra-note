@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { api, listen } from '@/backend';
 import type { DbSchema, Icon, Id, Property, View } from '@/backend/types';
+import { useSettings } from '@/stores/settings';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
 
@@ -58,7 +59,7 @@ export const useSchemas = create<SchemaState>()((set, get) => ({
       if (cur) get().set({ ...cur, views: cur.views.map((v) => (v.id === viewId ? view : v)) });
     } catch (e) {
       get().set(before);
-      notify.fromError(e, "Couldn't update the view");
+      notify.fromError(e, "Couldn’t update the view");
     }
   },
   patchProp(dbId, propId, patch) {
@@ -67,6 +68,11 @@ export const useSchemas = create<SchemaState>()((set, get) => ({
     get().set({ ...cur, properties: cur.properties.map((p) => (p.id === propId ? { ...p, ...patch } : p)) });
   },
 }));
+
+/** The workspace's own currency: what a new money property is in. */
+export function baseCurrency(): string {
+  return useSettings.getState().vault?.baseCurrency || 'USD';
+}
 
 let listening = false;
 function ensureListening() {
@@ -104,8 +110,19 @@ export function useDbTitle(id: Id): { title: string; icon?: Icon } {
 
 type Listener = () => void;
 
-class RelationTitles {
-  private byProp = new Map<Id, { targetDb: Id; map: Map<Id, { title: string; icon?: Icon }>; loading?: Promise<void> }>();
+type Title = { title: string; icon?: Icon };
+
+/** The most rows one call names. */
+const TITLES_BATCH = 500;
+
+/**
+ * Titles of linked rows, asked for as they come on screen: the ids that cells want during a frame go out in one call.
+ * (Loading "all" titles stopped at the first 1,000 rows, and links to the others showed "…" for good.)
+ */
+export class RelationTitles {
+  private byProp = new Map<Id, { targetDb: Id; map: Map<Id, Title>; gone: Set<Id>; asked: Set<Id> }>();
+  private queue = new Map<Id, Set<Id>>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<Listener>();
   version = 0;
 
@@ -120,43 +137,87 @@ class RelationTitles {
     for (const l of this.listeners) l();
   }
 
-  ensure(prop: Property): void {
-    if (prop.type !== 'relation') return;
+  private entry(prop: Pick<Property, 'id' | 'config'>) {
     const targetDb = String(prop.config.targetDatabaseId ?? '');
-    const cur = this.byProp.get(prop.id);
-    if (cur && cur.targetDb === targetDb) return;
-    const entry = { targetDb, map: new Map<Id, { title: string; icon?: Icon }>(), loading: undefined as Promise<void> | undefined };
-    this.byProp.set(prop.id, entry);
-    entry.loading = api.db
-      .relationOptions({ propertyId: prop.id, search: '', limit: 1000 })
-      .then((list) => {
-        for (const o of list) entry.map.set(o.id, { title: o.title, icon: o.icon });
-        this.emit();
-      })
-      .catch(() => undefined);
+    let cur = this.byProp.get(prop.id);
+    if (!cur || cur.targetDb !== targetDb) this.byProp.set(prop.id, (cur = { targetDb, map: new Map(), gone: new Set(), asked: new Set() }));
+    return cur;
   }
 
-  title(propId: Id, rowId: Id): { title: string; icon?: Icon } | undefined {
+  /** Makes sure the titles of these linked rows are loaded or on their way. */
+  want(prop: Property, ids: readonly Id[]): void {
+    if (prop.type !== 'relation' || !ids.length) return;
+    const e = this.entry(prop);
+    const missing = ids.filter((id) => !e.map.has(id) && !e.gone.has(id) && !e.asked.has(id));
+    if (missing.length) this.ask(prop.id, missing);
+  }
+
+  private ask(propId: Id, ids: Iterable<Id>) {
+    const e = this.byProp.get(propId);
+    let q = this.queue.get(propId);
+    if (!q) this.queue.set(propId, (q = new Set()));
+    for (const id of ids) {
+      q.add(id);
+      e?.asked.add(id);
+    }
+    this.timer ??= setTimeout(() => this.flush(), 16);
+  }
+
+  private flush() {
+    this.timer = null;
+    const batch = this.queue;
+    this.queue = new Map();
+    for (const [propId, set] of batch) {
+      const all = [...set];
+      const e = this.byProp.get(propId);
+      for (let i = 0; e && i < all.length; i += TITLES_BATCH) {
+        const ids = all.slice(i, i + TITLES_BATCH);
+        api.db
+          .relationOptions({ propertyId: propId, search: '', limit: TITLES_BATCH, ids })
+          .then((list) => {
+            const got = new Map(list.map((o) => [o.id, o] as const));
+            for (const id of ids) {
+              const o = got.get(id);
+              if (o) {
+                e.map.set(id, { title: o.title, icon: o.icon });
+                e.gone.delete(id);
+              } else {
+                e.map.delete(id);
+                e.gone.add(id);
+              }
+              e.asked.delete(id);
+            }
+            this.emit();
+          })
+          .catch(() => {
+            // Not there to ask (deleted, retargeted, locked): the next cell that shows one asks again.
+            for (const id of ids) e.asked.delete(id);
+          });
+      }
+    }
+  }
+
+  title(propId: Id, rowId: Id): Title | undefined {
     return this.byProp.get(propId)?.map.get(rowId);
   }
 
-  remember(propId: Id, rowId: Id, title: string, icon?: Icon) {
-    const e = this.byProp.get(propId);
-    if (e) {
-      e.map.set(rowId, { title, icon });
-      this.emit();
-    }
+  /** The linked row was deleted: it has no title to wait for. */
+  isGone(propId: Id, rowId: Id): boolean {
+    return !!this.byProp.get(propId)?.gone.has(rowId);
   }
 
+  remember(prop: Pick<Property, 'id' | 'config'>, rowId: Id, title: string, icon?: Icon) {
+    const e = this.entry(prop);
+    const old = e.map.get(rowId);
+    e.gone.delete(rowId);
+    if (old && old.title === title && JSON.stringify(old.icon) === JSON.stringify(icon)) return;
+    e.map.set(rowId, { title, icon });
+    this.emit();
+  }
+
+  /** The target database changed: the titles in use are read again (chips keep the old ones until the new arrive). */
   invalidateDb(dbId: Id) {
-    let hit = false;
-    for (const [k, v] of this.byProp) {
-      if (v.targetDb === dbId) {
-        this.byProp.delete(k);
-        hit = true;
-      }
-    }
-    if (hit) this.emit();
+    for (const [propId, e] of this.byProp) if (e.targetDb === dbId && e.map.size + e.gone.size) this.ask(propId, [...e.map.keys(), ...e.gone]);
   }
 }
 
@@ -165,13 +226,34 @@ export const relationCache = new RelationTitles();
 // ───────────────────────────────────────────────────────────────────────────── peek context
 
 /** Row order of the view that opened the side peek (↑/↓ in the peek header follow it). */
-let peekOrder: { databaseId: Id; ids: Id[] } | null = null;
-export function setPeekOrder(databaseId: Id, ids: Id[]): void {
-  peekOrder = { databaseId, ids };
+let peekOrder: { databaseId: Id; ids: Id[]; viewId?: Id } | null = null;
+export function setPeekOrder(databaseId: Id, ids: Id[], viewId?: Id): void {
+  peekOrder = { databaseId, ids, viewId };
 }
+/** The view a row of this database was last opened from: its properties come first on the row's page. */
+export const peekView = (databaseId: Id): Id | undefined => (peekOrder?.databaseId === databaseId ? peekOrder.viewId : undefined);
 export function peekNeighbours(rowId: Id): { prev?: Id; next?: Id } | null {
   if (!peekOrder) return null;
   const i = peekOrder.ids.indexOf(rowId);
   if (i < 0) return null;
   return { prev: peekOrder.ids[i - 1], next: peekOrder.ids[i + 1] };
 }
+
+// ───────────────────────────────────────────────────────────────────────────── "10 more properties"
+
+/** Databases whose rows show every property: opened once, it stays open, also after a restart. */
+export const useRowMore = create<{ open: Record<Id, boolean>; load(id: Id): void; set(id: Id, open: boolean): void }>()((set, get) => ({
+  open: {},
+  load(id) {
+    if (id in get().open) return;
+    set((s) => ({ open: { ...s.open, [id]: false } }));
+    void api.kv
+      .get({ ns: 'ui.db', key: `rowMore:${id}` })
+      .then((v) => v === true && set((s) => ({ open: { ...s.open, [id]: true } })))
+      .catch(() => undefined);
+  },
+  set(id, open) {
+    set((s) => ({ open: { ...s.open, [id]: open } }));
+    void api.kv.set({ ns: 'ui.db', key: `rowMore:${id}`, value: open }).catch(() => undefined);
+  },
+}));

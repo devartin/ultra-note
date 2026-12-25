@@ -3,7 +3,7 @@ resolver = "3"
 members = ["src-tauri", "crates/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 authors = ["devartin"]
@@ -37,6 +37,11 @@ strip = true
 debug = false
 incremental = false
 overflow-checks = true
+
+# Macros and build scripts run on the machine that builds and are never shipped. Stripped, macOS 27 refuses to load them
+# ("mis-aligned LINKEDIT string pool") and the release build ends with "can't find crate for ..._derive".
+[profile.release.build-override]
+strip = false
 
 [profile.dev]
 debug = "line-tables-only"

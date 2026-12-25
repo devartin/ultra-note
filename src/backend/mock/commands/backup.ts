@@ -77,7 +77,7 @@ const hex = (bytes: ArrayBuffer | Uint8Array) =>
 
 function subtle(): SubtleCrypto {
   const s = globalThis.crypto?.subtle;
-  if (!s) throw new BackendError('UNSUPPORTED', 'This browser cannot encrypt backups (WebCrypto is unavailable)');
+  if (!s) throw new BackendError('UNSUPPORTED', 'This browser can’t encrypt backups');
   return s;
 }
 
@@ -100,7 +100,7 @@ async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
   // gzip magic 1f 8b; anything else was stored uncompressed.
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
   const DS = (globalThis as { DecompressionStream?: new (f: string) => TransformStream<Uint8Array, Uint8Array> }).DecompressionStream;
-  if (!DS) throw new BackendError('UNSUPPORTED', 'This browser cannot read compressed backups');
+  if (!DS) throw new BackendError('UNSUPPORTED', 'This browser can’t read compressed backups');
   const stream = new Blob([buf(bytes)]).stream().pipeThrough(new DS('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
@@ -238,7 +238,7 @@ export async function sealContainer(
 export function parseContainer(text: string): Container {
   const nl = text.indexOf('\n');
   const head = nl > 0 ? text.slice(0, nl).trim() : '';
-  if (head !== CONTAINER_MAGIC && head !== SNAPSHOT_MAGIC) throw new BackendError('INVALID', 'This isn’t an Ultra Note backup file');
+  if (head !== CONTAINER_MAGIC && head !== SNAPSHOT_MAGIC) throw new BackendError('INVALID', 'This isn’t an Ultranote backup file');
   let c: Container;
   try {
     c = JSON.parse(text.slice(nl + 1)) as Container;
@@ -248,7 +248,7 @@ export function parseContainer(text: string): Container {
   if (!c || c.magic !== head || typeof c.payload !== 'string' || typeof c.mac !== 'string' || !c.manifest) {
     throw new BackendError('INTEGRITY', 'This backup is damaged and can’t be read');
   }
-  if (c.version > CONTAINER_VERSION) throw new BackendError('SCHEMA_TOO_NEW', 'This backup was made by a newer version of Ultra Note. Update Ultra Note to restore it.');
+  if (c.version > CONTAINER_VERSION) throw new BackendError('SCHEMA_TOO_NEW', 'This backup was made by a newer version of Ultranote. Update Ultranote to restore it.');
   return c;
 }
 
@@ -280,7 +280,7 @@ export async function openContainer(c: Container, secrets: { password?: string; 
   }
   const { mac, ...body } = c;
   const ok = await subtle().verify('HMAC', await macKey(dek, c.manifest.vaultId), buf(fromHex(mac)), buf(macInput(body)));
-  if (!ok) throw new BackendError('INTEGRITY', 'This backup was modified outside Ultra Note and can’t be trusted');
+  if (!ok) throw new BackendError('INTEGRITY', 'This backup was modified outside Ultranote and can’t be trusted');
   if (dek && c.iv) {
     try {
       packed = new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv: buf(fromB64(c.iv)) }, await aesKey(dek), buf(fromB64(c.payload))));
@@ -329,8 +329,12 @@ const step = async (ctx: MockCallCtx, done: number, total: number, label: string
 
 export const handlers: MockHandlers = {
   backup_create: async (req, ctx) => {
-    if (typeof req.password === 'string' && req.password.length > 0 && [...req.password].length < 8) {
-      throw new BackendError('INVALID', 'Use at least 8 characters for the backup password', { field: 'password' });
+    if (typeof req.password === 'string' && req.password.length > 0 && [...req.password].length < 10) {
+      throw new BackendError('INVALID', 'Backup passwords need at least 10 characters', { field: 'password' });
+    }
+    // As Rust: a backup file of an unencrypted workspace is always sealed with a backup password.
+    if (!req.password && !vaultRecord(ctx).encrypted) {
+      throw new BackendError('INVALID', 'Backups of an unencrypted workspace need a backup password', { field: 'password' });
     }
     const total = 5;
     await step(ctx, 0, total, 'Saving pending changes');
@@ -386,5 +390,17 @@ export const handlers: MockHandlers = {
     ctx.progress(total, total, 'Done');
     ctx.emit('vault:status', statusOf(ctx));
     return { vaultId: v.vaultId ?? '', pages: c.manifest.counts.pages };
+  },
+
+  // The preview holds one vault: a restore replaces it in memory, so the open one is the only one listed.
+  backup_vaults: (_req, ctx) => {
+    const v = vaultRecord(ctx);
+    return [{ dir: v.vaultId ?? 'preview', current: true, encrypted: v.encrypted, createdDay: null, restoredAt: null, modifiedAt: ctx.clock.now() }];
+  },
+
+  backup_vault_open: (req, ctx) => {
+    const v = vaultRecord(ctx);
+    if (req.dir === (v.vaultId ?? 'preview')) throw new BackendError('INVALID', 'This workspace is already open', { field: 'dir' });
+    throw new BackendError('INVALID', 'Unknown workspace', { field: 'dir' });
   },
 };

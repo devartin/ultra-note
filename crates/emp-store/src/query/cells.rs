@@ -3,11 +3,12 @@
 
 use std::str::FromStr;
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeZone};
 use emp_sheets::dialect::{DateVal, RowValue};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
+use super::amount::{self, TextRules};
 use super::config::{HasConfig, RatingConfig, read};
 use super::dates::DateCtx;
 use super::model::{
@@ -72,6 +73,21 @@ pub fn display(c: &CellValue, p: &Property) -> String {
     }
 }
 
+/// A bare host with an optional path (`example.com`, `www.example.com/a?b`): letters, digits and hyphens in at
+/// least two dot-separated labels before the first `/`, `?` or `#`.
+fn looks_like_host(u: &str) -> bool {
+    let host = u.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|t| t.chars().all(char::is_alphabetic))
+}
+
 /// Shortest round-trip formatting of a number (integers without a fraction).
 #[must_use]
 pub fn fmt_num(n: f64) -> String {
@@ -81,6 +97,20 @@ pub fn fmt_num(n: f64) -> String {
         let s = format!("{n}");
         if s == "-0" { "0".into() } else { s }
     }
+}
+
+/// A formula's number as shown: at most 4 decimals below 1 and 2 from 1 up, trailing zeros dropped, so
+/// `Price / Pages` reads 0.0491 rather than 0.04906976744186046 (the value keeps full precision for sorting,
+/// filters and money formats). The browser engine's `toComputed` rounds the same way.
+#[must_use]
+pub fn fmt_computed_num(n: f64) -> String {
+    if !n.is_finite() || n.fract() == 0.0 {
+        return fmt_num(n);
+    }
+    let places = if n.abs() < 1.0 { 4 } else { 2 };
+    let s = format!("{n:.places$}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_owned() }
 }
 
 fn date_display(d: &DateValue) -> String {
@@ -316,12 +346,21 @@ pub fn validate(p: &Property, v: CellValue) -> Result<Option<CellValue>> {
         }
         (T::Checkbox, C::Check { v }) => C::Check { v },
         (T::Url, C::Url { v }) => {
-            if let Some(u) = &v {
+            let mut v = v.map(|u| u.trim().to_owned());
+            if let Some(u) = &mut v {
                 if u.len() > 4096 {
                     return Err(StoreError::TooLarge("url"));
                 }
+                // "example.com" and "www.example.com/x" mean https.
+                if !u.is_empty()
+                    && !u.contains("://")
+                    && !u.starts_with("mailto:")
+                    && looks_like_host(u)
+                {
+                    u.insert_str(0, "https://");
+                }
                 if !u.is_empty() && !url_allowed(u) {
-                    return Err(bad("only http, https and mailto links are allowed"));
+                    return Err(bad("Links start with http://, https:// or mailto:"));
                 }
             }
             C::Url { v }
@@ -437,57 +476,100 @@ fn check_options<'a>(p: &Property, ids: impl Iterator<Item = &'a String>) -> Res
 
 // ───────────────────────────────────────────────────────────────────────────── parsing text
 
-/// Parses a number written by a person (`1,234.5`, `$12`, `45%`, `(3)`); `None` if unparseable.
+/// Parses a number written by a person (`1,234.5`, `$12`, `45%`, `(3)`) with `.` as its decimal mark; `None` if
+/// unparseable. A column of numbers goes through [`TextRules::of_column`] first ([`from_text_rules`]).
 #[must_use]
 pub fn parse_number(s: &str) -> Option<f64> {
-    let t = s.trim();
-    if t.is_empty() {
-        return None;
-    }
-    let (neg, t) = if t.starts_with('(') && t.ends_with(')') {
-        (true, &t[1..t.len() - 1])
-    } else {
-        (false, t)
-    };
-    let pct = t.ends_with('%');
-    let cleaned: String = t
-        .chars()
-        .filter(|c| !matches!(c, ',' | ' ' | '$' | '€' | '£' | '¥' | '%' | '\u{a0}'))
-        .collect();
-    let n: f64 = cleaned.parse().ok()?;
-    if !n.is_finite() {
-        return None;
-    }
-    let n = if pct { n / 100.0 } else { n };
-    Some(if neg { -n } else { n })
+    parse_number_mark(s, false)
+}
+
+/// [`parse_number`] with the column's decimal mark (`decimal_comma`: `1.234,5`). Groups are three digits (or the
+/// Indian 2-2-3): `1,2,3` and `80,00` are refused rather than read as other numbers.
+#[must_use]
+pub fn parse_number_mark(s: &str, decimal_comma: bool) -> Option<f64> {
+    amount::read_amount(s, decimal_comma)?.number()
+}
+
+/// Reads an amount of money the way a person writes it, as a normalised decimal string ([`check_money`]): a currency
+/// sign or code beside the number is taken off, `(12)` is −12, a leading `+`/`-` (or `−`, `‒`, `–`) gives the sign,
+/// commas, white space or apostrophes group the whole part (`1,234.50`) and `.` is the decimal point. Anything else —
+/// another character (`1e3`, `12abc`, `5%`), a sign inside brackets, groups that are not threes — is refused (`None`),
+/// so a table import leaves the cell empty and counts it in its warnings rather than storing a different number
+/// (fix round 5, r5-db-moneyparse; the browser preview: `src/features/databases/engine/moneyText.ts`).
+#[must_use]
+pub fn parse_money_text(s: &str) -> Option<String> {
+    parse_money_text_mark(s, false)
+}
+
+/// [`parse_money_text`] with the column's decimal mark (`decimal_comma`: `1.234,50`).
+#[must_use]
+pub fn parse_money_text_mark(s: &str, decimal_comma: bool) -> Option<String> {
+    check_money(&amount::read_amount(s, decimal_comma)?.money()?).ok()
 }
 
 /// Parses a date written by a person or exported by Notion (`2026-11-26`, `11/26/2026`,
-/// `November 26, 2026`, `November 26, 2026 3:00 PM`, `A → B` ranges).
+/// `November 26, 2026`, `November 26, 2026 3:00 PM`, `A → B` ranges), month first.
 #[must_use]
 pub fn parse_date_text(s: &str) -> Option<DateValue> {
+    parse_date_text_order(s, false)
+}
+
+/// [`parse_date_text`] with the day/month order of `3/12/2026`: `day_first` reads it as 3 December (the date
+/// format setting, `VaultSettings::day_first`), otherwise as 12 March. Unambiguous dates read the same either way.
+#[must_use]
+pub fn parse_date_text_order(s: &str, day_first: bool) -> Option<DateValue> {
+    parse_date_text_rules(
+        s,
+        &TextRules {
+            day_first,
+            ..TextRules::default()
+        },
+    )
+}
+
+/// [`parse_date_text`] by a column's rules: the day/month order, and the clock a time without a zone is on. A year of
+/// two digits is this century's up to 69 (`3/12/26`), else the last one's.
+#[must_use]
+pub fn parse_date_text_rules(s: &str, rules: &TextRules) -> Option<DateValue> {
     let s = s.trim();
     if s.is_empty() {
         return None;
     }
     if let Some((a, b)) = s.split_once('→') {
-        let a = parse_date_text(a)?;
-        let b = parse_date_text(b)?;
+        let a = parse_date_text_rules(a, rules)?;
+        let b = parse_date_text_rules(b, rules)?;
         return Some(DateValue {
             end: Some(b.start),
             time: a.time && b.time,
             ..a
         });
     }
-    for f in [
-        "%Y-%m-%d",
-        "%m/%d/%Y",
-        "%B %d, %Y",
-        "%b %d, %Y",
-        "%d.%m.%Y",
-        "%Y/%m/%d",
+    let slash: [&str; 2] = if rules.day_first {
+        ["%d/%m/%Y", "%m/%d/%Y"]
+    } else {
+        ["%m/%d/%Y", "%d/%m/%Y"]
+    };
+    // Dates that start with the year write all of it ("05-11-26" is no date in the year 5); others may shorten it.
+    let year_first = s
+        .trim_start_matches(['+', '-'])
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count()
+        >= 4;
+    for (f, iso) in [
+        ("%Y-%m-%d", true),
+        (slash[0], false),
+        (slash[1], false),
+        ("%B %d, %Y", false),
+        ("%b %d, %Y", false),
+        ("%d.%m.%Y", false),
+        ("%Y/%m/%d", true),
     ] {
+        if iso && !year_first {
+            continue;
+        }
         if let Ok(d) = NaiveDate::parse_from_str(s, f) {
+            let d = if iso { d } else { full_year(d)? };
             return Some(DateValue {
                 start: d.format("%Y-%m-%d").to_string(),
                 end: None,
@@ -504,25 +586,64 @@ pub fn parse_date_text(s: &str) -> Option<DateValue> {
             tz: None,
         });
     }
-    for f in [
-        "%B %d, %Y %I:%M %p",
-        "%b %d, %Y %I:%M %p",
-        "%Y-%m-%d %H:%M",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%m/%d/%Y %H:%M",
-        "%m/%d/%Y %I:%M %p",
+    for (f, iso) in [
+        ("%B %d, %Y %I:%M %p", false),
+        ("%b %d, %Y %I:%M %p", false),
+        ("%Y-%m-%d %H:%M", true),
+        ("%Y-%m-%dT%H:%M:%S", true),
+        ("%Y-%m-%d %H:%M:%S", true),
     ] {
+        if iso && !year_first {
+            continue;
+        }
         if let Ok(dt) = NaiveDateTime::parse_from_str(s, f) {
-            return Some(DateValue {
-                start: format!("{}Z", dt.format("%Y-%m-%dT%H:%M:%S")),
-                end: None,
-                time: true,
-                tz: None,
-            });
+            return on_the_clock(dt, iso, rules.tz);
+        }
+    }
+    for f in [slash[0], slash[1], "%d.%m.%Y"] {
+        for time in ["%H:%M", "%I:%M %p", "%H:%M:%S"] {
+            if let Ok(dt) = NaiveDateTime::parse_from_str(s, &format!("{f} {time}")) {
+                return on_the_clock(dt, false, rules.tz);
+            }
         }
     }
     None
+}
+
+/// A date whose year may be shortened to two digits; anything between those and four digits is no year.
+fn full_year(d: NaiveDate) -> Option<NaiveDate> {
+    match d.year() {
+        y @ 0..=69 => d.with_year(2000 + y),
+        y @ 70..=99 => d.with_year(1900 + y),
+        1000.. => Some(d),
+        _ => None,
+    }
+}
+
+/// A wall-clock time as a stored UTC time. An hour the clocks skip in spring is read an hour later.
+fn on_the_clock(dt: NaiveDateTime, iso: bool, tz: Option<chrono_tz::Tz>) -> Option<DateValue> {
+    let dt = if iso {
+        dt
+    } else {
+        full_year(dt.date())?.and_time(dt.time())
+    };
+    let utc = match tz.filter(|tz| *tz != chrono_tz::Tz::UTC) {
+        Some(tz) => tz
+            .from_local_datetime(&dt)
+            .earliest()
+            .or_else(|| {
+                tz.from_local_datetime(&(dt + chrono::Duration::hours(1)))
+                    .earliest()
+            })?
+            .naive_utc(),
+        None => dt,
+    };
+    Some(DateValue {
+        start: format!("{}Z", utc.format("%Y-%m-%dT%H:%M:%S")),
+        end: None,
+        time: true,
+        tz: None,
+    })
 }
 
 /// Parses yes/no text.
@@ -540,21 +661,45 @@ pub fn parse_bool(s: &str) -> Option<bool> {
 /// `None`.
 #[must_use]
 pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
+    from_text_order(p, s, false)
+}
+
+/// [`from_text`] reading `3/12/2026`-style dates in the given day/month order (`day_first`: 3 December).
+#[must_use]
+pub fn from_text_order(p: &Property, s: &str, day_first: bool) -> Option<CellValue> {
+    from_text_rules(
+        p,
+        s,
+        &TextRules {
+            day_first,
+            ..TextRules::default()
+        },
+    )
+}
+
+/// [`from_text`] by a column's rules ([`TextRules::of_column`]): its day/month order, decimal mark and clock. A money
+/// column that keeps each row's currency takes the one written beside the amount; any other gives its own (the
+/// callers check first that they agree: [`amount::column_currency`]).
+#[must_use]
+pub fn from_text_rules(p: &Property, s: &str, rules: &TextRules) -> Option<CellValue> {
     let t = s.trim();
+    let number = |t: &str| parse_number_mark(t, rules.decimal_comma);
     let v = match p.kind {
         PropType::Title | PropType::Text => CellValue::Text { v: rich(s) },
         PropType::Number => CellValue::Number {
-            v: Some(parse_number(t)?),
+            v: Some(number(t)?),
         },
         PropType::Money => {
             let cfg = p.money();
-            let cleaned: String = t
-                .chars()
-                .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
-                .collect();
+            let own = cfg.currency.unwrap_or_else(|| "USD".into());
+            let a = amount::read_amount(t, rules.decimal_comma)?;
             CellValue::Money {
-                v: Some(check_money(&cleaned).ok()?),
-                cur: cfg.currency.unwrap_or_else(|| "USD".into()),
+                v: Some(check_money(&a.money()?).ok()?),
+                cur: a
+                    .mark
+                    .filter(|_| cfg.per_row_currency)
+                    .and_then(|m| m.currency(&[own.as_str()]))
+                    .unwrap_or(own),
             }
         }
         PropType::Select | PropType::Status => {
@@ -570,16 +715,9 @@ pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
                 CellValue::Status { v: Some(id) }
             }
         }
-        PropType::MultiSelect => {
-            let opts = p.select_options();
-            let v: Vec<String> = split_list(t)
-                .filter_map(|n| opts.iter().find(|o| o.name.eq_ignore_ascii_case(n)))
-                .map(|o| o.id.clone())
-                .collect();
-            CellValue::Multi { v }
-        }
+        PropType::MultiSelect => CellValue::Multi { v: tags_in(t, p).0 },
         PropType::Date => CellValue::Date {
-            v: Some(parse_date_text(t)?),
+            v: Some(parse_date_text_rules(t, rules)?),
         },
         PropType::Checkbox => CellValue::Check { v: parse_bool(t)? },
         PropType::Url => {
@@ -596,17 +734,28 @@ pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
         PropType::Phone => CellValue::Phone {
             v: Some(t.to_owned()),
         },
+        // Whole stars from 1 to 10 (`validate` then clears anything above the property's maximum). A value outside
+        // that doesn't fit and is cleared, not moved to the nearest end: `0` or `-2` is no rating, not one star.
         PropType::Rating => {
-            let n = parse_number(t)?.round();
-            CellValue::Rating {
-                v: Some(n.clamp(1.0, 10.0)),
+            let n = number(t)?.round();
+            if !(1.0..=10.0).contains(&n) {
+                return None;
             }
+            CellValue::Rating { v: Some(n) }
         }
+        // `50%` and `0.5` are half done; a bare number above 1 is a percentage (`50`). Anything outside 0–100% is
+        // cleared rather than moved to the nearest end (fix round 5).
         PropType::Progress => {
-            let n = parse_number(t)?;
-            CellValue::Progress {
-                v: Some(if n > 1.0 { n / 100.0 } else { n }.clamp(0.0, 1.0)),
+            let n = number(t)?;
+            let f = if n > 1.0 && !t.ends_with('%') {
+                n / 100.0
+            } else {
+                n
+            };
+            if !(0.0..=1.0).contains(&f) {
+                return None;
             }
+            CellValue::Progress { v: Some(f) }
         }
         PropType::Ticker => CellValue::Ticker {
             v: Some(t.to_ascii_uppercase()),
@@ -618,6 +767,44 @@ pub fn from_text(p: &Property, s: &str) -> Option<CellValue> {
     } else {
         Some(v)
     }
+}
+
+/// The tags of a list "cheap, must, see" by the options of `p`, and how many of its words are none of them. A tag may
+/// have a comma of its own ("must, see"): the longest name that fits is taken.
+#[must_use]
+pub fn tags_in(list: &str, p: &Property) -> (Vec<String>, usize) {
+    let opts = p.select_options();
+    let words: Vec<&str> = split_list(list).collect();
+    let most = opts
+        .iter()
+        .map(|o| split_list(&o.name).count())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let same = |name: &str, words: &[&str]| {
+        split_list(name).count() == words.len()
+            && split_list(name)
+                .zip(words)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    let (mut ids, mut lost, mut at) = (Vec::new(), 0, 0);
+    while at < words.len() {
+        let hit = (1..=most.min(words.len() - at)).rev().find_map(|n| {
+            let o = opts.iter().find(|o| same(&o.name, &words[at..at + n]))?;
+            Some((o.id.clone(), n))
+        });
+        match hit {
+            Some((id, n)) => {
+                ids.push(id);
+                at += n;
+            }
+            None => {
+                lost += 1;
+                at += 1;
+            }
+        }
+    }
+    (ids, lost)
 }
 
 /// Splits a comma-separated list (Notion multi-select export), trimming items.
@@ -748,7 +935,7 @@ pub fn computed_from_row(v: &RowValue, display: &str) -> CellValue {
         RowValue::Empty | RowValue::Text(_) | RowValue::Row(_) => ComputedKind::Text,
     };
     let display = match v {
-        RowValue::Number(n) => fmt_num(*n),
+        RowValue::Number(n) => fmt_computed_num(*n),
         _ => display.to_owned(),
     };
     CellValue::Computed {
@@ -885,6 +1072,21 @@ mod tests {
         let r = parse_date_text("November 1, 2026 → November 3, 2026").unwrap();
         assert_eq!(r.end.as_deref(), Some("2026-11-03"));
         assert_eq!(parse_date_text("11/26/2026").unwrap().start, "2026-11-26");
+        // The day/month order of the date format setting decides an ambiguous date; an unambiguous one reads the
+        // same either way.
+        assert_eq!(parse_date_text("3/12/2026").unwrap().start, "2026-03-12");
+        assert_eq!(
+            parse_date_text_order("3/12/2026", true).unwrap().start,
+            "2026-12-03"
+        );
+        assert_eq!(
+            parse_date_text_order("11/26/2026", true).unwrap().start,
+            "2026-11-26"
+        );
+        assert_eq!(
+            parse_date_text_order("26/11/2026", false).unwrap().start,
+            "2026-11-26"
+        );
         assert_eq!(parse_bool("Yes"), Some(true));
     }
 
@@ -899,5 +1101,86 @@ mod tests {
         let c = computed_from_row(&RowValue::Number(4.0), "4");
         assert_eq!(number(Some(&c)), Some(4.0));
         assert_eq!(plain_text(&c), "4");
+    }
+
+    #[test]
+    fn computed_numbers_read_rounded_and_keep_their_value() {
+        let c = computed_from_row(&RowValue::Number(0.049_069_767_441_860_46), "");
+        assert_eq!(plain_text(&c), "0.0491");
+        assert_eq!(number(Some(&c)), Some(0.049_069_767_441_860_46));
+        assert_eq!(fmt_computed_num(1234.5678), "1234.57");
+        assert_eq!(fmt_computed_num(2.5), "2.5");
+        assert_eq!(fmt_computed_num(-0.00001), "0");
+        assert_eq!(fmt_computed_num(1e20), "100000000000000000000");
+    }
+
+    /// Money reads the way a person writes it: brackets are negative, currency signs, commas in threes and spaces are
+    /// fine, anything else is refused rather than read as other digits (fix round 5, r5-db-moneyparse).
+    #[test]
+    fn money_text_reads_brackets_signs_and_grouping_and_refuses_the_rest() {
+        let ok = |s: &str| parse_money_text(s);
+        for (input, want) in [
+            ("(12)", "-12"),
+            ("($1,234.50)", "-1234.50"),
+            ("$(12)", "-12"),
+            ("( 12 )", "-12"),
+            ("$1.00", "1.00"),
+            ("$1,234.50", "1234.50"),
+            ("$ 5", "5"),
+            ("$ 1 234", "1234"),
+            ("1\u{a0}000", "1000"),
+            ("12 €", "12"),
+            ("€-3", "-3"),
+            ("-$5", "-5"),
+            ("$-5", "-5"),
+            ("+5", "5"),
+            ("\u{2212}5", "-5"),
+            ("₹100", "100"),
+            ("£1,000.25", "1000.25"),
+            ("5.", "5"),
+            (".5", "0.5"),
+            ("1,234.", "1234"),
+            ("-0", "0"),
+            ("007", "7"),
+            ("USD 12", "12"),
+            ("12 EUR", "12"),
+        ] {
+            assert_eq!(ok(input).as_deref(), Some(want), "{input:?}");
+        }
+        for input in [
+            "1e3",
+            "12abc",
+            "5%",
+            "1,23",
+            "12,50",
+            "1234,5",
+            ",5",
+            "1,2345",
+            "(-5)",
+            "-(5)",
+            "--1",
+            "+-1",
+            "12-",
+            "()",
+            "",
+            "$",
+            ".",
+            "1.2.3",
+            "0x10",
+            "1.123456789",
+            "1000000000000000",
+        ] {
+            assert_eq!(ok(input), None, "{input:?}");
+        }
+        // A money property reads text the same way (imports, pasting, type changes).
+        let money = prop(PropType::Money, json!({"currency":"USD"}));
+        assert_eq!(
+            from_text(&money, "(12)"),
+            Some(CellValue::Money {
+                v: Some("-12".into()),
+                cur: "USD".into()
+            })
+        );
+        assert_eq!(from_text(&money, "1e3"), None);
     }
 }

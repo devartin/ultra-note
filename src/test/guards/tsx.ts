@@ -169,7 +169,9 @@ export function collectTs(file: string, source: string): TsFacts {
     if (ts.isJsxAttribute(n)) {
       const name = propName(n.name) ?? '';
       if (name === 'style' && n.initializer && ts.isJsxExpression(n.initializer) && n.initializer.expression && ts.isObjectLiteralExpression(n.initializer.expression)) {
-        facts.inlineStyleAttrs.push(lineOf(n));
+        // Handing the stylesheet a value of the person's data ({ "--c": their colour }) is not styling in TSX.
+        const onlyData = n.initializer.expression.properties.every((p) => ts.isPropertyAssignment(p) && /^\W*--/.test(p.name.getText()));
+        if (!onlyData) facts.inlineStyleAttrs.push(lineOf(n));
       }
       if (name === 'radius' && n.initializer && ts.isJsxExpression(n.initializer) && n.initializer.expression && ts.isNumericLiteral(n.initializer.expression)) {
         facts.radiusAttrs.push({ value: Number(n.initializer.expression.text), line: lineOf(n) });

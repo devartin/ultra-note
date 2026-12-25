@@ -256,6 +256,12 @@ impl MarketProvider for Finnhub {
         *self.key.write() = key.filter(|k| !k.is_empty());
     }
 
+    fn with_key(&self, key: SecretString) -> Option<std::sync::Arc<dyn MarketProvider>> {
+        let p = Finnhub::new(self.guard.clone());
+        p.set_api_key(Some(key));
+        Some(std::sync::Arc::new(p))
+    }
+
     fn map_symbol(&self, symbol: &Symbol, override_symbol: Option<&str>) -> Option<String> {
         if symbol.is_crypto() || symbol.is_fx() {
             return None;

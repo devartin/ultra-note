@@ -456,6 +456,10 @@ impl NumberFormat {
     /// Format a value.
     pub fn format(&self, v: &Value, loc: &NumLocale, date1904: bool) -> Formatted {
         match v {
+            // "Plain text" (`@`): a number is shown as typed (General), inside the section's literals.
+            Value::Number(x) if self.sections.len() == 1 && self.sections[0].has_text() => {
+                self.format(&Value::text(general(*x, loc)), loc, date1904)
+            }
             Value::Number(x) => self.format_number(*x, loc, date1904),
             Value::Text(s) => {
                 let sec = if self.sections.len() >= 4 {
@@ -1153,6 +1157,49 @@ pub fn format_number_with_code(x: f64, code: &str, loc: &NumLocale) -> String {
     format_value(&Value::Number(x), code, loc, false).text
 }
 
+/// The number format of amounts in a currency (`USD` → `$#,##0.00`, `EUR` → `"€"#,##0.00`, `CHF` → `"CHF "#,##0.00`),
+/// with its usual decimals unless `decimals` says otherwise. The browser build has the same (`numberEntry.ts`).
+#[must_use]
+pub fn currency_format(code: &str, decimals: Option<usize>) -> String {
+    let code = code.trim().to_ascii_uppercase();
+    let sign = match code.as_str() {
+        "USD" | "AUD" | "CAD" | "NZD" | "HKD" | "SGD" | "MXN" | "ARS" | "CLP" | "COP" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "JPY" | "CNY" => "¥",
+        "INR" => "₹",
+        "KRW" => "₩",
+        "RUB" => "₽",
+        "TRY" => "₺",
+        "ILS" => "₪",
+        "THB" => "฿",
+        "VND" => "₫",
+        "UAH" => "₴",
+        "NGN" => "₦",
+        "PHP" => "₱",
+        "PLN" => "zł",
+        "CZK" => "Kč",
+        "HUF" => "Ft",
+        "BRL" => "R$",
+        "SEK" | "NOK" | "DKK" | "ISK" => "kr",
+        "ZAR" => "R",
+        _ => "",
+    };
+    let sign = match sign {
+        "$" => "$".to_owned(),
+        "" => format!("\"{code} \""),
+        s => format!("\"{s}\""),
+    };
+    let usual = match code.as_str() {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" => 0,
+        _ => 2,
+    };
+    match decimals.unwrap_or(usual) {
+        0 => format!("{sign}#,##0"),
+        n => format!("{sign}#,##0.{}", "0".repeat(n)),
+    }
+}
+
 /// Does the format code display a date or time?
 pub fn is_date_format(code: &str) -> bool {
     !code.is_empty() && cached(code).is_date()
@@ -1164,6 +1211,19 @@ mod tests {
 
     fn f(x: f64, code: &str) -> String {
         format_number_with_code(x, code, &NumLocale::default())
+    }
+
+    #[test]
+    fn plain_text_format_shows_numbers() {
+        let loc = NumLocale::default();
+        assert_eq!(
+            format_value(&Value::Number(42.5), "@", &loc, false).text,
+            "42.5"
+        );
+        assert_eq!(
+            format_value(&Value::Number(3.0), "@\" kg\"", &loc, false).text,
+            "3 kg"
+        );
     }
 
     #[test]

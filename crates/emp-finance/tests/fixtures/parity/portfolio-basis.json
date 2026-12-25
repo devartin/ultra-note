@@ -1,0 +1,41 @@
+{
+  "about": "Mock-desktop parity of Portfolio's cost-basis method (r3-fin-basis). Portfolio is set up with Average cost and three accounts; one account's own \"Basis method\" says FIFO. The same buys and partial sales (realised lots listed in the order of the sales) run through the browser mock (src/backend/mock/portfolioBasis.test.ts) and the desktop command path (src-tauri/src/commands/portfolio.rs, test basis_fixture_matches_the_mock); both must produce exactly `expect`: each account's method, the year's realised gains (short and long term), each security's remaining cost basis and every open lot (average-cost lots all carry the pooled cost per share).",
+  "today": "2026-11-26",
+  "year": 2026,
+  "answers": { "basis": "average" },
+  "accounts": [
+    { "name": "Brokerage", "type": "taxable", "taxTreatment": "taxable" },
+    { "name": "Joint brokerage", "type": "taxable", "taxTreatment": "taxable", "basis": "fifo" },
+    { "name": "Roth IRA", "type": "roth_ira", "taxTreatment": "free" }
+  ],
+  "trades": [
+    { "account": "Brokerage", "date": "2026-01-05", "type": "buy", "symbol": "VTI", "qty": "10", "price": "100" },
+    { "account": "Brokerage", "date": "2026-02-05", "type": "buy", "symbol": "VTI", "qty": "10", "price": "200" },
+    { "account": "Brokerage", "date": "2026-03-05", "type": "sell", "symbol": "VTI", "qty": "5", "price": "300" },
+    { "account": "Joint brokerage", "date": "2026-01-06", "type": "buy", "symbol": "VTI", "qty": "10", "price": "100" },
+    { "account": "Joint brokerage", "date": "2026-02-06", "type": "buy", "symbol": "VTI", "qty": "10", "price": "200" },
+    { "account": "Joint brokerage", "date": "2026-03-06", "type": "sell", "symbol": "VTI", "qty": "5", "price": "300" },
+    { "account": "Roth IRA", "date": "2025-01-10", "type": "buy", "symbol": "BND", "qty": "3", "price": "70" },
+    { "account": "Roth IRA", "date": "2025-06-10", "type": "buy", "symbol": "BND", "qty": "7", "price": "75" },
+    { "account": "Roth IRA", "date": "2026-02-10", "type": "sell", "symbol": "BND", "qty": "4", "price": "72" }
+  ],
+  "expect": {
+    "basisDefault": "average",
+    "basisMethods": { "Brokerage": "average", "Joint brokerage": "fifo", "Roth IRA": "average" },
+    "realized": { "short": "1748.50", "long": "-4.50" },
+    "realizedLots": [
+      { "account": "Roth IRA", "symbol": "BND", "acquired": "2025-01-10", "qty": "3", "basis": "220.50", "gain": "-4.50", "term": "long" },
+      { "account": "Roth IRA", "symbol": "BND", "acquired": "2025-06-10", "qty": "1", "basis": "73.50", "gain": "-1.50", "term": "short" },
+      { "account": "Brokerage", "symbol": "VTI", "acquired": "2026-01-05", "qty": "5", "basis": "750.00", "gain": "750.00", "term": "short" },
+      { "account": "Joint brokerage", "symbol": "VTI", "acquired": "2026-01-06", "qty": "5", "basis": "500.00", "gain": "1000.00", "term": "short" }
+    ],
+    "costBasis": { "BND": "441.00", "VTI": "4750.00" },
+    "lots": [
+      { "account": "Brokerage", "symbol": "VTI", "acquired": "2026-01-05", "qty": "5", "basis": "750.00" },
+      { "account": "Brokerage", "symbol": "VTI", "acquired": "2026-02-05", "qty": "10", "basis": "1500.00" },
+      { "account": "Joint brokerage", "symbol": "VTI", "acquired": "2026-01-06", "qty": "5", "basis": "500.00" },
+      { "account": "Joint brokerage", "symbol": "VTI", "acquired": "2026-02-06", "qty": "10", "basis": "2000.00" },
+      { "account": "Roth IRA", "symbol": "BND", "acquired": "2025-06-10", "qty": "6", "basis": "441.00" }
+    ]
+  }
+}

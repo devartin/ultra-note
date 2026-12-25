@@ -13,6 +13,8 @@ export interface TypeMeta {
   description: string;
   /** Can be created from the "+ property" menu. */
   creatable: boolean;
+  /** Other names people know it by, for the type search. */
+  words?: string;
 }
 
 export const TYPE_META: Record<PropType, TypeMeta> = {
@@ -20,33 +22,70 @@ export const TYPE_META: Record<PropType, TypeMeta> = {
   text: { type: 'text', label: 'Text', family: 'text', description: 'Notes, descriptions, anything', creatable: true },
   number: { type: 'number', label: 'Number', family: 'number', description: 'Numbers, percentages, bars', creatable: true },
   money: { type: 'money', label: 'Money', family: 'number', description: 'Exact amounts with a currency', creatable: true },
-  select: { type: 'select', label: 'Select', family: 'select', description: 'One option from a list', creatable: true },
-  multi_select: { type: 'multi_select', label: 'Multi-select', family: 'multi', description: 'Several tags', creatable: true },
-  status: { type: 'status', label: 'Status', family: 'status', description: 'To-do, in progress, complete', creatable: true },
+  select: { type: 'select', label: 'Select', family: 'select', description: 'One choice from a list', creatable: true, words: 'dropdown category choice person' },
+  multi_select: { type: 'multi_select', label: 'Tags', family: 'multi', description: 'As many choices as you like', creatable: true, words: 'multi-select multiselect labels' },
+  status: { type: 'status', label: 'Status', family: 'status', description: 'To do, in progress or done', creatable: true, words: 'stage state progress' },
   date: { type: 'date', label: 'Date', family: 'date', description: 'A day, a time or a range', creatable: true },
   checkbox: { type: 'checkbox', label: 'Checkbox', family: 'checkbox', description: 'Done or not', creatable: true },
-  url: { type: 'url', label: 'URL', family: 'text', description: 'A web link', creatable: true },
+  url: { type: 'url', label: 'Web link', family: 'text', description: 'An address on the web', creatable: true, words: 'url website' },
   email: { type: 'email', label: 'Email', family: 'text', description: 'An email address', creatable: true },
   phone: { type: 'phone', label: 'Phone', family: 'text', description: 'A phone number', creatable: true },
-  files: { type: 'files', label: 'Files & media', family: 'files', description: 'Attachments and images', creatable: true },
-  relation: { type: 'relation', label: 'Relation', family: 'relation', description: 'Link rows in another database', creatable: true },
-  rollup: { type: 'rollup', label: 'Rollup', family: 'other', description: 'Summarise related rows', creatable: true },
-  formula: { type: 'formula', label: 'Formula', family: 'other', description: 'Compute from other properties', creatable: true },
+  files: { type: 'files', label: 'Files', family: 'files', description: 'Documents and pictures', creatable: true, words: 'files & media attachments images photos' },
+  relation: { type: 'relation', label: 'Linked rows', family: 'relation', description: 'Rows of another database', creatable: true, words: 'relation connect lookup' },
+  rollup: { type: 'rollup', label: 'Summary of linked rows', family: 'other', description: 'A count, sum or date from linked rows', creatable: true, words: 'rollup total' },
+  formula: { type: 'formula', label: 'Formula', family: 'other', description: 'Worked out from other properties', creatable: true, words: 'calculate compute' },
   created_time: { type: 'created_time', label: 'Created time', family: 'date', description: 'When the row was created', creatable: true },
   updated_time: { type: 'updated_time', label: 'Last edited', family: 'date', description: 'When the row last changed', creatable: true },
-  unique_id: { type: 'unique_id', label: 'ID', family: 'text', description: 'Auto-incrementing ID like TASK-12', creatable: true },
-  rating: { type: 'rating', label: 'Rating', family: 'number', description: 'Stars or hearts', creatable: true },
-  progress: { type: 'progress', label: 'Progress', family: 'number', description: 'A bar or ring from 0–100%', creatable: true },
-  ticker: { type: 'ticker', label: 'Ticker', family: 'text', description: 'A stock, fund or crypto symbol', creatable: true },
-  recurrence: { type: 'recurrence', label: 'Repeat', family: 'other', description: 'Repeats on a schedule', creatable: true },
-  secret: { type: 'secret', label: 'Secret', family: 'other', description: 'Encrypted, masked, re-auth to reveal', creatable: true },
-  computed: { type: 'computed', label: 'Computed', family: 'other', description: 'Maintained by a life app', creatable: false },
+  unique_id: { type: 'unique_id', label: 'ID', family: 'text', description: 'A number each row gets, like TASK-12', creatable: true, words: 'unique counter' },
+  rating: { type: 'rating', label: 'Rating', family: 'number', description: 'Stars or hearts', creatable: true, words: 'stars score' },
+  progress: { type: 'progress', label: 'Progress', family: 'number', description: 'How far along, from 0 to 100%', creatable: true, words: 'percent bar ring' },
+  ticker: { type: 'ticker', label: 'Stock price', family: 'text', description: 'A stock, fund or crypto with its price', creatable: true, words: 'ticker symbol' },
+  recurrence: { type: 'recurrence', label: 'Repeat', family: 'other', description: 'A schedule, like every Monday', creatable: true, words: 'recurrence recurring' },
+  secret: { type: 'secret', label: 'Secret', family: 'other', description: 'Stored encrypted. Only the last 4 characters show', creatable: true, words: 'password key encrypted' },
+  computed: { type: 'computed', label: 'Computed', family: 'other', description: 'Filled in by an app', creatable: false },
 };
 
 export const CREATE_ORDER: PropType[] = [
   'text', 'number', 'money', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone', 'files', 'relation',
   'rollup', 'formula', 'created_time', 'updated_time', 'unique_id', 'rating', 'progress', 'ticker', 'recurrence', 'secret',
 ];
+
+/** How many of `CREATE_ORDER` "Add a property" shows before "more types": what most people reach for. */
+export const FIRST_TYPES: PropType[] = ['text', 'number', 'money', 'select', 'multi_select', 'status', 'date', 'checkbox', 'files'];
+
+/** Types a search finds by name, by an older or other name, or by what they are for. */
+export function findTypes(q: string): PropType[] {
+  const s = q.trim().toLowerCase();
+  if (!s) return CREATE_ORDER;
+  const at = (t: PropType) => {
+    const m = TYPE_META[t];
+    if (m.label.toLowerCase().startsWith(s)) return 0;
+    if (m.label.toLowerCase().includes(s)) return 1;
+    return m.words?.includes(s) ? 2 : m.description.toLowerCase().includes(s) ? 3 : 9;
+  };
+  return CREATE_ORDER.filter((t) => at(t) < 9).sort((a, b) => at(a) - at(b));
+}
+
+/** What the two directions of a sort mean for this kind of value. */
+export function sortWords(p: Pick<Property, 'type' | 'config'> | undefined, dir: 'asc' | 'desc'): string {
+  const [up, down] = ((): [string, string] => {
+    switch (p ? familyOf(p) : 'date') {
+      case 'number':
+        return ['Smallest first', 'Largest first'];
+      case 'date':
+        return ['Oldest first', 'Newest first'];
+      case 'checkbox':
+        return ['Ticked last', 'Ticked first'];
+      case 'select':
+      case 'status':
+      case 'multi':
+        return ['In their order', 'In reverse order'];
+      default:
+        return ['A to Z', 'Z to A'];
+    }
+  })();
+  return dir === 'asc' ? up : down;
+}
 
 /** Result family of a formula/rollup from its cached result type ('number'|'money'|'text'|'bool'|'date'|'list'). */
 export function resultFamily(kind: string | undefined): TypeFamily {
@@ -214,23 +253,24 @@ export const DEFAULT_STATUS_OPTIONS = [
   { name: 'Done', color: 'green', group: 'complete' },
 ] as const;
 
-/** Default config for a new property of `type` (the mock adds ids to options). */
-export function defaultConfig(type: PropType): Record<string, unknown> {
+/** Default config for a new property of `type` (the mock adds ids to options). Money is in the workspace's `currency`. */
+export function defaultConfig(type: PropType, currency = 'USD'): Record<string, unknown> {
   switch (type) {
+    // A new number reads 1,250 (VIS-09); Rust's create_prop_tx fills the same format when none is given.
     case 'number':
-      return { format: 'number', display: 'number' };
+      return { format: 'comma', display: 'number' };
     case 'money':
-      return { currency: 'USD', perRowCurrency: false, decimals: 2 };
+      return { currency, perRowCurrency: false, decimals: 2 };
     case 'select':
     case 'multi_select':
       return { options: [], sort: 'manual' };
     case 'status':
       return { options: DEFAULT_STATUS_OPTIONS.map((o) => ({ ...o })), sort: 'manual' };
+    // No format of their own: dates follow Settings (Region, Date format, Clock) until one is picked here.
     case 'date':
-      return { format: 'full', clock: 12 };
     case 'created_time':
     case 'updated_time':
-      return { format: 'full', clock: 12 };
+      return {};
     case 'unique_id':
       return { prefix: '' };
     case 'rating':

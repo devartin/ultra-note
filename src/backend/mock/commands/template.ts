@@ -2,9 +2,7 @@
 import { BackendError } from '../../errors';
 import type { TemplateInfo } from '../../types';
 import type { MockHandlers } from '../ctx';
-import { regenerateIds } from '../lib/doc';
-import { BUILTIN_TEMPLATES, findBuiltin } from '../lib/templates';
-import { pushRecent } from './page';
+import { BUILTIN_TEMPLATES, findBuiltin, templateDoc } from '../lib/templates';
 
 export const handlers: MockHandlers = {
   template_list: (req, ctx) => {
@@ -29,6 +27,12 @@ export const handlers: MockHandlers = {
     return [...mine, ...builtin];
   },
 
+  template_get: (req, ctx) => {
+    const t = templateDoc(ctx, req.templateId, ctx.clock.today());
+    if (!t) throw new BackendError('NOT_FOUND', 'Template not found');
+    return t;
+  },
+
   template_apply: (req, ctx) => {
     const builtin = findBuiltin(req.templateId);
     if (builtin) {
@@ -40,13 +44,12 @@ export const handlers: MockHandlers = {
         icon: builtin.icon,
         doc: builtin.doc(),
       });
-      pushRecent(ctx, req.workspaceId, rec.id);
       return ctx.pages.toMeta(rec);
     }
     const tpl = ctx.pages.get(req.templateId);
     if (!tpl || tpl.deletedAt || !tpl.flags.template) throw new BackendError('NOT_FOUND', 'Template not found');
     if (tpl.kind !== 'doc' && tpl.kind !== 'dashboard') throw new BackendError('UNSUPPORTED', 'Only page templates can be applied here');
-    const d = ctx.docs.get(tpl.id);
+    const filled = templateDoc(ctx, tpl.id, ctx.clock.today());
     const rec = ctx.pages.create({
       workspaceId: req.workspaceId,
       parentId: req.parentId,
@@ -55,9 +58,8 @@ export const handlers: MockHandlers = {
       icon: tpl.icon,
       cover: tpl.cover,
       flags: { ...tpl.flags, template: false },
-      doc: d ? regenerateIds(d.doc, () => ctx.blockId()) : undefined,
+      doc: filled?.doc,
     });
-    pushRecent(ctx, req.workspaceId, rec.id);
     return ctx.pages.toMeta(rec);
   },
 };

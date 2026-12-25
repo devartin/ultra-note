@@ -209,9 +209,10 @@ export function inlineText(node: TipTapNode | undefined): string {
   if (node.type === 'emoji') return String((node.attrs as { native?: string } | undefined)?.native ?? '');
   if (node.type === 'mathInline') return String((node.attrs as { latex?: string } | undefined)?.latex ?? '');
   if (node.type === 'mention') {
-    const a = node.attrs as { label?: string; kind?: string; date?: { start?: string } } | undefined;
-    if (a?.label) return a.label;
-    if (a?.kind === 'date' && a.date?.start) return a.date.start;
+    const a = node.attrs as { label?: string; kind?: string; date?: { start?: string; end?: string } } | undefined;
+    if (a?.label) return `@${a.label}`;
+    // As Rust `push_inline_text` writes it: `@2027-03-08`, a range `@2027-03-08→2027-03-10`.
+    if (a?.kind === 'date' && a.date?.start) return `@${a.date.start}${a.date.end ? `→${a.date.end}` : ''}`;
     return '';
   }
   if (!node.content) return '';
@@ -312,7 +313,8 @@ export function outgoingLinks(doc: TipTapDoc | null | undefined): OutgoingLink[]
     let offset = 0;
     const scan = (n: TipTapNode) => {
       if (n.type === 'mention') {
-        const a = n.attrs as { kind?: string; pageId?: string } | undefined;
+        const a = n.attrs as { kind?: string; pageId?: string; rowId?: string } | undefined;
+        if (a?.kind === 'row' && a.rowId) out.push({ targetPageId: a.rowId, blockId: v.id, blockText: v.text, offset });
         if (a?.kind === 'page' && a.pageId) out.push({ targetPageId: a.pageId, blockId: v.id, blockText: v.text, offset });
       }
       if (n.type === 'text') {

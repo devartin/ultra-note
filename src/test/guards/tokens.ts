@@ -26,7 +26,7 @@ export function collectRootDecls(sheets: string[]): Decl[] {
     for (const d of scanCss(css).decls) {
       if (!d.prop.startsWith('--')) continue;
       const theme = d.atRules.some((a) => /^@theme\b/.test(a));
-      if (d.atRules.some((a) => !/^@theme\b/.test(a) && !/^@layer\b/.test(a))) continue; // @media, @supports: not the default state
+      if (d.atRules.some((a) => !/^@theme\b/.test(a) && !/^@layer\b/.test(a) && a !== '@media not print')) continue; // @media, @supports: not the default state (on screen)
       if (theme && !d.selector) out.push({ prop: d.prop, value: d.value, selectors: [':root'], layered: true, order: order++ });
       else if (d.selector) out.push({ prop: d.prop, value: d.value, selectors: splitTop(d.selector), layered: false, order: order++ });
     }

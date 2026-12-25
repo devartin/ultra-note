@@ -12,12 +12,14 @@
  * Counts are for the whole window (sidebar included) and, in brackets, the route pane only.
  * v3 targets for Home and Money HQ: shadows ≤ 12, gradients ≤ 1, radii ≤ 5, weights ≤ 4 (Flow: nested = 0 on Home).
  *
- *   NODE_PATH=/opt/node-tools/node_modules node scripts/gates/census.js --port 1702 [--routes home,money] \
- *     [--themes light,dark] [--reduced-motion] [--out census.json]
+ * A screen that is broken or not set up is not measured, and fails the gate. The exit code is 1 when any row fails.
+ *
+ *   node scripts/gates/census.js --port 1702 [--routes home,money,@page:Client\ CRM] \
+ *     [--routes-file scripts/gates/routes.json] [--themes light,dark] [--reduced-motion] [--out census.json]
  */
 'use strict';
 const fs = require('fs');
-const { parseArgs, loadPlaywright, openRoute, table } = require('./lib');
+const { parseArgs, launch, resolveRoutes, openRoute, deadReason, reportDead, table } = require('./lib');
 
 const TARGETS = { shadows: 12, gradients: 1, radii: 5, weights: 4 };
 
@@ -116,15 +118,22 @@ function measure() {
 
 (async () => {
   const opts = parseArgs(process.argv);
-  const { chromium } = loadPlaywright();
-  const browser = await chromium.launch();
+  const browser = await launch();
+  const routes = await resolveRoutes(browser, opts);
   const results = [];
+  const dead = [];
   for (const theme of opts.themes) {
-    for (const route of opts.routes) {
+    for (const { name, route } of routes) {
       const { ctx, page, ready, errors } = await openRoute(browser, opts, route, theme);
       await page.waitForTimeout(1500); // let arrival motion finish: census measures the resting state
+      const why = await deadReason(page, route, { ready, errors });
+      if (why) {
+        dead.push({ name, theme, dead: why });
+        await ctx.close();
+        continue;
+      }
       const m = await page.evaluate(measure);
-      results.push({ route, theme, ready: !!ready, readyMs: ready ? Math.round(ready.t) : null, errors: errors.slice(0, 3), ...m });
+      results.push({ route: name, theme, ready: !!ready, readyMs: ready ? Math.round(ready.t) : null, errors: errors.slice(0, 3), ...m });
       await ctx.close();
     }
   }
@@ -141,12 +150,12 @@ function measure() {
     blur: `${r.blur} (${r.pane.blur})`,
     gate: Object.entries(TARGETS).every(([k, max]) => r[k] <= max) ? 'pass' : 'fail',
   }));
-  if (opts.out) fs.writeFileSync(opts.out, JSON.stringify({ when: new Date().toISOString(), opts, targets: TARGETS, results }, null, 2));
+  if (opts.out) fs.writeFileSync(opts.out, JSON.stringify({ when: new Date().toISOString(), opts, targets: TARGETS, results, dead }, null, 2));
   if (opts.json) console.log(JSON.stringify(results, null, 2));
   console.log(table(rows, ['route', 'theme', 'shadows', 'gradients', 'radii', 'weights', 'sizes', 'nested', 'blur', 'gate']));
   console.log(`window (route pane) · targets: shadows ≤ ${TARGETS.shadows}, gradients ≤ ${TARGETS.gradients}, radii ≤ ${TARGETS.radii}, weights ≤ ${TARGETS.weights}`);
-  const notReady = results.filter((r) => !r.ready);
-  if (notReady.length) console.log(`no emp:route-ready on: ${notReady.map((r) => r.route + '/' + r.theme).join(', ')}`);
+  if (rows.some((r) => r.gate === 'fail')) process.exitCode = 1;
+  reportDead(dead);
 })().catch((e) => {
   console.error(e);
   process.exit(1);

@@ -1,10 +1,14 @@
 import { AlertCircle, AlertTriangle, Info, X } from "lucide-react";
-import { animate, AnimatePresence, m, useMotionValue, type PanInfo } from "motion/react";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AnimatePresence, m, type PanInfo } from "motion/react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "./Button";
+import { focusedElement, returnFocus } from "./focusReturn";
 import { IconButton } from "./IconButton";
-
+import { motionMs, motionSeconds, REGISTER } from "./motion/register";
+import { ease } from "./motion/tokens";
 import { useReducedMotionPref } from "./motion/useReducedEffects";
+import { toasterSpot, type Box, type Footer, type ToasterSpot } from "./toasterPlacement";
+import { isPhone } from "@/lib/phone";
 
 /* ───────────────────────── store ───────────────────────── */
 
@@ -59,16 +63,42 @@ function upsert(o: ToastOptions): string {
     createdAt: existing?.createdAt ?? Date.now(),
     version: (existing?.version ?? 0) + 1,
   };
-  toasts = existing ? toasts.map((t) => (t.id === id ? rec : t)) : [...toasts, rec];
+  // One at a time on the iPhone: a second Undo sliding into the place of the first is pressed by the same thumb. Only
+  // one that waits for an answer outlives the next.
+  const gone = isPhone ? toasts.filter((t) => t.id !== id && Number.isFinite(t.duration)) : [];
+  const kept = gone.length ? toasts.filter((t) => !gone.includes(t)) : toasts;
+  toasts = existing ? kept.map((t) => (t.id === id ? rec : t)) : [...kept, rec];
+  gone.forEach((t) => t.onDismiss?.());
   emit();
   return id;
 }
 
+/**
+ * What had the focus before it moved into the toaster (⌘⇧., Tab, a press on a toast's button). When the focused toast
+ * goes away, the focus goes back there instead of dropping to <body> (r4-sh-focus a).
+ */
+let focusBefore: HTMLElement | null = null;
+
+/** The toast that has the focus (its card or one of its buttons), if any. */
+function focusedToastId(): string | null {
+  const card = focusedElement()?.closest<HTMLElement>(".emp-toast[data-toast-id]");
+  return card?.dataset.toastId ?? null;
+}
+
 function dismiss(id?: string) {
   const gone = id ? toasts.filter((t) => t.id === id) : toasts;
+  const focused = focusedToastId();
+  const hadFocus = focused !== null && gone.some((t) => t.id === focused);
   toasts = id ? toasts.filter((t) => t.id !== id) : [];
   gone.forEach((t) => t.onDismiss?.());
   emit();
+  // The card stays mounted for its exit, so the focus is still on it here: hand it back before the card is removed.
+  // An action that moved the focus on its own (a dialog it opened) is left alone: the focus is no longer in the toast.
+  if (hadFocus && focusedToastId() === focused) {
+    const back = focusBefore;
+    focusBefore = null;
+    returnFocus(back);
+  }
 }
 
 /**
@@ -153,6 +183,17 @@ const ICONS: Record<ToastType, ReactNode> = {
 const MAX_VISIBLE = 3;
 const GAP = 8;
 
+/** Bars the toaster keeps clear of: an open sheet's or dialog's action row (sh-mo#3), a database's selection bar. */
+const FOOTERS = ".emp-sheet-footer, .emp-dialog-footer, .edb-bulk";
+const boxOf = (el: Element): Box => {
+  const r = el.getBoundingClientRect();
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+};
+function footersNow(): Footer[] {
+  return [...document.querySelectorAll(FOOTERS)].map((el) => ({ footer: boxOf(el), panel: boxOf(el.closest(".emp-sheet, .emp-dialog") ?? el) }));
+}
+const sameSpot = (a: ToasterSpot | null, b: ToasterSpot | null) => a === b || (!!a && !!b && Math.abs(a.x - b.x) < 1 && Math.abs(a.bottom - b.bottom) < 1);
+
 /**
  * Toaster (docs/DESIGN.md §5.7): opaque paper toasts (E3) at the bottom-centre dock, in 150ms / out 100ms (C1), max 3 visible;
  * a groove progress bar drains over each toast's lifetime. Cards behind the newest sit at
@@ -177,6 +218,8 @@ export function Toaster() {
         const newest = items?.[items.length - 1];
         if (newest) {
           e.preventDefault();
+          const was = focusedElement();
+          if (was && !root.current?.contains(was)) focusBefore = was;
           newest.focus();
         }
       }
@@ -206,18 +249,62 @@ export function Toaster() {
     return o;
   });
   const frontHeight = heights.current.get(ordered[0]?.id ?? "") ?? 64;
+  const stackHeight = expanded ? Math.max(offset - GAP, 0) : frontHeight + Math.min(visible.length - 1, 2) * 8;
+
+  // Keep clear of an open sheet's or dialog's footer while there are toasts: measured when the toasts change, when an
+  // overlay opens or closes (and again once its entrance has settled) and when the window resizes. Nothing runs while
+  // there are no toasts.
+  const [spot, setSpot] = useState<ToasterSpot | null>(null);
+  const any = list.length > 0;
+  useLayoutEffect(() => {
+    if (!any) {
+      setSpot(null);
+      return;
+    }
+    const place = () => {
+      const next = toasterSpot(window.innerWidth, window.innerHeight, stackHeight, footersNow());
+      setSpot((prev) => (sameSpot(prev, next) ? prev : next));
+    };
+    place();
+    let settle = 0;
+    const later = () => {
+      place();
+      window.clearTimeout(settle);
+      settle = window.setTimeout(place, motionMs("sheet"));
+    };
+    const mo = new MutationObserver(later);
+    mo.observe(document.body, { childList: true });
+    window.addEventListener("resize", place);
+    return () => {
+      mo.disconnect();
+      window.clearTimeout(settle);
+      window.removeEventListener("resize", place);
+    };
+  }, [any, stackHeight, list]);
 
   return (
-    <section aria-label="Notifications" aria-live="polite">
+    // A top layer (ui/layer.ts TOP_LAYER_ATTR): pressing a toast's buttons never closes the sheet, dialog or popover
+    // behind it.
+    <section aria-label="Notifications" aria-live="polite" data-emp-top-layer="">
       <ol
         ref={root}
         className="emp-toaster"
-        style={{ height: expanded ? Math.max(offset - GAP, 0) : frontHeight + Math.min(visible.length - 1, 2) * 8, listStyle: "none", margin: 0, padding: 0 }}
-        onMouseEnter={() => setExpanded(true)}
+        data-moved={spot ? "" : undefined}
+        style={{ height: stackHeight, listStyle: "none", margin: 0, padding: 0, ...(spot ? { left: spot.x, bottom: spot.bottom } : null) }}
+        // A finger has no hover: on the iPhone a press would hold the toast for good.
+        onMouseEnter={isPhone ? undefined : () => setExpanded(true)}
         onMouseLeave={() => setExpanded(false)}
-        onFocus={() => setFocusWithin(true)}
+        onFocus={(e) => {
+          setFocusWithin(true);
+          // Coming from outside the toaster: remember where from (the ⌘⇧. handler has recorded it already).
+          const from = e.relatedTarget;
+          if (from instanceof HTMLElement && from !== document.body && !e.currentTarget.contains(from)) focusBefore = from;
+        }}
         onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) setFocusWithin(false);
+          if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+          setFocusWithin(false);
+          // The focus moved on into the page (not just the window losing it): nothing to hand back any more.
+          if (e.relatedTarget instanceof HTMLElement) focusBefore = null;
         }}
       >
         <AnimatePresence initial={false}>
@@ -263,7 +350,6 @@ function ToastCard({
 }) {
   const ref = useRef<HTMLLIElement>(null);
   const reduced = useReducedMotionPref();
-  const progress = useMotionValue(1);
   const remaining = useRef(t.duration);
   const startedAt = useRef(Date.now());
 
@@ -279,19 +365,16 @@ function ToastCard({
 
   useEffect(() => {
     remaining.current = t.duration;
-    progress.set(1);
-  }, [t.version, t.duration, progress]);
+  }, [t.version, t.duration]);
 
-  // Auto-dismiss timer with pause/resume.
+  // Auto-dismiss timer with pause/resume. Nothing counts down on screen: pointing at a toast holds it.
   useEffect(() => {
     if (!Number.isFinite(t.duration)) return;
     if (paused) return;
     startedAt.current = Date.now();
     const id = window.setTimeout(() => dismiss(t.id), remaining.current);
-    const bar = animate(progress, 0, { duration: remaining.current / 1000, ease: "linear" });
     return () => {
       window.clearTimeout(id);
-      bar.stop();
       remaining.current = Math.max(0, remaining.current - (Date.now() - startedAt.current));
     };
   }, [paused, t.id, t.duration, t.version]);
@@ -314,15 +397,16 @@ function ToastCard({
       ref={ref}
       layout={false}
       className="emp-toast"
+      data-toast-id={t.id}
       data-type={t.type}
       data-behind={hiddenBehind ? "" : undefined}
       role={t.type === "error" ? "alert" : "status"}
       aria-atomic="true"
       tabIndex={0}
       style={{ zIndex: 10 - n, height: hiddenBehind ? frontHeight : undefined }}
-      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
-      animate={{ opacity, y, scale, transition: { duration: 0.15, ease: [0.2, 0, 0, 1] } }}
-      exit={reduced ? { opacity: 0, transition: { duration: 0.1 } } : { opacity: 0, transition: { duration: 0.1, ease: [0.4, 0, 1, 1] } }}
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity, y, scale, transition: { duration: motionSeconds("toast"), ease: [...ease.out] } }}
+      exit={{ opacity: 0, transition: { duration: REGISTER.toast.out / 1000, ease: [...ease.in] } }}
       drag={reduced ? false : "x"}
       dragConstraints={{ left: 0, right: 0 }}
       dragElastic={{ left: 0.05, right: 0.9 }}
@@ -354,11 +438,6 @@ function ToastCard({
         ) : null}
         <IconButton icon={X} label="Dismiss" size="xs" noTooltip onClick={() => dismiss(t.id)} />
       </div>
-      {Number.isFinite(t.duration) && !hiddenBehind ? (
-        <span className="emp-toast-track" aria-hidden>
-          <m.span className="emp-toast-progress" style={{ scaleX: progress }} />
-        </span>
-      ) : null}
     </m.li>
   );
 }

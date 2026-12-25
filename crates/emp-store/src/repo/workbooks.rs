@@ -17,11 +17,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Weak};
 
 use emp_crypto::TableTag;
+use emp_sheets::workbook::lists::ListSpec;
 use emp_sheets::workbook::packed::Frozen;
-use emp_sheets::workbook::persist::{CellFile, NameFile, SheetFile, WorkbookFile};
+use emp_sheets::workbook::persist::{CellFile, NameFile, SheetFile, StyleRun, WorkbookFile};
 use emp_sheets::{
-    CacheHost, CalcSettings, CellStyle, Host, LintFinding, Rect, SheetError, SheetId, Value,
-    Workbook,
+    AutoFilter, CacheHost, CalcSettings, CellStyle, FilterColumn, Host, LintFinding, Rect,
+    SheetChart, SheetError, SheetId, Value, Workbook,
 };
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -89,15 +90,27 @@ pub struct SheetPayload {
     /// Row heights.
     #[serde(default)]
     pub row_heights: Vec<(u32, f64)>,
+    /// Default styles of whole columns, as runs `(first, last, style)` (1.0; left out when there are none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub col_styles: Vec<StyleRun>,
+    /// Default styles of whole rows, as runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_styles: Vec<StyleRun>,
     /// Merges.
     #[serde(default)]
     pub merges: Vec<Rect>,
     /// Conditional formats.
     #[serde(default)]
     pub cond_formats: Vec<serde_json::Value>,
+    /// Dropdown lists on cells (1.0; left out when there are none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<ListSpec>,
     /// Charts.
     #[serde(default)]
     pub charts: Vec<serde_json::Value>,
+    /// The sheet's filter (fix2: charts + filter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<AutoFilter>,
     /// Last used row.
     #[serde(default)]
     pub max_row: u32,
@@ -139,6 +152,24 @@ pub struct SheetMeta {
     pub max_col: u32,
     /// Tab order.
     pub sort_key: String,
+    /// Charts floating over the sheet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<SheetChart>,
+    /// The sheet's filter, with the rows it hides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterMeta>,
+}
+
+/// `SheetFilter` IPC DTO: a sheet's filter and the rows it currently hides.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterMeta {
+    /// The filtered table (first row = header row).
+    pub rect: Rect,
+    /// Columns with a condition.
+    pub cols: Vec<FilterColumn>,
+    /// Hidden body rows as inclusive runs `[first, last]`.
+    pub hidden_rows: Vec<(u32, u32)>,
 }
 
 /// `sheet_workbook_get` result.
@@ -221,10 +252,26 @@ pub struct EvalResult {
 
 pub(crate) fn sheet_err(e: SheetError) -> StoreError {
     match e {
-        SheetError::NotFound(_) => StoreError::NotFound("sheet"),
+        // What is missing: a chart or a filter by name (a chart deleted in another window), else the sheet.
+        SheetError::NotFound(what) => StoreError::NotFound(match what.as_str() {
+            "chart" => "chart",
+            "filter" => "filter",
+            _ => "sheet",
+        }),
         SheetError::Invalid(m) | SheetError::Io(m) => StoreError::invalid(m),
         SheetError::Parse(p) => StoreError::invalid(p.message),
-        SheetError::TooLarge(_) => StoreError::TooLarge("sheet"),
+        SheetError::TooLarge(m) => StoreError::TooLarge(match m.as_str() {
+            "fill area" => "fill area",
+            "copy area" => "copy area",
+            "paste" => "paste",
+            m if m.contains("shared formulas") => {
+                "spreadsheet (its repeated formulas are above the import limit)"
+            }
+            // Imports: the file's cells (or the empty area between them) are above the cell limit.
+            _ => {
+                "spreadsheet (its used area, counting the empty cells between used ones, is above the import limit)"
+            }
+        }),
         SheetError::Internal(m) => StoreError::Internal(m),
     }
 }
@@ -258,6 +305,8 @@ pub(crate) struct Engine {
     sheet_hash: HashMap<SheetId, u64>,
     band_rev: HashMap<(SheetId, u32), i64>,
     band_hash: HashMap<(SheetId, u32), u64>,
+    /// From when on a change first keeps a version of what was there (unix ms; 0 = not known yet).
+    version_due: i64,
 }
 
 /// Writes computed by [`Engine::plan`].
@@ -281,13 +330,17 @@ fn sheet_payload(sf: &SheetFile, max_row: u32, max_col: u32) -> SheetPayload {
         frozen: sf.frozen,
         col_widths: sf.col_widths.clone(),
         row_heights: sf.row_heights.clone(),
+        col_styles: sf.col_styles.clone(),
+        row_styles: sf.row_styles.clone(),
         merges: sf.merges.clone(),
         cond_formats: sf
             .cond_formats
             .iter()
             .filter_map(|c| serde_json::to_value(c).ok())
             .collect(),
+        lists: sf.lists.clone(),
         charts: sf.charts.clone(),
+        filter: sf.filter.clone(),
         max_row,
         max_col,
     }
@@ -363,6 +416,12 @@ impl Engine {
                     frozen: i.frozen,
                     max_row: i.max_row,
                     max_col: i.max_col,
+                    charts: self.wb.charts(i.id).to_vec(),
+                    filter: self.wb.filter(i.id).map(|f| FilterMeta {
+                        rect: f.rect,
+                        cols: f.cols.clone(),
+                        hidden_rows: self.wb.filter_hidden_rows(i.id),
+                    }),
                 })
             })
             .collect()
@@ -533,6 +592,40 @@ fn apply_plan(tx: &Connection, codec: &Codec, wb_id: &str, plan: &Plan) -> Resul
     Ok(())
 }
 
+/// Copies a workbook's sheets, cells, styles and names to `new_wb` (whose `sheet` page the caller has inserted)
+/// inside a write transaction. Old → new sheet ids go to `ids`.
+pub(crate) fn copy_workbook_tx(
+    tx: &Connection,
+    codec: &Codec,
+    src_wb: &str,
+    new_wb: &str,
+    ids: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let src = load_engine(tx, codec, src_wb, current_host())?;
+    let wb = Workbook::from_file(src.wb.to_file(), current_host()).map_err(sheet_err)?;
+    let mut eng = Engine {
+        wb,
+        id: new_wb.to_owned(),
+        sheets: Vec::new(),
+        keys: HashMap::new(),
+        wb_rev: 0,
+        wb_hash: 0,
+        sheet_rev: HashMap::new(),
+        sheet_hash: HashMap::new(),
+        band_rev: HashMap::new(),
+        band_hash: HashMap::new(),
+        version_due: 0,
+    };
+    let plan = eng.plan()?;
+    apply_plan(tx, codec, new_wb, &plan)?;
+    for (old_uuid, sid) in &src.sheets {
+        if let Some(n) = eng.uuid(*sid) {
+            ids.insert(old_uuid.clone(), n.to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// Loads a workbook from disk into a fresh engine.
 fn load_engine(
     conn: &Connection,
@@ -564,6 +657,7 @@ fn load_engine(
         sheet_hash: HashMap::new(),
         band_rev: HashMap::new(),
         band_hash: HashMap::new(),
+        version_due: 0,
     };
     for (sid, key, rev, enc, payload) in srows {
         let sp: SheetPayload = codec.decode(&sheet_loc(&sid, rev), enc, &payload)?;
@@ -600,6 +694,8 @@ fn load_engine(
             frozen: sp.frozen,
             cells,
             row_heights: sp.row_heights,
+            col_styles: sp.col_styles,
+            row_styles: sp.row_styles,
             col_widths: sp.col_widths,
             merges: sp.merges,
             cond_formats: sp
@@ -607,7 +703,9 @@ fn load_engine(
                 .into_iter()
                 .filter_map(|c| serde_json::from_value(c).ok())
                 .collect(),
+            lists: sp.lists,
             charts: sp.charts,
+            filter: sp.filter,
         });
     }
     let file = WorkbookFile {
@@ -661,6 +759,16 @@ fn evict(s: &Arc<Session>, wb: &str) {
         .retain(|e| !(e.wb == wb && Weak::ptr_eq(&e.session, &w)));
 }
 
+/// Drops the cached engines of pages that were purged, so a later read finds the workbook gone instead of serving
+/// the engine from memory. (Trashed workbooks keep theirs: their data is unchanged and Trash still previews them.)
+pub(crate) fn forget_engines(s: &Arc<Session>, page_ids: &[String]) {
+    let w = Arc::downgrade(s);
+    ENGINES
+        .lock()
+        .1
+        .retain(|e| !(Weak::ptr_eq(&e.session, &w) && page_ids.contains(&e.wb)));
+}
+
 impl Store {
     /// Sets the formula host (clock, market / FX cache) used by workbooks loaded from now on.
     pub fn sheets_set_host(&self, host: Arc<dyn Host>) {
@@ -668,9 +776,12 @@ impl Store {
         prune_engines(true);
     }
 
-    /// Drops cached workbook engines (call on lock; engines of ended sessions are also dropped lazily).
+    /// Drops cached workbook engines and decoded databases / query results (call on lock; entries of ended
+    /// sessions are also dropped lazily).
     pub fn sheets_drop_cache(&self) {
         prune_engines(true);
+        crate::repo::databases::prune_worlds(true);
+        crate::repo::rows::prune_queries(true);
     }
 
     /// The cached engine of a workbook (loaded on first use).
@@ -720,7 +831,11 @@ impl Store {
     ) -> Result<(T, i64)> {
         let s = self.session()?;
         let eng = self.engine(&s, wb_id)?;
+        // Typed dates follow the person's setting as it is now ("3/4/2026"); dates already stored don't change.
+        let day_first = self.vault_settings().is_ok_and(|v| v.day_first());
         let mut g = eng.lock();
+        g.wb.day_first = day_first;
+        let keep = self.version_before_change(&mut g, wb_id);
         let out = match f(&mut g) {
             Ok(v) => v,
             Err(e) => {
@@ -739,6 +854,12 @@ impl Store {
             Ok(()) => {
                 g.commit(&plan);
                 let rev = g.rev();
+                drop(g);
+                // The write moved the spreadsheet's edited time (`apply_plan`).
+                self.page_edited(wb_id);
+                if let Some(snap) = keep {
+                    self.keep_version(wb_id, snap);
+                }
                 Ok((out, rev))
             }
             Err(e) => {
@@ -797,6 +918,7 @@ impl Store {
             sheet_hash: HashMap::new(),
             band_rev: HashMap::new(),
             band_hash: HashMap::new(),
+            version_due: 0,
         };
         let id = new_id();
         eng.id.clone_from(&id);
@@ -1107,7 +1229,7 @@ struct SnapshotSheet {
     engine_id: SheetId,
 }
 
-fn snapshot_of(e: &Engine) -> Result<serde_json::Value> {
+fn snapshot_parts(e: &Engine) -> WorkbookSnapshot {
     let workbook = e.wb.to_file();
     let sheets = workbook
         .sheets
@@ -1119,12 +1241,53 @@ fn snapshot_of(e: &Engine) -> Result<serde_json::Value> {
             })
         })
         .collect();
-    Ok(serde_json::to_value(WorkbookSnapshot {
+    WorkbookSnapshot {
         v: 1,
         workbook,
         sheets,
-    })?)
+    }
 }
+
+fn snapshot_of(e: &Engine) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(snapshot_parts(e))?)
+}
+
+/// Rows and columns a version's preview shows.
+const PREVIEW_ROWS: u32 = 200;
+const PREVIEW_COLS: u32 = 26;
+
+/// `sheet_version_preview` result: the top left of one sheet of a version.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionPreview {
+    /// The version's sheets (hidden ones left out), in tab order.
+    pub sheets: Vec<String>,
+    /// Which of them is shown.
+    pub sheet: usize,
+    /// Its cells, as they were shown.
+    pub cells: emp_sheets::PackedCells,
+    /// The styles of those cells.
+    pub styles: BTreeMap<u32, CellStyle>,
+    /// Rows and columns it has in all.
+    pub rows: u32,
+    /// Columns.
+    pub cols: u32,
+}
+
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+
+/// How long after a version a change keeps the next one: an hour, longer for big spreadsheets.
+fn version_every(cells: usize) -> i64 {
+    match cells {
+        0..=20_000 => HOUR,
+        20_001..=100_000 => 4 * HOUR,
+        _ => 24 * HOUR,
+    }
+}
+
+/// Above this many cells a version is packed on a thread of its own, so that no edit waits for it.
+const PACK_ASIDE: usize = 5_000;
 
 impl Store {
     fn live_workbook(&self, wb_id: &str) -> Result<()> {
@@ -1138,6 +1301,95 @@ impl Store {
             return Err(StoreError::invalid("the workbook is in the trash"));
         }
         Ok(())
+    }
+
+    /// What the spreadsheet holds before a change, when the last version of it is old enough: the first change of a day
+    /// and at most one an hour, so that yesterday's sheet can be brought back.
+    fn version_before_change(&self, e: &mut Engine, wb_id: &str) -> Option<WorkbookSnapshot> {
+        let now = self.now();
+        if now < e.version_due {
+            return None;
+        }
+        let cells: usize = e.wb.sheets().iter().map(|s| s.cell_count()).sum();
+        let every = version_every(cells);
+        if cells == 0 {
+            // Nothing to bring back yet.
+            e.version_due = now + 10 * MINUTE;
+            return None;
+        }
+        let last: Option<i64> = self
+            .read(|c| {
+                Ok(
+                    c.prepare_cached("SELECT MAX(created_at) FROM versions WHERE target_id = ?1")?
+                        .query_row([wb_id], |r| r.get(0))?,
+                )
+            })
+            .ok()
+            .flatten();
+        if let Some(at) = last.filter(|at| now - at < every) {
+            e.version_due = at + every;
+            return None;
+        }
+        e.version_due = now + every;
+        Some(snapshot_parts(e))
+    }
+
+    fn keep_version(&self, wb_id: &str, snap: WorkbookSnapshot) {
+        let cells: usize = snap.workbook.sheets.iter().map(|s| s.cells.len()).sum();
+        let (store, id) = (self.clone(), wb_id.to_owned());
+        let keep = move || {
+            // (A version that can not be kept must not stop the work on the sheet.)
+            let _ = serde_json::to_value(snap)
+                .map_err(StoreError::from)
+                .and_then(|v| {
+                    store.version_insert(
+                        &id,
+                        crate::model::VersionTargetKind::Workbook,
+                        crate::model::VersionReason::Auto,
+                        None,
+                        v,
+                    )
+                });
+        };
+        if cells > PACK_ASIDE {
+            std::thread::spawn(keep);
+        } else {
+            keep();
+        }
+    }
+
+    /// `sheet_version_preview`: one sheet of a version as it was shown (its first 200 rows and 26 columns).
+    pub fn sheet_version_preview(&self, version_id: &str, sheet: usize) -> Result<VersionPreview> {
+        let snap: WorkbookSnapshot = serde_json::from_value(self.version_get(version_id)?)
+            .map_err(|_| StoreError::invalid("this is not a version of a spreadsheet"))?;
+        let wb = Workbook::from_file(snap.workbook, current_host()).map_err(sheet_err)?;
+        let shown: Vec<_> = wb.sheet_infos().into_iter().filter(|i| !i.hidden).collect();
+        let at = sheet.min(shown.len().saturating_sub(1));
+        let info = shown.get(at).ok_or(StoreError::NotFound("sheet"))?;
+        let (rows, cols) = wb.sheet(info.id).map_or((0, 0), |s| s.extent());
+        let cells = wb.packed(
+            info.id,
+            &emp_sheets::Rect::new(
+                0,
+                0,
+                rows.clamp(1, PREVIEW_ROWS) - 1,
+                cols.clamp(1, PREVIEW_COLS) - 1,
+            ),
+        );
+        let styles = cells
+            .s
+            .iter()
+            .filter(|s| **s != 0)
+            .map(|s| (*s, wb.styles().get(*s).clone()))
+            .collect();
+        Ok(VersionPreview {
+            sheets: shown.iter().map(|i| i.name.clone()).collect(),
+            sheet: at,
+            cells,
+            styles,
+            rows,
+            cols,
+        })
     }
 
     /// `version_create({targetKind:'workbook'})`: a manual, labelled version of the whole workbook (every sheet,

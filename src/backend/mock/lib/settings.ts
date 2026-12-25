@@ -1,7 +1,8 @@
-/** Device + vault settings storage for the mock (defaults per §11.3; device defaults follow the boot cache). */
+/** Device + vault settings storage for the mock (defaults match Rust; device appearance follows the boot cache). */
 import { DEFAULT_BOOT, readBootPrefs } from '@/lib/bootPrefs';
 import type { DeviceSettings, VaultSettings } from '../../types';
 import type { MockCtx } from '../ctx';
+import type { TableRules } from '@/features/databases/engine/tableImport';
 
 export function defaultDeviceSettings(): DeviceSettings {
   // Seed theme/accent/motion/density/textSize from the boot cache so a reload never flips the appearance.
@@ -27,21 +28,14 @@ export function defaultDeviceSettings(): DeviceSettings {
   };
 }
 
+/** Same as Rust's `VaultSettings::default()`; the region is detected and applied by `settings_detect_region`. */
 export function defaultVaultSettings(): VaultSettings {
-  let timezone = 'UTC';
-  let locale = 'en-US';
-  try {
-    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
-  } catch {
-    /* defaults */
-  }
   return {
     profileName: '',
     baseCurrency: 'USD',
-    locale,
-    timezone,
-    weekStart: 1,
+    locale: 'en-US',
+    timezone: 'UTC',
+    weekStart: 0,
     dateFormat: 'full',
     clock: 12,
     spellcheck: true,
@@ -56,7 +50,7 @@ export function defaultVaultSettings(): VaultSettings {
     celebrations: true,
     startPage: 'home',
     snapshots: { enabled: true, keepDaily: 7, keepWeekly: 4, keepMonthly: 6 },
-    marketProviders: { order: ['finnhub', 'tiingo', 'stooq', 'coingecko', 'frankfurter'], refreshSeconds: 60 },
+    marketProviders: { order: ['frankfurter', 'stooq', 'coingecko'], refreshSeconds: 60 },
     offline: false,
   };
 }
@@ -93,4 +87,30 @@ export function patchVaultSettings(ctx: MockCtx, patch: Partial<VaultSettings>):
   };
   ctx.db.setMeta('settings.vault', next);
   return next;
+}
+
+/** How a table's text is read in this workspace, before its columns are looked at (Rust `Store::table_rules`). */
+export function mockTableRules(ctx: MockCtx): TableRules {
+  const v = vaultSettings(ctx);
+  let decimalComma = false;
+  try {
+    decimalComma = new Intl.NumberFormat(v.locale || 'en-US').formatToParts(1.5).find((p) => p.type === 'decimal')?.value === ',';
+  } catch {
+    // an unknown locale: a decimal point
+  }
+  return { dayFirst: mockDayFirst(ctx), decimalComma, tz: v.timezone, currency: (v.baseCurrency || 'USD').toUpperCase() };
+}
+
+/** Whether "3/12/2026" is day first (3 December), as Rust's `VaultSettings::day_first`: the date format setting when
+ *  it says so, otherwise the locale's region. */
+export function mockDayFirst(ctx: MockCtx): boolean {
+  const v = vaultSettings(ctx);
+  if (v.dateFormat === 'dmy') return true;
+  if (v.dateFormat === 'mdy') return false;
+  try {
+    const parts = new Intl.DateTimeFormat(v.locale || 'en-US', { day: 'numeric', month: 'numeric' }).formatToParts(new Date(2026, 11, 25));
+    return parts.findIndex((p) => p.type === 'day') < parts.findIndex((p) => p.type === 'month');
+  } catch {
+    return false;
+  }
 }

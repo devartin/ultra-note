@@ -3,7 +3,9 @@
 //! * [`streak`] walks due days (or weeks for `x_per_week`) backwards from today. Grace modes: `strict` (any miss
 //!   breaks), `never_miss_twice` (a single miss is forgiven, two consecutive misses break) and `skip_days`
 //!   (frozen days are neutral). Today never breaks a streak while it is still in progress.
-//! * [`completion_rate`] is done ÷ expected over a window, where expected comes from the schedule.
+//! * [`completion_rate`] is done ÷ expected over a window, where expected comes from the schedule;
+//!   [`completion_rate_of`] gives each day its credit (a partly done day is half) and leaves out excused days and
+//!   whatever of today can still be done.
 
 use std::collections::BTreeSet;
 
@@ -143,6 +145,15 @@ pub fn streak(
     Streak { current: run, best }
 }
 
+/// What a day is worth in a rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DayCredit {
+    /// Checked in: 1 when done, less when partly done; 0 for a day without a check-in.
+    Got(f64),
+    /// A rest day the grace mode allows: neither expected nor missed.
+    Excused,
+}
+
 /// done ÷ expected over `[from, to]` (0 when nothing was expected; capped at 1).
 #[must_use]
 pub fn completion_rate(
@@ -151,32 +162,45 @@ pub fn completion_rate(
     from: NaiveDate,
     to: NaiveDate,
 ) -> f64 {
-    if to < from {
-        return 0.0;
-    }
-    let days = (to - from).num_days() + 1;
-    let (expected, done) = match schedule {
-        Schedule::XPerWeek { times } => {
-            let expected = f64::from(*times) * days as f64 / 7.0;
-            let done = log.range(from..=to).count() as f64;
-            (expected, done)
-        }
-        _ => {
-            let mut e = 0usize;
-            let mut dn = 0usize;
-            let mut d = from;
-            while d <= to {
-                if is_due(schedule, d) {
-                    e += 1;
-                    if log.contains(&d) {
-                        dn += 1;
-                    }
-                }
-                d += Duration::days(1);
-            }
-            (e as f64, dn as f64)
-        }
+    completion_rate_of(
+        |d| DayCredit::Got(f64::from(u8::from(log.contains(&d)))),
+        schedule,
+        from,
+        to,
+        None,
+    )
+}
+
+/// done ÷ expected over `[from, to]`, each day worth what `credit` says (0 when nothing was expected; capped at 1).
+/// `open` is a day still in progress (today): only what was done of it counts as expected, so a day that is not over
+/// is never a miss.
+#[must_use]
+pub fn completion_rate_of(
+    credit: impl Fn(NaiveDate) -> DayCredit,
+    schedule: &Schedule,
+    from: NaiveDate,
+    to: NaiveDate,
+    open: Option<NaiveDate>,
+) -> f64 {
+    let per_day = match schedule {
+        Schedule::XPerWeek { times } => f64::from(*times) / 7.0,
+        _ => 1.0,
     };
+    let (mut expected, mut done) = (0.0, 0.0);
+    let mut d = from;
+    while d <= to {
+        if is_due(schedule, d)
+            && let DayCredit::Got(c) = credit(d)
+        {
+            expected += if open == Some(d) {
+                per_day * c
+            } else {
+                per_day
+            };
+            done += c;
+        }
+        d += Duration::days(1);
+    }
     if expected <= 0.0 {
         0.0
     } else {

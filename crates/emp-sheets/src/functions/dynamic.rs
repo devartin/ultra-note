@@ -7,6 +7,8 @@ use crate::fspec;
 use crate::limits::MAX_SPILL_CELLS;
 use crate::value::{Array, ErrorKind, Value, lookup_eq, sort_cmp};
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// Dynamic-array function table.
 pub static SPECS: &[FnSpec] = &[
@@ -335,18 +337,39 @@ fn rows_equal(a: &[Value], b: &[Value]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| lookup_eq(x, y))
 }
 
+/// The same for rows that [`rows_equal`] takes for equal.
+fn row_hash(r: &[Value]) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    for v in r {
+        match v {
+            Value::Number(n) => (1u8, (n + 0.0).to_bits()).hash(&mut h),
+            Value::Text(t) => (2u8, t.to_lowercase()).hash(&mut h),
+            Value::Bool(b) => (3u8, b).hash(&mut h),
+            Value::Error(e) => (4u8, e).hash(&mut h),
+            _ => 0u8.hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
 fn unique(ctx: &mut EvalCtx, a: &[Ev]) -> R {
     let arr = ctx.to_array(&a[0])?;
     let by_col = ctx.opt_bool(a, 1, false)?;
     let once = ctx.opt_bool(a, 2, false)?;
     let arr = if by_col { arr.transpose() } else { arr };
     let rows = rows_of(&arr);
-    ctx.tick((rows.len() as u64).saturating_mul(rows.len() as u64 / 16 + 1))?;
+    ctx.tick((rows.len() as u64).saturating_mul(4))?;
     let mut groups: Vec<(Vec<Value>, usize)> = Vec::new();
+    // Groups by the hash of their row: a list of 100,000 is one pass, not every row against every other.
+    let mut by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
     for r in rows {
-        match groups.iter_mut().find(|(g, _)| rows_equal(g, &r)) {
-            Some(g) => g.1 += 1,
-            None => groups.push((r, 1)),
+        let same = by_hash.entry(row_hash(&r)).or_default();
+        match same.iter().find(|g| rows_equal(&groups[**g].0, &r)) {
+            Some(g) => groups[*g].1 += 1,
+            None => {
+                same.push(groups.len());
+                groups.push((r, 1));
+            }
         }
     }
     let kept: Vec<Vec<Value>> = groups

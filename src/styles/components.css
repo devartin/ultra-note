@@ -1,17 +1,73 @@
 /*
- * UI kit skins — Design Language v3 "Paper, ink and keys" (docs/DESIGN.md §5). Components in src/ui compose these
- * classes plus the recipes in material.css (.slab key, .keycap, .well, .panel, .glass-*). State is expressed through
- * data-* attributes (data-variant, data-size, data-state, data-invalid …) so every state is greppable.
- * Rules: flat by default; depth only on keys; shadows only on floating layers; ink is the only accent; hover is an
- * instant ink wash (out 120ms); nothing bounces, tilts, glows or staggers.
+ * UI kit skins: docs/design/LOOK.md §3 to §7. Components in src/ui compose these classes plus the recipes in material.css
+ * (.slab key, .keycap, .well, .panel, .layer-*). State is expressed through data-* attributes (data-variant, data-size,
+ * data-state, data-invalid …) so every state is greppable.
+ * Rules: cut in = type into it, raised = press it, done = back down. One accent key per screen. No line under every row, no
+ * gradient, no glow. Hover appears at once and leaves in 160ms; a press takes the light away and scales to .985.
  */
 
-/* ════════ Button — the key ════════ */
+/* ════════ Titles and figures (LOOK.md §4): size, leading, tracking and weight in one class, one face for all of them ════════ */
+.t-date, .t-weekday, .t-doc, .t-hero, .t-app, .t-figure, .t-section, .t-lede { margin: 0; font-family: var(--font-ui); }
+.t-date, .t-weekday, .t-doc, .t-hero, .t-app, .t-figure { font-feature-settings: normal; font-variant-numeric: lining-nums proportional-nums; }
+.t-date, .t-weekday, .t-figure { font-size: var(--text-figure); line-height: var(--text-figure--line-height); letter-spacing: var(--text-figure--letter-spacing); font-weight: 600; }
+.t-doc { font-size: var(--doc-title-size); line-height: var(--doc-title-leading); letter-spacing: var(--doc-title-tracking); font-weight: var(--doc-title-weight); text-wrap: balance; }
+.t-hero { font-size: var(--text-hero); line-height: var(--text-hero--line-height); letter-spacing: var(--text-hero--letter-spacing); font-weight: 600; }
+.t-app { font-size: var(--page-title-size); line-height: var(--page-title-leading); letter-spacing: var(--page-title-tracking); font-weight: var(--page-title-weight); color: var(--text-primary); }
+.t-section { font-size: var(--text-section); line-height: var(--text-section--line-height); letter-spacing: var(--text-section--letter-spacing); font-weight: 600; }
+/* the one useful sentence near the top of a screen ("33 minutes left in Copy review, then free until 3:30") */
+.t-lede { font-size: 1rem; line-height: calc(20 / 14); color: var(--text-secondary); font-weight: 400; text-wrap: pretty; }
+
+/* ════════ Section (ui/Section.tsx): a 15/20 head, a quiet summary, one text action. No rule above it: the space does it. ════════ */
+.emp-section { min-width: 0; }
+.emp-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 28px;
+  margin-bottom: 6px;
+}
+.emp-section-head > .t-section { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.emp-section-summary { flex: 1; min-width: 0; font-size: calc(13rem / 14); line-height: calc(20 / 13); color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.emp-section-actions { display: flex; align-items: baseline; gap: 14px; margin-left: auto; flex: none; }
+/* rows under a section head: 40px, even, no line at rest. The text stays on the margin and the highlight reaches
+   --row-bleed past it. [data-current] is the one raised row of a list. */
+.emp-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--row-list);
+  border-radius: var(--radius-md);
+  font-size: 1rem;
+  line-height: calc(20 / 14);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.emp-row:is([data-interactive], [data-current]) { margin-inline: calc(var(--row-bleed) * -1); padding-inline: var(--row-bleed); }
+.emp-row[data-interactive]:hover { background-color: var(--state-hover); transition-duration: var(--dur-hover); }
+.emp-row[data-selected] { background-color: var(--state-selected); }
+.emp-row[data-current] { background-color: var(--bg-raised); box-shadow: var(--edge-raised); font-weight: 600; }
+/* layer 2 of the calm rule: a row's own actions come in on hover, on keyboard focus and while their menu is open. On
+   touch (no hover) they stay out of the way: rows there use swipe and press-and-hold. */
+.emp-reveal-actions { display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }
+:is(.emp-row, [data-reveal]):is(:hover, :focus-within) .emp-reveal-actions,
+.emp-reveal-actions:has([data-state="open"]) { opacity: 1; transition-duration: var(--dur-hover); }
+
+/* ════════ Data table (.emp-data; .emp-table is the editor's own table block): header 32, rows 36, hairlines, numbers at the right. ════════ */
+.emp-data { width: 100%; border-collapse: collapse; font-size: calc(13rem / 14); line-height: calc(20 / 13); font-variant-numeric: tabular-nums; }
+.emp-data th { height: var(--row-head); padding: 0 12px 0 0; text-align: left; font-size: calc(12rem / 14); line-height: calc(16 / 12); font-weight: 500; color: var(--text-tertiary); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.emp-data td { height: var(--row-table); padding: 0 12px 0 0; border-bottom: 1px solid var(--line); }
+.emp-data :is(th, td):last-child { padding-right: 0; }
+.emp-data :is(th, td)[data-num] { text-align: right; }
+.emp-data tbody tr:last-child td { border-bottom-color: transparent; }
+.emp-data tbody tr[data-interactive]:hover { background: var(--state-hover); }
+.emp-data tbody tr[data-selected] { background: var(--accent-soft); }
+.emp-data tr[data-total] td { font-weight: 600; border-top: 1px solid var(--line-strong); }
+
+/* ════════ Button: the accent key (one per screen), the raised neutral key, plain text ════════ */
 .emp-btn {
   --btn-h: var(--control-md);
   --btn-px: 12px;
-  --btn-gap: 6px;
-  --btn-radius: var(--radius-sm);
+  --btn-gap: 7px;
+  --btn-radius: var(--radius-md);
   --btn-icon: 16px;
   display: inline-flex;
   align-items: center;
@@ -22,10 +78,10 @@
   padding-inline: var(--btn-px);
   border-radius: var(--btn-radius);
   border: 0;
-  font-size: calc(13rem / 14);
-  line-height: calc(18 / 13);
+  font-size: 1rem;
+  line-height: calc(20 / 14);
   font-weight: 500;
-  letter-spacing: 0;
+  letter-spacing: -0.003em;
   white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;
@@ -37,32 +93,46 @@
   height: var(--btn-icon);
   flex: none;
 }
-.emp-btn[data-size="xs"] { --btn-h: var(--control-xs); --btn-px: 8px; --btn-gap: 4px; --btn-radius: var(--radius-xs); --btn-icon: 14px; font-size: calc(12rem / 14); line-height: calc(16 / 12); }
-.emp-btn[data-size="sm"] { --btn-h: var(--control-sm); --btn-px: 10px; --btn-gap: 6px; --btn-icon: 14px; }
-.emp-btn[data-size="lg"] { --btn-h: var(--control-lg); --btn-px: 14px; --btn-gap: 8px; font-size: 1rem; line-height: calc(20 / 14); }
-.emp-btn[data-size="xl"] { --btn-h: var(--control-xl); --btn-px: 16px; --btn-gap: 8px; font-size: 1rem; line-height: calc(20 / 14); }
+.emp-btn[data-size="xs"] { --btn-h: var(--control-xs); --btn-px: 8px; --btn-gap: 5px; --btn-radius: var(--radius-sm); --btn-icon: 14px; font-size: calc(12rem / 14); line-height: calc(16 / 12); }
+.emp-btn[data-size="sm"] { --btn-h: var(--control-sm); --btn-px: 9px; --btn-gap: 6px; --btn-radius: var(--radius-sm); font-size: calc(13rem / 14); line-height: calc(20 / 13); }
+.emp-btn[data-size="lg"] { --btn-h: var(--control-lg); --btn-px: 14px; --btn-gap: 8px; }
+.emp-btn[data-size="xl"] { --btn-h: var(--control-xl); --btn-px: 20px; --btn-gap: 9px; --btn-radius: var(--radius-lg); font-size: calc(16rem / 14); line-height: calc(24 / 16); letter-spacing: -0.006em; }
+.emp-btn:is([data-variant="primary"], [data-variant="destructive"]) { font-weight: 600; }
+.emp-btn:is([data-variant="primary"], [data-variant="destructive"]) svg { stroke-width: 2; }
+/* an icon beside words is one step quieter than the words; opaque, so crossings show no knots */
+.emp-btn[data-variant="secondary"]:not(:disabled) svg { color: var(--icon-strong); }
+.emp-btn[data-variant="ghost"]:not(:disabled) svg { color: var(--icon); }
+.emp-btn:is([data-variant="secondary"], [data-variant="ghost"]):not(:disabled):is(:hover, [data-force="hover"], [data-state="open"], [data-active], [aria-pressed="true"]) svg { color: var(--text-primary); }
+.emp-btn:is([data-variant="secondary"], [data-variant="ghost"])[data-icon-only]:not(:disabled) svg { color: var(--icon); }
+.emp-btn:is([data-variant="secondary"], [data-variant="ghost"])[data-icon-only]:not(:disabled):is(:hover, [data-force="hover"], [data-state="open"], [data-active], [aria-pressed="true"]) svg { color: var(--text-primary); }
 .emp-btn[data-lead-icon] { padding-left: calc(var(--btn-px) - 2px); }
 .emp-btn[data-icon-only] { padding: 0; width: var(--btn-h); }
 .emp-btn[data-block] { width: 100%; }
-.emp-btn[data-variant="ghost"][data-icon-only] { --fg: var(--text-secondary); }
 .emp-btn[aria-busy="true"] { pointer-events: none; }
 
-/* link: ink with a 40% underline */
+/* text action: quiet ink that comes up on hover, with a hairline underline. Inside running text the underline stays (a link must be told
+   from the words around it without colour). */
 .emp-btn[data-variant="link"] {
   position: relative;
   height: auto;
   min-width: 0;
   padding: 0;
   background: none;
-  color: var(--text-primary);
+  color: var(--text-secondary);
   cursor: pointer;
   text-decoration: underline;
-  text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
-  text-underline-offset: 3px;
+  text-decoration-color: transparent;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: text-decoration-color var(--dur-hover-out) var(--ease-out), color var(--dur-hover-out) var(--ease-out);
   outline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
-.emp-btn[data-variant="link"]:hover { text-decoration-color: currentColor; }
-.emp-btn[data-variant="link"]:disabled { opacity: 0.45; pointer-events: none; }
+.emp-btn[data-variant="link"]:focus-visible { outline: 2px solid var(--ring); }
+.emp-btn[data-variant="link"]:hover { color: var(--text-primary); text-decoration-color: currentColor; transition-duration: var(--dur-hover); }
+:is(p, li, .emp-text, .emp-banner-text) > .emp-btn[data-variant="link"] { text-decoration-color: var(--border-strong); }
+:is(p, li, .emp-text, .emp-banner-text) > .emp-btn[data-variant="link"]:hover { text-decoration-color: currentColor; }
+.emp-btn[data-variant="link"]:disabled { color: var(--text-disabled); pointer-events: none; }
 
 .emp-btn-label {
   position: relative;
@@ -82,42 +152,27 @@
   pointer-events: none;
 }
 .emp-btn-overlay[data-kind="spinner"] { animation: emp-fade-in var(--dur-fast) var(--ease-out) var(--dur-fast) both; }
-/* sheen is retired: the markup (if any) renders nothing */
-.emp-btn-sheen-clip,
-.emp-btn-sheen { display: none; }
 
 /* inline Kbd hint inside a button */
-.emp-btn .emp-btn-kbd { margin-right: -4px; margin-left: 2px; }
-.emp-btn:is([data-variant="primary"], [data-variant="destructive"]) .emp-kbd {
-  color: inherit;
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.18);
-}
-:root:is([data-theme="dark"], [data-theme="midnight"]) .emp-btn:is([data-variant="primary"], [data-variant="destructive"]) .emp-kbd {
-  background: rgba(0, 0, 0, 0.06);
-  border-color: rgba(0, 0, 0, 0.16);
-}
+.emp-btn .emp-btn-kbd { margin-right: -2px; margin-left: 3px; }
+.emp-btn:is([data-variant="primary"], [data-variant="destructive"]) .emp-kbd { color: color-mix(in oklab, currentColor 72%, transparent); }
 .emp-btn-wrap { display: inline-flex; }
 .emp-btn-wrap[data-block] { display: flex; width: 100%; }
 
-/* ════════ Kbd — flat outlined chips that go down only when their shortcut fires ════════ */
-.emp-kbd-group { display: inline-flex; gap: 2px; align-items: center; }
+/* ════════ Kbd: shortcut hints are quiet text, so a hint never reads as one more button. ════════ */
+.emp-kbd-group { display: inline-flex; gap: 1px; align-items: center; }
 .emp-kbd {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   vertical-align: middle;
 }
-.emp-kbd[data-size="xs"] {
-  height: 16px;
-  min-width: 16px;
-  padding: 0 3px;
-  border-radius: 4px;
-  font-size: 10px;
-}
+.emp-kbd[data-size="xs"] { min-width: 0; }
+:is(.emp-btn, .emp-menu, .emp-input, .emp-tip, [cmdk-item]) .emp-kbd { min-width: 0; }
+:is(.emp-btn, .emp-menu, .emp-input, .emp-tip, [cmdk-item]) .emp-kbd-group { gap: 0; }
 
-/* ════════ Field / Input — a flat 1px field with a focus ring ════════ */
+/* ════════ Field / Input: a well. Focus is a 1.5px accent ring and a soft wash. ════════ */
 .emp-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.emp-label { font-size: calc(12rem / 14); line-height: calc(16 / 12); font-weight: 500; color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
+.emp-label { font-size: calc(13rem / 14); line-height: calc(20 / 13); font-weight: 500; color: var(--text-primary); display: flex; align-items: center; gap: 6px; }
 .emp-label-required { color: var(--text-tertiary); font-weight: 400; }
 .emp-helper { font-size: calc(12rem / 14); line-height: calc(16 / 12); color: var(--text-tertiary); display: flex; gap: 6px; align-items: flex-start; }
 .emp-helper[data-invalid] { color: var(--loss-text); }
@@ -126,37 +181,32 @@
 .emp-input {
   --in-h: var(--control-md);
   --in-px: 10px;
-  --in-border: var(--border-field);
   position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   height: var(--in-h);
   padding-inline: var(--in-px);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--in-border);
-  background: var(--control-bg);
+  border-radius: var(--radius-md);
+  border: 0;
+  background: var(--bg-field);
+  box-shadow: var(--edge-field);
   color: var(--text-primary);
-  caret-color: var(--text-primary);
+  caret-color: var(--accent-solid);
   font-size: 1rem;
-  transition: border-color var(--dur-hover-out) var(--ease-out), box-shadow var(--dur-hover-out) var(--ease-out);
+  transition: box-shadow var(--dur-press) var(--ease-out);
   min-width: 0;
 }
-.emp-input[data-size="sm"] { --in-h: var(--control-sm); --in-px: 8px; font-size: calc(13rem / 14); }
+.emp-input[data-size="sm"] { --in-h: var(--control-sm); --in-px: 8px; border-radius: var(--radius-sm); font-size: calc(13rem / 14); }
 .emp-input[data-size="lg"] { --in-h: var(--control-lg); --in-px: 12px; }
-.emp-input:hover { --in-border: var(--border-field-hover); transition-duration: 0ms; }
-.emp-input:focus-within {
-  --in-border: var(--ring);
-  box-shadow: 0 0 0 1px var(--ring);
-}
+.emp-input:focus-within { box-shadow: var(--edge-focus); }
 .emp-input[data-invalid],
 .emp-input[data-invalid]:hover,
-.emp-input[data-invalid]:focus-within {
-  --in-border: var(--loss);
-}
-.emp-input[data-invalid]:focus-within { box-shadow: 0 0 0 1px var(--loss); }
-.emp-input[data-disabled] { opacity: 0.55; pointer-events: none; }
-.emp-input[data-readonly] { background: var(--control-bg-readonly); }
+.emp-input[data-invalid]:focus-within { box-shadow: var(--edge-error); }
+.emp-input[data-invalid]:focus-within { box-shadow: var(--edge-error-focus); }
+.emp-input[data-disabled] { background: transparent; box-shadow: var(--edge-line); color: var(--text-disabled); pointer-events: none; }
+.emp-input[data-disabled] :is(input, textarea)::placeholder { color: var(--text-disabled); }
+.emp-input[data-readonly] { background: transparent; box-shadow: var(--edge-line); }
 .emp-input input,
 .emp-input textarea {
   flex: 1;
@@ -173,8 +223,8 @@
 .emp-input textarea::placeholder { color: var(--text-tertiary); opacity: 1; }
 .emp-input input:focus-visible { outline: none; }
 .emp-input[data-align="end"] input { text-align: right; }
-.emp-input-icon { color: var(--text-tertiary); display: flex; flex: none; }
-.emp-input:focus-within .emp-input-icon { color: var(--text-secondary); }
+.emp-input-icon { color: var(--icon); display: flex; flex: none; }
+.emp-input:focus-within .emp-input-icon { color: var(--icon-strong); }
 .emp-input-icon svg { width: 16px; height: 16px; }
 .emp-input-affix { color: var(--text-tertiary); flex: none; white-space: nowrap; }
 .emp-input-clear { opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }
@@ -198,76 +248,87 @@
 .emp-stepper-key {
   width: 18px;
   height: 12px;
-  border-radius: 4px;
+  border-radius: var(--radius-bar);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0;
 }
+.emp-stepper-key.slab:not(:hover, :active) { background: transparent; box-shadow: none; color: var(--text-tertiary); }
 .emp-stepper-key svg { width: 10px; height: 10px; }
 
-/* Select / DatePicker trigger: a field (value left, chevron right), not a key */
-.emp-input.slab,
-.emp-input.slab:hover,
-.emp-input.slab:active,
-.emp-input.slab[data-state="open"] {
-  --fa: var(--control-bg);
-  background: var(--control-bg);
-  box-shadow: none;
-  transform: none;
+/* Select / DatePicker trigger: you press it, so it is a raised key with the value at the left and a chevron at the right.
+   Open, it is down; invalid and focus read like a field's. */
+.emp-input.slab {
+  background-color: var(--fa);
+  box-shadow: var(--edge-raised);
+  transition: background-color var(--dur-hover-out) var(--ease-out), box-shadow var(--dur-press) var(--ease-out);
 }
-.emp-input.slab:hover { --in-border: var(--border-field-hover); }
-.emp-input.slab[data-state="open"] { --in-border: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
-.emp-input.slab:focus-visible { outline: none; --in-border: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
-.emp-input.slab[data-invalid] { --in-border: var(--loss); }
-.emp-input.slab[data-disabled] { opacity: 0.55; }
+.emp-input.slab:not([data-disabled]):hover { background-color: var(--bg-raised-hover); transition-duration: var(--dur-hover), var(--dur-press); }
+.emp-input.slab:is(:active, [data-state="open"]) { background-color: var(--bg-raised-press); box-shadow: var(--edge-pressed); transform: none; }
+.emp-input.slab:focus-visible { outline: none; box-shadow: var(--edge-focus); }
+.emp-input.slab[data-invalid] { box-shadow: var(--edge-error); }
+.emp-input.slab[data-disabled] { background: transparent; box-shadow: var(--edge-line); }
 
-/* ════════ Checkbox — a 16px box with a strong outline; checked = ink with a drawn tick (120ms) ════════ */
+/* ════════ Checks: a 16px square in settings and tables, an 18px circle for tasks and habits. Ticking fills it with the
+   accent (100ms) and draws the mark (150ms). ════════ */
 .emp-check-row { display: inline-flex; align-items: center; gap: 8px; font-size: 1rem; color: var(--text-primary); }
-.emp-check-row[data-disabled] { opacity: 0.45; pointer-events: none; }
+.emp-check-row[data-disabled] { color: var(--text-disabled); pointer-events: none; }
 .emp-check-hit { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin: -4px; flex: none; border-radius: var(--radius-sm); }
 .emp-check {
   position: relative;
   width: 16px;
   height: 16px;
   flex: none;
-  border-radius: 4px;
-  border: 0;
+  border-radius: var(--radius-xs);
   padding: 0;
-  background: var(--control-bg);
-  border: 1.25px solid var(--well-rim-state);
+  border: 0;
+  background: var(--bg-field);
+  box-shadow: var(--edge-check);
   color: var(--lit-fg);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: box-shadow var(--dur-press) var(--ease-out);
 }
 .emp-check-cap {
   position: absolute;
-  inset: -1.25px;
+  inset: 0;
   border-radius: inherit;
   background: var(--lit-a);
+  box-shadow: var(--edge-accent);
   opacity: 0;
-  transition: opacity 80ms var(--ease-out);
+  transform: scale(0.5);
+  transition: opacity var(--dur-reduced) var(--ease-out), transform var(--dur-reduced) var(--ease-out); /* motion: checkboxTick (the fill leaves in 80ms) */
   pointer-events: none;
 }
-.emp-check:is([data-state="checked"], [data-state="indeterminate"]) .emp-check-cap { opacity: 1; }
-.emp-check:is([data-state="checked"], [data-state="indeterminate"]) { border-color: var(--lit-a); }
+.emp-check:is([data-state="checked"], [data-state="indeterminate"]) .emp-check-cap { opacity: 1; transform: none; transition-duration: var(--dur-fast); }
+.emp-check:is([data-state="checked"], [data-state="indeterminate"]) { box-shadow: none; }
 .emp-check-ind { position: relative; display: flex; align-items: center; justify-content: center; }
 .emp-check svg { width: 11px; height: 11px; overflow: visible; }
+/* the mark draws in 150ms (register checkboxTick): Home and editor to-dos, database checkbox cells, Habits */
 .emp-check-tick,
 .emp-check-dash {
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
-  transition: stroke-dashoffset 120ms var(--ease-out);
+  transition: stroke-dashoffset var(--dur-tick) var(--ease-out);
 }
 .emp-check[data-state="checked"] .emp-check-tick,
 .emp-check[data-state="indeterminate"] .emp-check-dash { stroke-dashoffset: 0; }
 .emp-check:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
-.emp-check:disabled { opacity: 0.45; }
-.emp-check[data-error] { border-color: var(--loss); }
-.emp-check-bar { width: 8px; height: 1.5px; border-radius: 1px; background: currentColor; }
-/* checking a to-do: the strike-through draws left to right in 150ms and the text fades to tertiary */
-.emp-check-label { position: relative; transition: color 150ms var(--ease-out); }
+.emp-check:disabled { background: transparent; box-shadow: var(--edge-line-strong); }
+.emp-check:disabled:is([data-state="checked"], [data-state="indeterminate"]) { box-shadow: none; opacity: 0.45; }
+.emp-check[data-error]:not([data-state="checked"]) { box-shadow: var(--edge-ring-error); }
+/* The one task check (VIS-05): an 18px circle for completing tasks and habits (Home, database board cards); Tasks and
+   Habits draw the same ring (lifeapps.css .lo-check). The fill and the tick follow the square above. */
+.emp-check[data-shape="round"] { width: 18px; height: 18px; border-radius: var(--radius-full); background: transparent; }
+.emp-check[data-shape="round"]:not([data-state="checked"], [data-state="indeterminate"], :disabled, [data-error]) { box-shadow: var(--edge-ring); }
+.emp-check[data-shape="round"] .emp-check-cap { box-shadow: none; }
+.emp-check[data-shape="round"] svg { width: 12px; height: 12px; }
+.emp-check:not([data-state="checked"], [data-state="indeterminate"], :disabled, [data-error]):hover { box-shadow: var(--edge-ring-hover); }
+.emp-check-bar { width: 8px; height: 1.5px; border-radius: var(--radius-bar); background: currentColor; }
+/* checking a to-do: the strike-through draws left to right in 160ms with the tick, and the text goes quiet */
+.emp-check-label { position: relative; transition: color var(--dur-strike) var(--ease-out); }
 [data-celebrate][data-checked] .emp-check-label { color: var(--text-tertiary); }
 [data-celebrate] .emp-check-label::after {
   content: "";
@@ -279,35 +340,71 @@
   background: currentColor;
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform 150ms var(--ease-out);
+  transition: transform var(--dur-strike) var(--ease-out);
 }
 [data-celebrate][data-checked] .emp-check-label::after { transform: scaleX(1); }
 
-/* ════════ Radio — a ring; checked = ink ring with an ink dot ════════ */
+/* ════════ Page icon / title morph (motion/pageMorph.ts; brief §4, register pageMorph): ghosts in a fixed layer fly
+   from the sidebar row to the page header while the real ones stay hidden. ════════ */
+.emp-morph-layer { position: fixed; inset: 0; z-index: 30; pointer-events: none; overflow: hidden; contain: strict; }
+.emp-morph-ghost {
+  position: fixed;
+  margin: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+.emp-morph-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.emp-morph-ghost.emp-page-icon { display: flex; align-items: center; justify-content: center; border: 0; padding: 0; background: transparent; }
+[data-morph-hidden] { visibility: hidden !important; }
+
+/* ════════ Disclosure (ui/Disclosure.tsx; brief §4): the body opens and closes in 160ms (grid rows + opacity), the caret
+   turns in 120ms. One recipe for database groups, editor toggles, Settings "More options" and the sidebar sections. ════════ */
+.emp-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--dur-expand) var(--ease-out),
+    opacity var(--dur-expand) var(--ease-out);
+}
+.emp-collapse[data-closed],
+.emp-collapse[data-entering] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.emp-collapse[data-entering] { transition: none; }
+.emp-collapse-inner { min-height: 0; overflow: hidden; }
+.emp-caret { flex: none; transition: transform var(--dur-caret) var(--ease-out); }
+.emp-caret[data-open]:not([data-flip]) { transform: rotate(90deg); }
+.emp-caret[data-open][data-flip] { transform: rotate(180deg); }
+
+/* ════════ Radio: a round well; chosen = filled with the accent, a dot cut out of it ════════ */
 .emp-radio {
   width: 16px;
   height: 16px;
   flex: none;
   border-radius: 9999px;
-  border: 0;
   padding: 0;
-  background: var(--control-bg);
-  border: 1.25px solid var(--well-rim-state);
+  border: 0;
+  background: var(--bg-field);
+  box-shadow: var(--edge-check);
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.emp-radio[data-state="checked"] { border-color: var(--lit-a); }
+.emp-radio[data-state="checked"] { background: var(--lit-a); box-shadow: var(--edge-accent); }
 .emp-radio-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 9999px;
-  background: var(--lit-a);
+  background: var(--lit-fg);
 }
 .emp-radio:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
+.emp-radio:not([data-state="checked"], :disabled):hover { box-shadow: var(--edge-ring-hover); }
 .emp-radio:disabled { opacity: 0.45; }
 
-/* ════════ Switch — a flat track (ink when on) with a paper thumb ════════ */
+/* ════════ Switch: a groove with a raised thumb; on, the groove fills with the accent ════════ */
 .emp-switch {
   --sw-w: 32px;
   --sw-h: 18px;
@@ -321,14 +418,14 @@
   padding: 0;
   border: 0;
   background: var(--switch-track);
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow: var(--edge-well);
   outline: 2px solid transparent;
   outline-offset: var(--focus-offset);
-  transition: background-color 120ms var(--ease-out);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
 .emp-switch::before { content: none; }
 .emp-switch[data-size="sm"] { --sw-w: 26px; --sw-h: 14px; --sw-thumb: 10px; --sw-travel: 12px; }
-.emp-switch[data-state="checked"] { background: var(--lit-a); box-shadow: none; }
+.emp-switch[data-state="checked"] { background: var(--lit-a); }
 .emp-switch:disabled { opacity: 0.45; }
 .emp-switch:focus-visible { outline-color: var(--ring); }
 .emp-switch-thumb {
@@ -338,23 +435,23 @@
   width: var(--sw-thumb);
   height: var(--sw-thumb);
   border-radius: 9999px;
-  background: var(--key-paper);
-  box-shadow: var(--dome-shadow);
+  background: var(--thumb);
+  box-shadow: var(--thumb-shadow);
   transform: translateX(0);
-  transition: transform 140ms var(--ease-out);
+  transition: transform var(--dur-thumb) var(--ease-out);
 }
 .emp-switch[data-state="checked"] .emp-switch-thumb { transform: translateX(var(--sw-travel)); }
-:root:is([data-theme="dark"], [data-theme="midnight"]) .emp-switch[data-state="checked"] .emp-switch-thumb { background: var(--bg-canvas); }
 :root[data-motion="reduced"] .emp-switch-thumb { transition-duration: 0ms; }
 
-/* ════════ Slider — a 4px track, ink fill, paper thumb ════════ */
+/* ════════ Slider: a groove, an accent fill, a raised thumb ════════ */
 .emp-slider { position: relative; display: flex; align-items: center; height: 20px; width: 100%; touch-action: none; user-select: none; }
 .emp-slider-track {
   position: relative;
   flex: 1;
-  height: 4px;
-  border-radius: 9999px;
-  background: var(--bg-surface-3);
+  height: 6px;
+  border-radius: var(--radius-bar);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
   overflow: hidden;
 }
 .emp-slider-range,
@@ -362,7 +459,7 @@
   position: absolute;
   height: 100%;
   background: var(--lit-a);
-  border-radius: 9999px;
+  border-radius: var(--radius-bar);
 }
 .emp-slider-fill { left: 0; top: 0; width: 100%; transform-origin: left; transform: scaleX(var(--v, 0)); }
 .emp-slider[data-single] .emp-slider-range { opacity: 0; }
@@ -374,8 +471,8 @@
   width: 16px;
   height: 16px;
   border-radius: 9999px;
-  background: var(--key-paper);
-  box-shadow: var(--dome-shadow);
+  background: var(--thumb);
+  box-shadow: var(--thumb-shadow);
   outline: 2px solid transparent;
   outline-offset: var(--focus-offset);
 }
@@ -385,9 +482,10 @@
   position: absolute;
   bottom: calc(100% + 8px);
   left: 50%;
-  padding: 3px 6px;
-  border-radius: var(--radius-xs);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
   background: var(--tooltip-bg);
+  box-shadow: var(--edge-float);
   color: var(--tooltip-fg);
   font-size: calc(12rem / 14);
   font-weight: 500;
@@ -401,110 +499,86 @@
 .emp-slider-thumb:focus-visible .emp-slider-value,
 .emp-slider[data-dragging] .emp-slider-value { opacity: 1; transition-duration: 0ms; }
 
-/* ════════ Segmented — a flat bed with a paper thumb; selection is instant (C0) ════════ */
-.emp-seg {
+/* ════════ Segmented and tabs: a groove with one raised key in it. Choosing is instant (C0). ════════ */
+.emp-seg,
+.emp-tabs-groove {
   position: relative;
   display: inline-flex;
-  height: 28px;
-  padding: 2px;
-  gap: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+  height: var(--control-md);
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
 }
-.emp-seg[data-size="sm"] { height: 24px; }
+.emp-seg[data-size="sm"] { height: var(--control-sm); }
 .emp-seg[data-block] { display: flex; width: 100%; }
-.emp-seg-item {
+.emp-seg-item,
+.emp-tab {
   position: relative;
-  flex: 1 0 auto;
-  min-width: 48px;
-  padding: 0 10px;
+  flex: none;
+  height: calc(var(--control-md) - 6px);
+  padding: 0 11px;
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font-size: calc(13rem / 14);
+  line-height: calc(20 / 13);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  z-index: 0;
-  isolation: isolate;
+  white-space: nowrap;
+  transition: color var(--dur-hover-out) var(--ease-out);
 }
-.emp-seg[data-size="sm"] .emp-seg-item { padding: 0 8px; font-size: calc(12rem / 14); min-width: 40px; }
-.emp-seg-item:hover { color: var(--text-primary); }
+.emp-seg-item { flex: 1 0 auto; min-width: 36px; z-index: 0; isolation: isolate; }
+.emp-seg[data-size="sm"] .emp-seg-item { height: calc(var(--control-sm) - 6px); padding: 0 9px; min-width: 30px; font-size: calc(12rem / 14); line-height: calc(16 / 12); }
+:is(.emp-seg-item, .emp-tab):not(:disabled):hover { color: var(--text-primary); transition-duration: var(--dur-hover); }
 .emp-seg-item[data-state="checked"] { color: var(--text-primary); }
-.emp-seg-item:disabled { opacity: 0.45; }
-.emp-seg-item svg { width: 14px; height: 14px; }
-.emp-seg-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
+.emp-tab[data-state="active"] { color: var(--text-primary); background: var(--bg-raised); box-shadow: var(--edge-raised); }
+:is(.emp-seg-item, .emp-tab):disabled { color: var(--text-disabled); }
+:is(.emp-seg-item, .emp-tab) svg { width: 14px; height: 14px; flex: none; }
+:is(.emp-seg-item, .emp-tab):focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
 .emp-seg-indicator {
   position: absolute;
   inset: 0;
   z-index: -1;
-  border-radius: var(--radius-xs);
+  border-radius: inherit;
 }
 .emp-seg-face {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   background: var(--segmented-indicator);
-  box-shadow: 0 0 0 1px var(--key-paper-ring), 0 1px 1px var(--key-paper-drop);
+  box-shadow: var(--edge-raised);
 }
-
-/* ════════ Tabs — a hairline with a 2px ink underline on the active tab; switching is instant ════════ */
 .emp-tabs-list {
   position: relative;
   display: flex;
-  align-items: stretch;
-  gap: 20px;
-  border-bottom: 1px solid var(--border);
-  isolation: isolate;
-}
-.emp-tabs-list > [role="tablist"] { gap: 20px; }
-.emp-tab {
-  position: relative;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 1rem;
-  font-weight: 500;
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  white-space: nowrap;
+  gap: 12px;
+  min-width: 0;
 }
-.emp-tab-hover { display: none; }
-.emp-tab:hover { color: var(--text-primary); }
-.emp-tab[data-state="active"] { color: var(--text-primary); }
-.emp-tab[data-state="active"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--text-primary); }
-.emp-tab:disabled { opacity: 0.45; }
-.emp-tab svg { width: 14px; height: 14px; }
-.emp-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-xs); }
-.emp-tab-indicator { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--text-primary); }
-.emp-tab-bar { display: none; }
 .emp-tab-count {
-  font-size: 1rem;
   font-weight: 400;
   color: var(--text-tertiary);
 }
-.emp-tab-panel-motion { will-change: auto; }
 
-/* ════════ Floating surfaces: menu / popover / tooltip. Opaque paper, E2. Mouse-opened menus grow from their
-   origin (.97 → 1, 120ms); keyboard-opened ones appear at once (MotionProvider sets data-input). ════════ */
+/* ════════ Floating surfaces: menu / popover / tooltip: opaque, radius 12 (tooltip 6), --edge-float. They come in from their
+   origin in 140ms (opacity, 3px, .985). Submenus open at once. ════════ */
 .emp-pop {
   transform-origin: var(
     --radix-dropdown-menu-content-transform-origin,
     var(--radix-popover-content-transform-origin, var(--radix-context-menu-content-transform-origin, var(--radix-tooltip-content-transform-origin, center)))
   );
 }
-.emp-pop[data-state="open"] { animation: emp-pop-in 120ms var(--ease-out) both; }
-.emp-pop[data-state="closed"] { animation: emp-fade-out 80ms var(--ease-in) forwards; }
+.emp-pop[data-state="open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
+.emp-pop[data-state="closed"] { animation: emp-fade-out var(--dur-reduced) var(--ease-in) forwards; /* motion: menuOpen (out 80ms) */ }
 .emp-pop[data-sub][data-state="open"] { animation: none; }
-:root[data-input="keyboard"] .emp-pop[data-state="open"],
-:root[data-motion="reduced"] .emp-pop[data-state="open"] { animation: none; }
-:root[data-motion="reduced"] .emp-pop[data-state="closed"] { animation: none; }
 
 .emp-menu {
   position: relative;
@@ -512,10 +586,10 @@
   max-width: 320px;
   max-height: min(480px, 70vh, var(--radix-dropdown-menu-content-available-height, 70vh));
   overflow-y: auto;
-  padding: 4px;
-  border-radius: var(--radius-lg);
+  padding: 5px;
+  border-radius: var(--radius-xl);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--edge-float);
   z-index: 40;
   outline: none;
   color: var(--text-primary);
@@ -526,43 +600,43 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   height: var(--row-menu);
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  padding: 0 9px;
+  border-radius: calc(var(--radius-xl) - 5px); /* concentric with the menu's edge */
   font-size: 1rem;
   outline: none;
   user-select: none;
   color: var(--text-primary);
-  scroll-margin: 4px;
+  scroll-margin: 5px;
 }
 :root[data-density="compact"] .emp-menu-item { font-size: calc(13rem / 14); }
 .emp-menu-item[data-highlighted],
-.emp-listbox [cmdk-item][data-selected="true"] { background: var(--state-hover); }
+.emp-listbox [cmdk-item][data-selected="true"] { background: var(--state-selected); }
 [data-glide-ready] .emp-menu-item[data-highlighted],
 [data-glide-ready] [cmdk-item][data-selected="true"] { background: transparent; }
 .emp-menu-item[data-disabled]:not([data-disabled="false"]) { color: var(--text-disabled); }
 .emp-menu-item[data-disabled]:not([data-disabled="false"]) .emp-menu-icon { color: var(--text-disabled); }
-.emp-menu-item[data-destructive] { color: var(--loss-text); }
-.emp-menu-item[data-destructive] .emp-menu-icon { color: var(--loss-text); }
-.emp-menu-item[data-destructive][data-highlighted] { background: var(--loss-soft); }
-[data-glide-ready] .emp-menu-item[data-destructive][data-highlighted] { background: transparent; }
-.emp-menu-item[data-state="open"] { background: var(--state-hover); }
-.emp-menu-icon { color: var(--text-secondary); display: flex; flex: none; }
+/* a destructive row is last and apart, in the same ink: coral text means late or over, nothing else (the confirmation has the red key) */
+.emp-menu-item[data-state="open"] { background: var(--state-selected); }
+.emp-menu-icon { color: var(--icon); display: flex; flex: none; }
 .emp-menu-item[data-highlighted] .emp-menu-icon { color: var(--text-primary); }
-.emp-menu-icon svg { width: 16px; height: 16px; }
+.emp-menu-icon svg { width: 16px; height: 16px; stroke-width: 1.75; }
 .emp-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .emp-menu-trail { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--text-tertiary); font-size: calc(12rem / 14); }
 .emp-menu-check { color: var(--text-primary); display: flex; }
 .emp-menu-check svg { width: 14px; height: 14px; }
 .emp-menu-header {
-  padding: 8px 8px 4px;
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 9px;
   font-size: calc(12rem / 14);
   line-height: calc(16 / 12);
   font-weight: 500;
   color: var(--text-tertiary);
 }
-.emp-menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
+.emp-menu-sep { height: 1px; margin: 5px 9px; background: var(--line); }
 
 /* the highlight plate (GlideHighlight): moves instantly with the pointer or the arrow keys (C0) */
 .emp-glide {
@@ -570,22 +644,21 @@
   top: 0;
   left: 0;
   z-index: 0;
-  border-radius: var(--radius-sm);
-  background: var(--state-hover);
+  border-radius: calc(var(--radius-xl) - 5px);
+  background: var(--state-selected);
   pointer-events: none;
   opacity: 0;
 }
 .emp-glide[data-on] { opacity: 1; }
 .emp-glide[data-tone="danger"] { background: var(--loss-soft); }
-/* "slab" tone (sidebar, palette selection) is a flat selected wash in v3: selection is never raised */
-.emp-glide[data-tone="slab"] { background: var(--state-selected); }
+.emp-glide[data-tone="slab"] { border-radius: var(--radius-md); }
 
 .emp-popover {
   max-width: 360px;
   padding: 12px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--edge-float);
   z-index: 40;
   outline: none;
   color: var(--text-primary);
@@ -596,9 +669,10 @@
 
 .emp-tip {
   max-width: 240px;
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: var(--radius-sm);
   background: var(--tooltip-bg);
+  box-shadow: var(--edge-float);
   color: var(--tooltip-fg);
   font-size: calc(12rem / 14);
   line-height: calc(16 / 12);
@@ -608,17 +682,15 @@
   align-items: center;
   gap: 8px;
   user-select: none;
+  transform-origin: var(--radix-tooltip-content-transform-origin, center);
 }
-.emp-tip[data-state="delayed-open"] { animation: emp-fade-in 80ms var(--ease-out) both; }
-.emp-tip[data-state="closed"] { animation: emp-fade-out 60ms var(--ease-in) forwards; }
-/* Kbd chips inside the ink tooltip */
-.emp-tip .emp-kbd {
-  color: color-mix(in oklab, var(--tooltip-fg) 78%, transparent);
-  background: transparent;
-  border-color: color-mix(in oklab, var(--tooltip-fg) 22%, transparent);
-}
+/* a label, not a target: clicks go through it to the control it may cover (the popper wrapper has the same box) */
+.emp-tip,
+[data-radix-popper-content-wrapper]:has(> .emp-tip) { pointer-events: none; }
+.emp-tip[data-state="delayed-open"] { animation: emp-pop-in var(--dur-menu) var(--ease-out) both; }
+.emp-tip[data-state="closed"] { animation: emp-fade-out var(--dur-micro) var(--ease-in) forwards; /* motion: tooltip (out 60ms) */ }
 
-/* ════════ Dialog / Sheet — opaque paper, E3 / E4. Open = 160ms fade + .98 → 1 (C2); content never staggers ════════ */
+/* ════════ Dialog / Sheet: floating, radius 14; the side sheet lies exactly over the page sheet. Open = fade + .985 → 1 ════════ */
 .emp-scrim {
   position: fixed;
   inset: 0;
@@ -644,9 +716,9 @@
   max-height: calc(100vh - 12vh - 32px);
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-2xl);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-3);
+  box-shadow: var(--edge-float);
   pointer-events: auto;
   outline: none;
   color: var(--text-primary);
@@ -659,11 +731,12 @@
 .emp-dialog[data-size="xl"] { --dlg-w: 960px; }
 .emp-dialog[data-size="full"] { --dlg-w: min(1200px, calc(100vw - 64px)); height: min(840px, calc(100vh - 64px)); max-height: none; }
 .emp-dialog-pos[data-centered] .emp-dialog { max-height: calc(100vh - 64px); }
-.emp-dialog-header { padding: 20px 20px 0; display: flex; flex-direction: column; gap: 4px; }
-.emp-dialog-title { font-size: calc(16rem / 14); line-height: calc(24 / 16); font-weight: 600; letter-spacing: 0; margin: 0; padding-right: 28px; }
+.emp-dialog-header { padding: 22px 24px 0; display: flex; flex-direction: column; gap: 4px; }
+.emp-dialog-title { font-size: calc(20rem / 14); line-height: calc(28 / 20); font-weight: 600; letter-spacing: -0.014em; margin: 0; padding-right: 28px; text-wrap: balance; }
+.emp-dialog[data-size="sm"] .emp-dialog-title { font-size: calc(15rem / 14); line-height: calc(20 / 15); letter-spacing: -0.01em; }
 .emp-dialog-desc { font-size: 1rem; line-height: calc(20 / 14); color: var(--text-secondary); margin: 0; }
-.emp-dialog-body { padding: 16px 20px; overflow-y: auto; min-height: 0; flex: 1; }
-.emp-dialog-footer { padding: 4px 20px 20px; display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.emp-dialog-body { padding: 16px 24px; overflow-y: auto; min-height: 0; flex: 1; }
+.emp-dialog-footer { padding: 6px 24px 22px; display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .emp-dialog-footer[data-split] { justify-content: space-between; }
 .emp-dialog-close { position: absolute; top: 12px; right: 12px; }
 .emp-alert-icon {
@@ -689,25 +762,25 @@
   width: min(var(--sheet-w, 480px), calc(100vw - 16px));
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-4);
+  box-shadow: var(--edge-float);
   outline: none;
   color: var(--text-primary);
   isolation: isolate;
 }
 .emp-sheet[data-size="wizard"] { --sheet-w: 720px; }
-.emp-sheet-header { padding: 20px 24px 14px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--border); }
+.emp-sheet-header { padding: 20px 24px 14px; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--line); }
 .emp-sheet-header[data-draggable] { cursor: grab; touch-action: pan-y; }
 .emp-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px; }
 .emp-sheet-footer { padding: 14px 24px; display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--border); }
 
-/* ════════ Toast — opaque paper, E3; 150ms in, 100ms out ════════ */
+/* ════════ Toast: floating, radius 12 ════════ */
 .emp-toaster {
   position: fixed;
   left: 50%;
   bottom: 18px;
-  z-index: 80;
+  z-index: var(--z-toast);
   width: 380px;
   max-width: calc(100vw - 32px);
   pointer-events: none;
@@ -718,9 +791,9 @@
   right: 0;
   bottom: 0;
   width: 100%;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-3);
+  box-shadow: var(--edge-float);
   padding: 12px 14px 14px;
   display: flex;
   gap: 10px;
@@ -738,7 +811,7 @@
 .emp-toast[data-type="error"] .emp-toast-icon { color: var(--loss-text); }
 .emp-toast[data-type="warning"] .emp-toast-icon { color: var(--warning-text); }
 .emp-toast[data-type="info"] .emp-toast-icon { color: var(--text-secondary); }
-/* success mark: a quiet ink check in a 1.5px ring */
+/* success mark: the same filled circle as a ticked task */
 .emp-toast-dome {
   width: 18px;
   height: 18px;
@@ -746,43 +819,27 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-primary);
-  box-shadow: inset 0 0 0 1.5px currentColor;
+  color: var(--lit-fg);
+  background: var(--lit-a);
 }
-.emp-toast-dome[data-tone="error"] { color: var(--loss-text); }
+.emp-toast-dome[data-tone="error"] { color: var(--btn-destructive-fg); background: var(--btn-destructive); }
 .emp-toast-dome svg { width: 11px; height: 11px; }
 .emp-toast-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
 .emp-toast-title { font-size: 1rem; line-height: calc(20 / 14); font-weight: 500; }
 .emp-toast-desc { font-size: calc(13rem / 14); line-height: calc(18 / 13); color: var(--text-secondary); }
 .emp-toast-actions { display: flex; gap: 6px; align-items: center; margin: -2px -6px -2px 0; flex: none; }
-.emp-toast-track {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 5px;
-  height: 1px;
-  background: var(--border);
-  overflow: hidden;
-}
-.emp-toast-progress {
-  position: absolute;
-  inset: 0;
-  background: color-mix(in oklab, var(--text-primary) 30%, transparent);
-  transform-origin: left;
-}
-
-/* ════════ Badge / tag / chip / avatar — printed, not raised ════════ */
+/* ════════ Badge / tag / chip / avatar. A badge says "this needs you"; a plain count is text. ════════ */
 .emp-badge {
   --bf: var(--text-secondary);
-  --bb: var(--block-gray-bg);
+  --bb: var(--state-selected);
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 18px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: var(--radius-xs);
-  font-size: calc(11rem / 14);
-  line-height: calc(14 / 11);
+  font-size: calc(12rem / 14);
+  line-height: calc(16 / 12);
   font-weight: 500;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -791,25 +848,27 @@
 }
 .emp-badge svg { width: 12px; height: 12px; }
 .emp-badge[data-tone="accent"] { --bf: var(--accent-text); --bb: var(--accent-soft); }
-.emp-badge[data-tone="solid"] { --bf: var(--bg-canvas); --bb: var(--text-primary); }
+.emp-badge[data-tone="solid"] { --bf: var(--accent-contrast); --bb: var(--accent-solid); }
 .emp-badge:is([data-tone="gain"], [data-tone="success"]) { --bf: var(--gain-text); --bb: var(--gain-soft); }
 .emp-badge:is([data-tone="loss"], [data-tone="danger"]) { --bf: var(--loss-text); --bb: var(--loss-soft); }
 .emp-badge[data-tone="warning"] { --bf: var(--warning-text); --bb: var(--warning-soft); }
 .emp-badge[data-tone="info"] { --bf: var(--info-text); --bb: var(--info-soft); }
-.emp-badge[data-tone="outline"] { background: transparent; border: 1px solid var(--border); padding: 0 5px; box-shadow: none; }
+.emp-badge[data-tone="now"] { --bf: var(--late-text); --bb: var(--late-wash); }
+.emp-badge[data-tone="area"] { --bf: var(--area-text); --bb: var(--area-wash); }
+.emp-badge[data-tone="outline"] { background: transparent; box-shadow: var(--edge-line-strong); }
 .emp-badge-dot { width: 6px; height: 6px; border-radius: 9999px; background: currentColor; }
 
-/* Tag — a 20px tint pill (Notion's ladder) */
+/* Tag: 20px, a soft tint of one hue: the colour the person chose */
 .emp-tag {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   height: 20px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--radius-xs);
   font-size: calc(12rem / 14);
   line-height: calc(16 / 12);
-  font-weight: 400;
+  font-weight: 500;
   white-space: nowrap;
   max-width: 100%;
   color: var(--tag-fg, var(--block-gray-text));
@@ -836,24 +895,25 @@
 .emp-tag[data-removable-hover] .emp-tag-remove { display: none; }
 .emp-tag[data-removable-hover]:hover .emp-tag-remove { display: inline-flex; }
 
-/* Filter chip — a small paper key; pressed = latched with a check */
+/* Filter chip: plain text until it is on; on = the accent wash. The width never changes, so a row of them never shifts. */
 .emp-chip {
-  height: 24px;
-  padding: 0 8px;
+  height: var(--control-sm);
+  padding: 0 9px;
   border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: calc(12rem / 14);
+  font-size: calc(13rem / 14);
+  line-height: calc(20 / 13);
   font-weight: 500;
   white-space: nowrap;
 }
 .emp-chip svg { width: 13px; height: 13px; flex: none; }
-.emp-chip-check { display: inline-flex; width: 13px; flex: none; opacity: 0; }
-.emp-chip[aria-pressed="true"] > .emp-chip-check { opacity: 1; }
+.emp-chip.slab { --fa: transparent; --fg: var(--text-secondary); --face-hover: var(--state-hover); --face-press: var(--state-active); --edge-up: var(--edge-line-strong); --edge-down: var(--edge-line-strong); }
+.emp-chip.slab[aria-pressed="true"] { --fa: var(--accent-soft); --fg: var(--accent-text); --face-hover: var(--accent-soft-hover); --face-press: var(--accent-soft-press); --edge-up: none; background-color: var(--fa); box-shadow: none; }
 .emp-chip-count { color: var(--text-tertiary); font-weight: 400; }
 
-/* Avatar — a flat disc in a block colour */
+/* Avatar: a flat disc in a content colour (circles are for ticks and people only) */
 .emp-avatar {
   --av: 24px;
   width: var(--av);
@@ -864,8 +924,8 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  font-size: calc(var(--av) * 0.42);
-  font-weight: 500;
+  font-size: calc(var(--av) * 0.44);
+  font-weight: 600;
   letter-spacing: 0;
   color: var(--av-fg, var(--block-gray-text));
   background: var(--av-bg, var(--block-gray-bg));
@@ -884,29 +944,30 @@
   overflow: hidden;
   display: block;
   border-radius: var(--radius-xs);
-  background: rgba(var(--text-rgb), 0.06);
+  background: var(--state-hover);
 }
 .emp-skeleton::after { content: none; }
 .emp-skeleton[data-shape="circle"] { border-radius: 9999px; }
-.emp-skeleton[data-shape="text"] { height: 0.72em; border-radius: 4px; margin-block: 0.28em; }
+.emp-skeleton[data-shape="text"] { height: 0.72em; border-radius: var(--radius-xs); margin-block: 0.28em; }
 
 .emp-spinner { display: inline-block; flex: none; color: currentColor; animation: emp-spin 700ms linear infinite; }
 
+/* Bars: a 6px groove, filled with the accent or the category's own colour (--progress-color); amber near a limit, coral over it. */
 .emp-progress {
   position: relative;
   width: 100%;
-  height: 4px;
-  border-radius: 9999px;
-  background: var(--bg-surface-3);
+  height: 6px;
+  border-radius: var(--radius-bar);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
   overflow: hidden;
 }
-.emp-progress[data-size="2"] { height: 2px; }
-.emp-progress[data-size="8"] { height: 6px; }
+.emp-progress[data-size="2"] { height: 3px; background: var(--state-selected); box-shadow: none; }
 .emp-progress-fill {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--progress-color, var(--lit-a));
+  background: var(--progress-color, var(--accent-solid));
   transform-origin: left;
   transition: transform var(--dur-glide) var(--ease-out);
 }
@@ -916,37 +977,34 @@
   to { transform: translateX(340%); }
 }
 :root[data-motion="reduced"] .emp-progress[data-indeterminate] .emp-progress-fill { animation: none; width: 100%; opacity: 0.4; }
-.emp-progress-pace { position: absolute; top: 50%; width: 2px; height: 10px; margin-top: -5px; margin-left: -1px; background: var(--text-secondary); outline: 1.5px solid var(--bg-canvas); }
+.emp-progress-pace { position: absolute; top: 50%; width: 1.5px; height: 12px; margin-top: -6px; border-radius: 1px; background: rgba(var(--text-rgb), 0.55); }
 .emp-budget { position: relative; padding-block: 4px; }
 .emp-budget .emp-progress { overflow: hidden; }
-.emp-budget-lap {
-  position: absolute;
-  inset: 0;
-  transform-origin: left;
-  border-radius: inherit;
-  background: var(--loss);
-  transition: transform var(--dur-glide) var(--ease-out);
-}
-.emp-ring-track { stroke: var(--bg-surface-3); }
+.emp-ring-track { stroke: var(--state-active); }
 .emp-ring-rim { stroke: transparent; }
-.emp-ring-fill { stroke: var(--progress-color, var(--lit-a)); transition: stroke-dashoffset var(--dur-settle) var(--ease-out); }
+.emp-ring-fill { stroke: var(--progress-color, var(--accent-solid)); transition: stroke-dashoffset var(--dur-settle) var(--ease-out); }
 :root[data-motion="reduced"] .emp-ring-fill { transition: none; }
 .emp-ring-glow { display: none; }
 .emp-ring-check { color: var(--text-primary); display: flex; }
 .emp-ring-check svg { width: 45%; height: 45%; margin: auto; }
 .emp-stepper { display: flex; gap: 4px; width: 100%; }
-.emp-stepper > span { flex: 1; height: 3px; border-radius: 9999px; background: var(--bg-surface-3); overflow: hidden; position: relative; }
+.emp-stepper > span { flex: 1; height: 3px; border-radius: var(--radius-bar); background: var(--state-active); overflow: hidden; position: relative; }
 .emp-stepper > span[data-done]::after,
 .emp-stepper > span[data-current]::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--lit-a);
-  border-radius: inherit;
+  background: var(--accent-solid);
 }
 .emp-stepper > span[data-current]::after { opacity: 0.4; }
+/* with a word under each step */
+.emp-stepper[data-named] > span { height: auto; padding-top: 8px; border-top: 3px solid var(--state-active); border-radius: 0; background: none; overflow: visible; font-size: calc(12rem / 14); line-height: 16px; color: var(--text-tertiary); }
+.emp-stepper[data-named] > span::before { content: attr(data-label); }
+.emp-stepper[data-named] > span::after { inset: -3px 0 auto; height: 3px; }
+.emp-stepper[data-named] > span[data-current] { color: var(--text-primary); font-weight: 500; }
+.emp-stepper[data-named] > span[data-current]::after { opacity: 1; }
 
-/* ════════ Card — ruled, not boxed. No frame by default; a 14/600 head over a hairline. `flat` = a quiet frame. ════════ */
+/* ════════ Card: a section, not a box (the same head as .emp-section). `framed` = a hairline outline. ════════ */
 .emp-card {
   padding: var(--card-pad);
   display: flex;
@@ -965,40 +1023,47 @@
 .emp-card[data-pad="none"] { padding: 0; }
 .emp-card[data-pad="lg"] { padding: 20px; }
 .emp-card.panel[data-flat],
-.emp-card.panel[data-framed] { border-color: var(--border); background: var(--bg-canvas); padding-inline: var(--card-pad); }
-.emp-card[data-interactive] { cursor: default; }
-.emp-card[data-interactive]:hover { background: var(--state-hover); transition-duration: 0ms; }
+.emp-card.panel[data-framed] { border-color: var(--line-strong); background: var(--bg-canvas); padding-inline: var(--card-pad); }
+.emp-card[data-interactive] { cursor: default; transition: background-color var(--dur-hover-out) var(--ease-out), transform var(--dur-release) var(--ease-out); }
+.emp-card[data-interactive]:hover { background: var(--state-hover); transition-duration: var(--dur-hover), var(--dur-release); }
+.emp-card[data-interactive]:active { transform: scale(var(--press-scale)); transition-duration: var(--dur-hover), var(--dur-press); }
 .emp-card[data-interactive]:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
-.emp-card-header { display: flex; align-items: center; gap: 8px; min-height: 24px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
-.emp-card-title { font-size: 1rem; line-height: calc(20 / 14); font-weight: 600; letter-spacing: 0; flex: 1; min-width: 0; margin: 0; }
-.emp-card-sub { font-size: calc(12rem / 14); color: var(--text-secondary); }
+.emp-card-header { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.emp-card.panel:not([data-framed], [data-flat]):has(> .emp-card-header):not([data-pad]) { padding-top: 0; }
+.emp-card-heads { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; flex: 1; }
+.emp-card-title { font-size: var(--text-section); line-height: var(--text-section--line-height); font-weight: 600; letter-spacing: var(--text-section--letter-spacing); min-width: 0; max-width: 100%; margin: 0; }
+.emp-card-sub { font-size: calc(13rem / 14); line-height: calc(20 / 13); color: var(--text-tertiary); min-width: 0; max-width: 100%; }
 .emp-card > hr,
 .emp-card .emp-divider { border: 0; height: 1px; background: var(--border); margin: 0; }
 
-/* KPI → a labelled figure (num-lg 20/26 500), not a tile */
-.emp-kpi { min-width: 160px; padding: 0; gap: 4px; justify-content: flex-start; container-type: inline-size; }
+/* KPI: a labelled figure, not a tile: 28/36; xl is the screen's one headline figure, 40/44. */
+.emp-kpi { min-width: 140px; padding: 0; gap: 2px; justify-content: flex-start; container-type: inline-size; }
 .emp-kpi.panel { padding: 0; }
-.emp-kpi-label { display: flex; align-items: center; gap: 6px; font-size: calc(12rem / 14); line-height: calc(16 / 12); font-weight: 400; color: var(--text-secondary); }
-.emp-kpi-label svg { width: 12px; height: 12px; color: var(--text-tertiary); }
+.emp-kpi-label { display: flex; align-items: center; gap: 6px; font-size: calc(13rem / 14); line-height: calc(20 / 13); font-weight: 400; color: var(--text-tertiary); }
+.emp-kpi-label svg { width: 12px; height: 12px; color: var(--icon); }
 .emp-kpi-value {
-  font-size: calc(20rem / 14);
-  line-height: calc(26 / 20);
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
+  font-size: var(--text-figure);
+  line-height: var(--text-figure--line-height);
+  font-weight: 600;
+  letter-spacing: var(--text-figure--letter-spacing);
+  font-feature-settings: normal;
+  font-variant-numeric: lining-nums proportional-nums;
   display: flex;
   align-items: baseline;
   white-space: nowrap;
 }
-.emp-kpi-value[data-size="xl"] { font-size: calc(32rem / 14); line-height: calc(38 / 32); letter-spacing: -0.01em; font-weight: 600; }
+.emp-kpi-value .emp-roll { font-variant-numeric: inherit; }
+.emp-kpi-value[data-size="xl"] { margin-top: 6px; font-size: var(--text-hero); line-height: var(--text-hero--line-height); letter-spacing: var(--text-hero--letter-spacing); }
 .emp-kpi-value[data-stale] { color: var(--text-secondary); }
 .emp-kpi-sym { font-size: 1em; font-weight: inherit; color: inherit; margin-right: 0; letter-spacing: 0; }
 .emp-kpi-sym[data-pos="suffix"] { margin-left: 0.2em; }
-.emp-kpi-frac { color: var(--text-secondary); font-weight: inherit; }
-.emp-kpi-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: calc(12rem / 14); color: var(--text-secondary); min-height: 16px; }
+.emp-kpi-frac { color: var(--text-tertiary); font-weight: inherit; }
+.emp-kpi-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: calc(13rem / 14); line-height: calc(20 / 13); color: var(--text-tertiary); min-height: 20px; }
+.emp-kpi-stale { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-secondary); }
+.emp-kpi-stale svg { width: 12px; height: 12px; flex: none; }
 .emp-kpi-spark { margin: 8px 0 0; height: 32px; }
 
-/* Delta — written as text: "↗ $1,342 (4.6%)". No pill, no fill. */
+/* Delta: written as text: "↗ $1,342 (4.6%)". No pill, no fill. */
 .emp-delta {
   --df: var(--text-secondary);
   display: inline;
@@ -1018,47 +1083,60 @@
 .emp-gain { color: var(--gain-text); }
 .emp-loss { color: var(--loss-text); }
 
-/* PriceFlash — the text tint fades back over 300ms (colour only) */
-.emp-flash { animation: emp-tint 300ms var(--ease-out); }
+/* PriceFlash: the text tint fades back over 200ms (colour only) */
+.emp-flash { animation: emp-tint var(--dur-moderate) var(--ease-out); /* motion: blockFlash */ }
 .emp-flash[data-dir="up"] { --flash-fg: var(--gain-text); }
 .emp-flash[data-dir="down"] { --flash-fg: var(--loss-text); }
 @keyframes emp-tint { from { color: var(--flash-fg, inherit); } }
 :root[data-motion="reduced"] .emp-flash { animation: none; }
 
-/* ════════ Money typesetting (<Amount>, <Text>) — docs/DESIGN.md §6 ════════ */
+/* ════════ Money typesetting (<Amount>, <Text>). Rows and axes are tabular, because they align in columns; stand-alone
+   headline figures are proportional. ════════ */
 .emp-amount { font-variant-numeric: tabular-nums; white-space: nowrap; font-feature-settings: "tnum" 1; }
-.emp-amount[data-role="hero"] { font-size: calc(32rem / 14); line-height: calc(38 / 32); font-weight: 600; letter-spacing: -0.01em; }
-.emp-amount[data-role="lg"] { font-size: calc(20rem / 14); line-height: calc(26 / 20); font-weight: 500; letter-spacing: -0.01em; }
+.emp-amount:is([data-role="hero"], [data-role="lg"]) { font-weight: 600; font-feature-settings: normal; font-variant-numeric: lining-nums proportional-nums; }
+.emp-amount[data-role="hero"] { font-size: var(--text-hero); line-height: var(--text-hero--line-height); letter-spacing: var(--text-hero--letter-spacing); }
+.emp-amount[data-role="lg"] { font-size: var(--text-figure); line-height: var(--text-figure--line-height); letter-spacing: var(--text-figure--letter-spacing); }
 .emp-amount[data-role="row"] { font-size: 1rem; line-height: calc(20 / 14); font-weight: 400; }
 .emp-amount[data-role="row"][data-total] { font-weight: 600; }
-.emp-amount[data-role="axis"] { font-size: calc(11rem / 14); line-height: calc(14 / 11); font-weight: 400; color: var(--text-tertiary); }
+.emp-amount[data-role="axis"] { font-size: calc(12rem / 14); line-height: calc(16 / 12); font-weight: 400; color: var(--text-tertiary); }
 .emp-amount-cents { color: var(--text-tertiary); }
-.emp-amount-sup { font-size: 0.55em; vertical-align: 0.42em; line-height: 0; color: var(--text-secondary); margin-left: 0.04em; }
+.emp-amount-sup { font-size: 0.5em; font-weight: 500; vertical-align: 0.62em; line-height: 0; color: var(--text-secondary); margin-left: 0.04em; }
 .emp-amount-sep { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .emp-amount[data-tone="gain"] { color: var(--gain-text); }
 .emp-amount[data-tone="loss"] { color: var(--loss-text); }
 
 .emp-text { margin: 0; }
-.emp-text[data-v="title"] { font-size: calc(30rem / 14); line-height: calc(39 / 30); font-weight: 600; letter-spacing: -0.01em; }
-.emp-text[data-v="h1"] { font-size: calc(24rem / 14); line-height: calc(31 / 24); font-weight: 600; letter-spacing: -0.01em; }
-.emp-text[data-v="h2"] { font-size: calc(20rem / 14); line-height: calc(26 / 20); font-weight: 600; letter-spacing: -0.01em; }
-.emp-text[data-v="h3"] { font-size: calc(16rem / 14); line-height: calc(24 / 16); font-weight: 600; }
-.emp-text[data-v="section"] { font-size: 1rem; line-height: calc(20 / 14); font-weight: 600; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+/* titles and stand-alone figures: 600, proportional figures */
+.emp-text:is([data-v="title"], [data-v="doctitle"], [data-v="h1"], [data-v="h2"], [data-v="hero"], [data-v="figure"]) {
+  font-feature-settings: normal;
+  font-variant-numeric: lining-nums proportional-nums;
+}
+.emp-text[data-v="title"] { font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); }
+.emp-text[data-v="doctitle"] { font-size: var(--doc-title-size); line-height: var(--doc-title-leading); font-weight: var(--doc-title-weight); letter-spacing: var(--doc-title-tracking); text-wrap: balance; }
+.emp-text[data-v="hero"] { font-size: var(--text-hero); line-height: var(--text-hero--line-height); letter-spacing: var(--text-hero--letter-spacing); font-weight: 600; }
+.emp-text[data-v="figure"] { font-size: var(--text-figure); line-height: var(--text-figure--line-height); letter-spacing: var(--text-figure--letter-spacing); font-weight: 600; }
+.emp-text[data-v="h1"] { font-size: var(--text-h1); line-height: var(--text-h1--line-height); letter-spacing: var(--text-h1--letter-spacing); font-weight: 600; }
+.emp-text[data-v="h2"] { font-size: var(--text-h2); line-height: var(--text-h2--line-height); letter-spacing: var(--text-h2--letter-spacing); font-weight: 600; }
+.emp-text[data-v="h3"] { font-size: var(--text-h3); line-height: var(--text-h3--line-height); letter-spacing: var(--text-h3--letter-spacing); font-weight: 600; }
+.emp-text[data-v="section"] { font-size: var(--text-section); line-height: var(--text-section--line-height); letter-spacing: var(--text-section--letter-spacing); font-weight: 600; }
+.emp-text[data-v="lede"] { font-size: 1rem; line-height: calc(20 / 14); font-weight: 400; color: var(--text-secondary); text-wrap: pretty; }
 .emp-text[data-v="body"] { font-size: 1rem; line-height: calc(20 / 14); font-weight: 400; }
-.emp-text[data-v="doc"] { font-size: calc(16rem / 14); line-height: calc(24 / 16); font-weight: 400; }
-.emp-text[data-v="ui"] { font-size: calc(13rem / 14); line-height: calc(18 / 13); font-weight: 400; }
+.emp-text[data-v="doc"] { font-size: calc(16rem / 14); line-height: calc(26 / 16); letter-spacing: -0.006em; font-weight: 400; }
+.emp-text[data-v="ui"] { font-size: calc(13rem / 14); line-height: calc(20 / 13); font-weight: 400; }
 .emp-text[data-v="small"] { font-size: calc(12rem / 14); line-height: calc(16 / 12); font-weight: 400; }
-.emp-text[data-v="micro"] { font-size: calc(11rem / 14); line-height: calc(14 / 11); font-weight: 500; }
+.emp-text[data-v="micro"] { font-size: calc(12rem / 14); line-height: calc(16 / 12); font-weight: 500; }
 .emp-text[data-v="mono"] { font-family: var(--font-mono-code); font-size: calc(13rem / 14); line-height: calc(20 / 13); }
 .emp-text[data-tone="secondary"] { color: var(--text-secondary); }
 .emp-text[data-tone="tertiary"] { color: var(--text-tertiary); }
+.emp-text[data-tone="area"] { color: var(--text-primary); }
+.emp-text[data-tone="now"] { color: var(--late-text); }
 .emp-text[data-weight="400"] { font-weight: 400; }
 .emp-text[data-weight="500"] { font-weight: 500; }
 .emp-text[data-weight="600"] { font-weight: 600; }
 .emp-text[data-weight="700"] { font-weight: 700; }
 .emp-text[data-tabular] { font-variant-numeric: tabular-nums; }
 
-/* ════════ Rolling number — the final value is always in the DOM; the roll is an aria-hidden overlay ════════ */
+/* ════════ Rolling number: the final value is always in the DOM; the roll is an aria-hidden overlay ════════ */
 .emp-roll { position: relative; display: inline-block; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .emp-roll-value { display: inline; }
 .emp-roll[data-rolling] > .emp-roll-value { color: transparent; }
@@ -1070,8 +1148,8 @@
 .emp-roll-strip > span { display: block; height: 1.2em; line-height: 1.2; }
 .emp-roll-sym { display: inline-block; line-height: 1.2; vertical-align: baseline; }
 
-/* ════════ Empty state — a line glyph, a sentence and at most one key ════════ */
-.emp-empty { max-width: 360px; margin: 0 auto; padding: 40px 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
+/* ════════ Empty state: an invitation. What goes here in one line, one sentence, one key. ════════ */
+.emp-empty { max-width: 400px; margin: 0 auto; padding: 48px 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
 .emp-empty-disc,
 .emp-empty-icon {
   width: auto;
@@ -1080,28 +1158,31 @@
   align-items: center;
   justify-content: center;
   margin-bottom: 12px;
-  color: var(--text-tertiary);
+  color: var(--icon);
   background: none;
   box-shadow: none;
 }
-.emp-empty-icon svg { width: 24px; height: 24px; }
+.emp-empty-icon svg { width: 22px; height: 22px; stroke-width: 1.6; }
 .emp-empty-badge { display: none; }
-.emp-empty-title { font-size: 1rem; line-height: calc(20 / 14); font-weight: 600; letter-spacing: 0; margin: 0; }
-.emp-empty-body { font-size: calc(13rem / 14); line-height: calc(18 / 13); color: var(--text-secondary); margin: 4px 0 0; text-wrap: pretty; }
+.emp-empty-title { font-size: calc(15rem / 14); line-height: calc(20 / 15); font-weight: 600; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+.emp-empty-body { font-size: 1rem; line-height: calc(20 / 14); color: var(--text-secondary); margin: 4px 0 0; text-wrap: pretty; }
 .emp-empty-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; justify-content: center; }
 
-/* slab glyph tones — the full Slab survives only as the app icon and on the lock screen */
+/* slab glyph tones: the full Slab survives only as the app icon and on the lock screen */
 :root {
-  --glyph-top-a0: #f4f3f0; --glyph-top-b0: #dcdad5; --glyph-left0: #c6c3bd; --glyph-right0: #aeaba4;
-  --glyph-top-a1: #faf9f7; --glyph-top-b1: #e5e3df; --glyph-left1: #cecbc5; --glyph-right1: #b6b3ac;
-  --glyph-top-a2: #ffffff; --glyph-top-b2: #eeede9; --glyph-left2: #d6d3cd; --glyph-right2: #bdbab3;
+  --glyph-top-a0: #f0f0f0; --glyph-top-b0: #d6d6d6; --glyph-left0: #b4b4b4; --glyph-right0: #989898;
+  --glyph-top-a1: #f7f7f7; --glyph-top-b1: #e0e0e0; --glyph-left1: #bfbfbf; --glyph-right1: #a3a3a3;
+  --glyph-top-a2: #ffffff; --glyph-top-b2: #ebebeb; --glyph-left2: #cacaca; --glyph-right2: #adadad;
   --glyph-edge: rgba(255, 255, 255, 0.95);
 }
+/* Dark values stay out of print: paper always gets the light tokens (print.css). */
+@media not print {
 :root:is([data-theme="dark"], [data-theme="midnight"]) {
-  --glyph-top-a0: #bbb9b3; --glyph-top-b0: #918f89; --glyph-left0: #474643; --glyph-right0: #201f1d;
-  --glyph-top-a1: #d2d0ca; --glyph-top-b1: #a8a6a0; --glyph-left1: #575653; --glyph-right1: #272624;
-  --glyph-top-a2: #f4f3f0; --glyph-top-b2: #bfbdb7; --glyph-left2: #676663; --glyph-right2: #2e2d2b;
-  --glyph-edge: rgba(255, 255, 255, 0.55);
+  --glyph-top-a0: #6e6e6e; --glyph-top-b0: #585858; --glyph-left0: #333333; --glyph-right0: #1f1f1f;
+  --glyph-top-a1: #a2a2a2; --glyph-top-b1: #868686; --glyph-left1: #464646; --glyph-right1: #2c2c2c;
+  --glyph-top-a2: #f0f0f0; --glyph-top-b2: #cfcfcf; --glyph-left2: #6a6a6a; --glyph-right2: #474747;
+  --glyph-edge: rgba(255, 255, 255, 0.4);
+}
 }
 .emp-slab-glyph { overflow: visible; }
 .emp-slab-layer {
@@ -1113,11 +1194,12 @@
 .emp-slab-layer[data-hidden] { opacity: 0; }
 .emp-slab-glyph[data-exploded] { transform: translateY(-4px); }
 .emp-slab-glyph[data-exploded] .emp-slab-layer { transform: translate(var(--lx, 0px), calc(var(--ly, 0px) + var(--k) * -1 * var(--gap))); }
-.emp-slab-glyph[data-animate] .emp-slab-layer { animation: emp-slab-settle 480ms var(--ease-out) both; animation-delay: calc(var(--k) * 60ms); }
+/* The layers settle together (brief §4: no staggered arrival). */
+.emp-slab-glyph[data-animate] .emp-slab-layer { animation: emp-slab-settle var(--dur-settle) var(--ease-out) both; }
 @keyframes emp-slab-settle { from { transform: translateY(calc(var(--drop) * -1)); opacity: 0; } 40% { opacity: 1; } }
 :root[data-motion="reduced"] .emp-slab-glyph .emp-slab-layer { animation: none; transition: none; }
 
-/* ════════ Banner — a flat band in a quiet tint ════════ */
+/* ════════ Banner: a bed in the page. The tone is in the icon and a soft wash; the words carry the message. ════════ */
 .emp-banner {
   position: relative;
   display: flex;
@@ -1126,7 +1208,7 @@
   min-height: 36px;
   padding: 0 8px 0 12px;
   font-size: calc(13rem / 14);
-  background: var(--bg-surface-2);
+  background: var(--bg-well);
   color: var(--text-primary);
 }
 .emp-banner::before { content: none; }
@@ -1137,9 +1219,10 @@
 .emp-banner[data-tone="danger"] { --banner-fg: var(--loss-text); background: var(--loss-soft); }
 .emp-banner[data-tone="success"] { --banner-fg: var(--gain-text); }
 .emp-banner[data-tone="neutral"] { --banner-fg: var(--text-secondary); }
-.emp-banner[data-rounded] { border-radius: var(--radius-lg); overflow: hidden; }
+.emp-banner[data-rounded] { border-radius: var(--radius-lg); }
+.emp-banner[data-rounded]:not([data-tone="warning"], [data-tone="danger"]) { box-shadow: var(--edge-well); }
 
-/* ════════ Choice card — a hairline frame; checked = 2px ink frame ════════ */
+/* ════════ Choice card: a raised key; chosen = an accent ring and the accent wash ════════ */
 .emp-choice {
   min-width: 160px;
   min-height: 112px;
@@ -1152,22 +1235,30 @@
   gap: 4px;
   color: var(--text-primary);
 }
-.emp-choice.panel { border: 1px solid var(--border); }
-.emp-choice:hover { background: color-mix(in oklab, var(--bg-canvas), var(--text-primary) 3%); transition-duration: 0ms; }
-.emp-choice[data-state="checked"] { border-color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--text-primary); }
-.emp-choice:disabled { opacity: 0.45; }
+.emp-choice,
+.emp-choice.panel {
+  border: 0;
+  background-color: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  transition: background-color var(--dur-hover-out) var(--ease-out), box-shadow var(--dur-press) var(--ease-out), transform var(--dur-release) var(--ease-out);
+}
+.emp-choice:not(:disabled):hover { background-color: var(--bg-raised-hover); transition-duration: var(--dur-hover), var(--dur-press), var(--dur-release); }
+.emp-choice:not(:disabled):active { background-color: var(--bg-raised-press); box-shadow: var(--edge-pressed); transform: scale(var(--press-scale)); transition-duration: 0ms, var(--dur-press), var(--dur-press); }
+.emp-choice[data-state="checked"],
+.emp-choice[data-state="checked"]:not(:disabled):hover { background-color: color-mix(in srgb, var(--accent-solid) 10%, var(--bg-raised)); box-shadow: inset 0 0 0 1.5px var(--lit-a); }
+.emp-choice:disabled { background: transparent; box-shadow: var(--edge-line); color: var(--text-disabled); }
 .emp-choice:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
 .emp-choice-icon {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  color: var(--text-secondary);
+  color: var(--icon);
   margin-bottom: 8px;
 }
-.emp-choice[data-state="checked"] .emp-choice-icon { color: var(--text-primary); }
+.emp-choice[data-state="checked"] .emp-choice-icon { color: var(--accent-text); }
 .emp-choice-icon svg { width: 18px; height: 18px; }
-.emp-choice-title { font-size: 1rem; font-weight: 600; }
-.emp-choice-desc { font-size: calc(13rem / 14); line-height: calc(18 / 13); color: var(--text-secondary); }
+.emp-choice-title { font-size: 1rem; line-height: calc(20 / 14); font-weight: 600; }
+.emp-choice-desc { font-size: calc(13rem / 14); line-height: calc(20 / 13); color: var(--text-tertiary); }
 .emp-choice-badge {
   position: absolute;
   top: 12px;
@@ -1184,10 +1275,10 @@
 .emp-choice-badge svg { width: 11px; height: 11px; stroke-width: 3; }
 .emp-choice-ribbon { position: absolute; top: -9px; left: 14px; }
 
-/* ════════ Scroll area — a thin ink thumb ════════ */
+/* ════════ Scroll area: a thin ink thumb ════════ */
 .emp-scroll { position: relative; overflow: hidden; }
 .emp-scroll-viewport { width: 100%; height: 100%; border-radius: inherit; }
-.emp-scrollbar { display: flex; user-select: none; touch-action: none; padding: 2px; transition: opacity 200ms var(--ease-out); z-index: 5; }
+.emp-scrollbar { display: flex; user-select: none; touch-action: none; padding: 2px; transition: opacity var(--dur-moderate) var(--ease-out); /* motion: scrollbarFade */ z-index: 5; }
 .emp-scrollbar[data-orientation="vertical"] { width: 10px; }
 .emp-scrollbar[data-orientation="horizontal"] { height: 10px; flex-direction: column; }
 .emp-scrollbar[data-state="hidden"] { opacity: 0; }
@@ -1201,7 +1292,7 @@
 .emp-scrollbar[data-orientation="horizontal"] .emp-scroll-thumb { height: 6px; margin-top: auto; }
 .emp-scrollbar:hover .emp-scroll-thumb { background: rgba(var(--text-rgb), 0.36); }
 
-/* ════════ Resizable — a hairline that becomes a 2px ink bar ════════ */
+/* ════════ Resizable: nothing at rest, a 2px bar under the pointer ════════ */
 .emp-resize-handle { position: absolute; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 15; touch-action: none; }
 .emp-resize-handle[data-side="right"] { right: -4px; }
 .emp-resize-handle[data-side="left"] { left: -4px; }
@@ -1219,10 +1310,10 @@
   transition: opacity var(--dur-hover-out) var(--ease-out);
 }
 .emp-resize-handle[data-orientation="horizontal"]::after { left: 0; right: 0; top: 50%; bottom: auto; width: auto; height: 2px; margin: -1px 0 0; }
-.emp-resize-handle:hover::after { opacity: 1; transition-delay: 120ms; transition-duration: 0ms; }
+.emp-resize-handle:hover::after { opacity: 1; transition-delay: var(--dur-hover-out); /* motion: hover (a resize grip shows after a short rest) */ transition-duration: var(--dur-hover); }
 .emp-resize-handle[data-dragging]::after { opacity: 1; transition-delay: 0ms; }
 
-/* ════════ File drop zone — a dashed hairline field; drag-over = a solid ink frame ════════ */
+/* ════════ File drop zone: a dashed outline; drag-over = an accent ring and wash ════════ */
 .emp-dropzone {
   position: relative;
   border-radius: var(--radius-lg);
@@ -1241,8 +1332,7 @@
 .emp-dropzone::after { content: none; }
 .emp-dropzone:hover { color: var(--text-primary); }
 .emp-dropzone:focus-visible { outline: 2px solid var(--ring); outline-offset: var(--focus-offset); }
-.emp-dropzone[data-over] { color: var(--text-primary); border-style: solid; border-color: var(--text-primary); background: var(--state-hover); }
-.emp-dropzone-glyph { margin-bottom: 8px; }
+.emp-dropzone[data-over] { color: var(--text-primary); border-style: solid; border-color: var(--accent-solid); background: var(--accent-soft); }
 .emp-dropzone-icon {
   display: flex;
   align-items: center;
@@ -1254,9 +1344,9 @@
 .emp-dropzone-icon svg { width: 20px; height: 20px; }
 .emp-dropzone-progress { width: min(240px, 80%); margin-top: 10px; }
 
-/* ════════ Strength meter — 4 flat segments ════════ */
+/* ════════ Strength meter: 4 segments ════════ */
 .emp-strength { display: flex; gap: 4px; }
-.emp-strength > span { position: relative; flex: 1; height: 3px; border-radius: 9999px; overflow: hidden; background: var(--bg-surface-3); }
+.emp-strength > span { position: relative; flex: 1; height: 3px; border-radius: var(--radius-bar); overflow: hidden; background: var(--state-active); }
 .emp-strength > span::after {
   content: "";
   position: absolute;
@@ -1269,18 +1359,19 @@
 }
 .emp-strength > span[data-on]::after { transform: scaleX(1); }
 .emp-strength[data-score="2"] { --sm-c: var(--warning); }
-.emp-strength:is([data-score="3"], [data-score="4"]) { --sm-c: var(--gain); }
+/* green is money coming in, so strong is the accent */
+.emp-strength:is([data-score="3"], [data-score="4"]) { --sm-c: var(--accent-solid); }
 
 /* ════════ Select / combobox list ════════ */
 .emp-select-trigger { justify-content: space-between; text-align: left; cursor: default; font-weight: 400; }
 .emp-select-trigger[data-placeholder] .emp-select-value { color: var(--text-tertiary); }
 .emp-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
-.emp-select-chevron { color: var(--text-tertiary); flex: none; width: 14px; height: 14px; }
-.emp-listbox { width: max(200px, var(--radix-popover-trigger-width)); max-width: 360px; padding: 4px; }
+.emp-select-chevron { color: var(--icon); flex: none; width: 14px; height: 14px; }
+.emp-listbox { width: max(200px, var(--radix-popover-trigger-width)); max-width: 360px; padding: 5px; }
 .emp-listbox [cmdk-list] { position: relative; max-height: min(320px, 60vh); overflow-y: auto; overscroll-behavior: contain; }
 .emp-listbox [cmdk-item] { position: relative; z-index: 1; }
 .emp-listbox [cmdk-list-sizer] { position: relative; }
-.emp-listbox [cmdk-input] { width: 100%; height: 28px; border: 0; outline: 0; background: transparent; padding: 0 8px; font-size: 1rem; color: var(--text-primary); }
+.emp-listbox [cmdk-input] { width: 100%; height: 28px; border: 0; outline: 0; background: transparent; padding: 0 6px; font-size: 1rem; color: var(--text-primary); }
 .emp-listbox [cmdk-input]::placeholder { color: var(--text-tertiary); }
 .emp-listbox-search {
   display: flex;
@@ -1288,23 +1379,24 @@
   gap: 2px;
   padding-left: 8px;
   margin: 0 0 4px;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
-  background: var(--bg-surface-2);
+  border-radius: calc(var(--radius-xl) - 5px);
+  color: var(--icon);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
 }
 .emp-listbox-search svg { width: 14px; height: 14px; flex: none; }
 .emp-listbox [cmdk-item][data-disabled="true"] { color: var(--text-disabled); }
 .emp-listbox [cmdk-empty] { padding: 10px 8px; color: var(--text-tertiary); font-size: calc(13rem / 14); }
-.emp-listbox [cmdk-group-heading] { padding: 8px 8px 4px; font-size: calc(12rem / 14); font-weight: 500; color: var(--text-tertiary); }
+.emp-listbox [cmdk-group-heading] { padding: 6px 9px 4px; font-size: calc(12rem / 14); font-weight: 500; color: var(--text-tertiary); }
 .emp-tagfield { flex-wrap: wrap; height: auto; min-height: var(--in-h); padding-block: 4px; gap: 4px; }
 .emp-tagfield input { height: 22px; min-width: 60px; }
 
 /* ════════ Date picker ════════ */
 .emp-cal { width: 252px; user-select: none; overflow: hidden; }
 .emp-cal-head { display: flex; align-items: center; justify-content: space-between; padding: 0 0 8px 6px; }
-.emp-cal-title { font-weight: 600; font-size: 1rem; }
+.emp-cal-title { font-weight: 600; font-size: 1rem; line-height: calc(20 / 14); }
 .emp-cal-grid { display: grid; grid-template-columns: repeat(7, 36px); gap: 0; padding-bottom: 2px; }
-.emp-cal-dow { height: 24px; display: flex; align-items: center; justify-content: center; font-size: calc(11rem / 14); font-weight: 500; color: var(--text-tertiary); }
+.emp-cal-dow { height: 24px; display: flex; align-items: center; justify-content: center; font-size: calc(12rem / 14); font-weight: 400; color: var(--text-tertiary); }
 .emp-cal-day {
   position: relative;
   height: 32px;
@@ -1327,12 +1419,10 @@
 }
 .emp-cal-day:hover::before { opacity: 1; }
 .emp-cal-day[data-outside] { color: var(--text-disabled); }
-.emp-cal-day[data-today] { font-weight: 600; }
-.emp-cal-day[data-today]::after { content: ""; position: absolute; inset: 1px 2px; border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--border-field-hover); pointer-events: none; }
-.emp-cal-day[data-in-range] { background: var(--bg-surface-2); border-radius: 0; }
+.emp-cal-day[data-today] { font-weight: 600; color: var(--accent-text); }
+.emp-cal-day[data-in-range] { background: var(--accent-soft); border-radius: 0; }
 .emp-cal-day[data-selected] { color: var(--lit-fg); font-weight: 600; }
-.emp-cal-day[data-selected]::before { opacity: 1; background: var(--lit-a); }
-.emp-cal-day[data-selected]::after { display: none; }
+.emp-cal-day[data-selected]::before { opacity: 1; background: var(--lit-a); box-shadow: var(--edge-accent); }
 .emp-cal-day:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 /* ════════ Colour swatches + the icon picker ════════ */
@@ -1348,7 +1438,7 @@
   justify-content: center;
   font-size: 12px;
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px rgba(var(--text-rgb), 0.12);
+  box-shadow: var(--edge-line-strong);
   outline: 2px solid transparent;
   outline-offset: 2px;
 }
@@ -1372,16 +1462,16 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--icon-strong);
 }
 .emp-iconpick-cell:hover,
 .emp-iconpick-cell[data-active] { background: var(--state-hover); color: var(--text-primary); }
-.emp-iconpick-cell[data-selected] { background: var(--state-active); color: var(--text-primary); }
+.emp-iconpick-cell[data-selected] { background: var(--accent-soft); color: var(--accent-text); }
 .emp-iconpick-cell:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .emp-iconpick-empty { padding: 16px 4px; font-size: calc(13rem / 14); color: var(--text-tertiary); }
 .emp-iconpick-foot { display: flex; justify-content: space-between; align-items: center; padding-top: 6px; border-top: 1px solid var(--border); font-size: calc(12rem / 14); color: var(--text-tertiary); }
 
-/* ════════ Chart chrome — one ink line on nothing; quiet axes; colour only for multi-series ════════ */
+/* ════════ Chart chrome: quiet axes, no boxes; the marks live in src/charts ════════ */
 .emp-chart { position: relative; width: 100%; min-width: 0; outline: none; }
 .emp-chart:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: var(--radius-sm); }
 .emp-chart svg { overflow: visible; }
@@ -1389,22 +1479,22 @@
 .emp-chart .recharts-wrapper:focus,
 .emp-chart svg:focus { outline: none; }
 .emp-chart .recharts-cartesian-axis-tick-value,
-.emp-chart .emp-axis-tick { font-size: 11px; font-weight: 400; fill: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.emp-chart .emp-axis-tick { font-size: 12px; font-weight: 400; fill: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 /* Lines draw in for ≤ 220ms on the first data load only (ChartFrame [data-entering]); bars grow from zero. */
-.emp-chart [data-entering] :is(.recharts-line, .recharts-area, .emp-reveal) { animation: emp-reveal-x 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: emp-grow-y 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-grow-x { transform-box: fill-box; transform-origin: 0% 50%; animation: emp-grow-x 220ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-fade-enter { animation: emp-fade-in 150ms var(--ease-out) both; }
-.emp-chart [data-entering] .emp-pop-enter { animation: emp-fade-in 150ms var(--ease-out) both; }
-.emp-chart [data-entering] .recharts-pie-sector { animation: emp-fade-in 150ms var(--ease-out) both; }
+.emp-chart [data-entering] :is(.recharts-line, .recharts-area, .emp-reveal) { animation: emp-reveal-x var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: emp-grow-y var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-grow-x { transform-box: fill-box; transform-origin: 0% 50%; animation: emp-grow-x var(--dur-chart) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-fade-enter { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
+.emp-chart [data-entering] .emp-pop-enter { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
+.emp-chart [data-entering] .recharts-pie-sector { animation: emp-fade-in var(--dur-base) var(--ease-out) both; }
 @keyframes emp-grow-x { from { transform: scaleX(0); } }
 :root[data-motion="reduced"] .emp-chart [data-entering] * { animation: none !important; }
 .emp-chart-tooltip {
   min-width: 140px;
   padding: 8px 10px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--edge-float);
   font-size: calc(12rem / 14);
   line-height: calc(16 / 12);
   color: var(--text-primary);
@@ -1414,14 +1504,14 @@
 .emp-chart-tooltip-title { color: var(--text-secondary); font-weight: 400; margin-bottom: 4px; }
 .emp-chart-tooltip-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; min-height: 18px; }
 .emp-chart-tooltip-key { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
-.emp-chart-tooltip-swatch { width: 6px; height: 6px; border-radius: 9999px; flex: none; }
+.emp-chart-tooltip-swatch { width: 8px; height: 8px; border-radius: var(--radius-bar); flex: none; }
 .emp-chart-tooltip-val { font-weight: 500; }
 .emp-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12rem / 14); color: var(--text-secondary); }
 .emp-chart-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .emp-chart-legend-item[data-dim] { opacity: 0.35; }
-.emp-chart-legend-swatch { width: 6px; height: 6px; border-radius: 9999px; }
+.emp-chart-legend-swatch { width: 8px; height: 8px; border-radius: var(--radius-bar); }
 .emp-chart-chip { position: absolute; top: 0; right: 0; z-index: 2; }
-.emp-chart-chip > span { display: inline-flex; border-radius: var(--radius-sm); background: var(--bg-canvas); box-shadow: 0 0 0 3px var(--bg-canvas); }
+.emp-chart-chip > span { display: inline-flex; border-radius: var(--radius-xs); background: var(--bg-canvas); outline: 3px solid var(--bg-canvas); }
 .emp-chart[data-hero] .emp-chart-chip { top: -32px; }
 .emp-chart[data-hero] .emp-chart-chip > span { background: none; box-shadow: none; }
 .emp-chart-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-tertiary); font-size: calc(13rem / 14); }
@@ -1435,12 +1525,13 @@
 .emp-pen { position: absolute; left: 0; top: 0; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 9999px; background: var(--chart-line); pointer-events: none; z-index: 3; }
 .emp-end-dot { transform-box: fill-box; transform-origin: center; }
 .emp-end-pulse { display: none; }
-.emp-fan-reveal [data-entering] .emp-fan-band .recharts-area-area { animation: emp-fade-in 200ms var(--ease-out) both; }
+.emp-fan-reveal [data-entering] .emp-fan-band .recharts-area-area { animation: emp-fade-in var(--dur-moderate) var(--ease-out) both; /* motion: chartFirstDraw */ }
 :root[data-motion="reduced"] .emp-fan-reveal .emp-fan-band .recharts-area-area { animation: none; }
 
-/* ════════ Primitives (tilt and magnet are retired: no-ops) ════════ */
+/* ════════ Primitives ════════ */
 .emp-tilt { transform: none; }
-.emp-pressable:active { transform: translateY(0.5px); }
+.emp-pressable { transition: transform var(--dur-release) var(--ease-out); }
+.emp-pressable:active { transform: scale(var(--press-scale)); transition-duration: var(--dur-press); }
 :root[data-motion="reduced"] .emp-pressable:active { transform: none; }
 .emp-celebrate-badge {
   position: absolute;
@@ -1460,22 +1551,20 @@
 .emp-sep { flex: none; }
 .emp-sep[data-orientation="horizontal"] { height: 1px; width: 100%; background: var(--border); }
 .emp-sep[data-orientation="vertical"] { width: 1px; align-self: stretch; background: var(--border); }
-.emp-link { color: var(--text-primary); text-decoration: underline; text-decoration-color: color-mix(in oklab, currentColor 40%, transparent); text-underline-offset: 3px; cursor: pointer; }
-.emp-link:hover { text-decoration-color: currentColor; }
-.emp-shake { animation: emp-shake 300ms var(--ease-out); }
+.emp-shake { animation: emp-shake 240ms var(--ease-out); } /* motion: shake */
 :root[data-motion="reduced"] .emp-shake { animation: none; }
 .emp-live-dot { opacity: 0; }
 
 /* ════════ Compat: raw markup that uses kit classes without the TSX components ════════ */
 .emp-check:is([data-state="checked"], [data-state="indeterminate"]):not(:has(> .emp-check-cap)) {
   background: var(--lit-a);
-  border-color: var(--lit-a);
+  box-shadow: var(--edge-accent);
 }
 .emp-btn:not(.slab):not([data-variant="link"]) { position: relative; background: transparent; color: var(--text-secondary); transition: background-color var(--dur-hover-out) var(--ease-out), color var(--dur-hover-out) var(--ease-out); }
-.emp-btn:not(.slab):not([data-variant="link"]):hover { background: var(--state-hover); color: var(--text-primary); transition-duration: 0ms; }
+.emp-btn:not(.slab):not([data-variant="link"]):hover { background: var(--state-hover); color: var(--text-primary); transition-duration: var(--dur-hover); }
 .emp-btn:not(.slab):not([data-variant="link"]):active { background: var(--state-active); }
 button.emp-menu-item:not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):hover,
 button.emp-menu-item.is-hi,
-button.emp-menu-item.is-sel { background: var(--state-hover); }
-.emp-spark-reveal { animation: emp-reveal-x 250ms var(--ease-out) both; }
+button.emp-menu-item.is-sel { background: var(--state-selected); }
+.emp-spark-reveal { animation: emp-reveal-x var(--dur-chart) var(--ease-out) both; }
 :root[data-motion="reduced"] .emp-spark-reveal { animation: none; }

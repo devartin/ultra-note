@@ -8,12 +8,13 @@ import { api } from '@/backend';
 import type { BlockColor, Id, Property } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
-import { BLOCK_COLORS } from '@/lib/hash';
+import { COLOR_CHOICES, colorName, sameColor } from '@/ui/ColorPicker';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/Popover';
 import { nextTagColor, Tag } from '@/ui/Tag';
 import { optionsOf, STATUS_GROUPS, type SelectOption } from '../engine/values';
 import { useSchemas } from '../store';
 import { OptionTag } from './CellView';
+import { enterOn, startLine } from './pickerKeys';
 
 export interface OptionPickerProps {
   databaseId: Id;
@@ -23,6 +24,10 @@ export interface OptionPickerProps {
   onChange: (ids: Id[]) => void;
   onDone?: () => void;
   autoFocus?: boolean;
+  /** Typed before the picker was open: the letter that opened it. */
+  initialQuery?: string;
+  /** What an option is called here, when that is not its stored name (a task's priorities). */
+  nameOf?: (o: SelectOption) => string;
 }
 
 export async function upsertOption(databaseId: Id, prop: Property, option: { id?: Id; name: string; color: BlockColor; group?: SelectOption['group'] }): Promise<Property | null> {
@@ -31,12 +36,10 @@ export async function upsertOption(databaseId: Id, prop: Property, option: { id?
     useSchemas.getState().patchProp(databaseId, prop.id, p);
     return p;
   } catch (e) {
-    notify.fromError(e, "Couldn't save the option");
+    notify.fromError(e, "Couldn’t save the option");
     return null;
   }
 }
-
-const COLOR_LABEL: Record<string, string> = { gray: 'Gray', brown: 'Brown', orange: 'Orange', yellow: 'Yellow', green: 'Green', blue: 'Blue', purple: 'Purple', pink: 'Pink', red: 'Red' };
 
 export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseId: Id; prop: Property; opt: SelectOption; onDeleted?: () => void }) {
   const [name, setName] = useState(opt.name);
@@ -72,12 +75,12 @@ export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseI
             ))}
           </>
         ) : null}
-        <div className="emp-menu-header">Colour</div>
-        {BLOCK_COLORS.map((c) => (
+        <div className="emp-menu-header">Color</div>
+        {COLOR_CHOICES.map((c) => (
           <button key={c} type="button" className="emp-menu-item w-full" onClick={() => save({ color: c })}>
             <span className="edb-swatch" style={{ background: `var(--block-${c}-bg)`, borderColor: `var(--block-${c}-text)` }} />
-            <span className="emp-menu-label">{COLOR_LABEL[c]}</span>
-            {opt.color === c ? <Check size={14} className="text-accent-text" aria-hidden /> : null}
+            <span className="emp-menu-label">{colorName(c)}</span>
+            {sameColor(opt.color, c) ? <Check size={14} className="text-accent-text" aria-hidden /> : null}
           </button>
         ))}
         <div className="emp-menu-sep" />
@@ -91,7 +94,7 @@ export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseI
               useSchemas.getState().patchProp(databaseId, prop.id, p);
               onDeleted?.();
             } catch (e) {
-              notify.fromError(e, "Couldn't delete the option");
+              notify.fromError(e, "Couldn’t delete the option");
             }
           }}
         >
@@ -105,25 +108,36 @@ export function OptionEditMenu({ databaseId, prop, opt, onDeleted }: { databaseI
   );
 }
 
-export function OptionPicker({ databaseId, prop, value, multi, onChange, onDone, autoFocus = true }: OptionPickerProps) {
+export function OptionPicker({ databaseId, prop, value, multi, onChange, onDone, autoFocus = true, initialQuery = '', nameOf }: OptionPickerProps) {
   const live = useSchemas((s) => s.schemas[databaseId]?.properties.find((p) => p.id === prop.id)) ?? prop;
   const options = optionsOf(live);
-  const [q, setQ] = useState('');
-  const [hi, setHi] = useState(0);
+  const said = (o: SelectOption) => (nameOf ? { ...o, name: nameOf(o) } : o);
+  const [q, setQ] = useState(initialQuery);
+  const [hi, setHi] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // At once, not in the next frame: the letters typed meanwhile went nowhere.
   useEffect(() => {
-    if (autoFocus) requestAnimationFrame(() => inputRef.current?.focus());
+    const el = inputRef.current;
+    if (!autoFocus || !el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
   }, [autoFocus]);
 
+  // In the order they are drawn (a status lists its options group by group), so the highlighted line is the one Enter takes.
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return s ? options.filter((o) => o.name.toLowerCase().includes(s)) : options;
-  }, [options, q]);
-  const exact = options.some((o) => o.name.toLowerCase() === q.trim().toLowerCase());
+    const hits = s ? options.filter((o) => said(o).name.toLowerCase().includes(s)) : options;
+    return live.type === 'status' ? STATUS_GROUPS.flatMap((g) => hits.filter((o) => (o.group ?? 'todo') === g.id)) : hits;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options, q, live.type]);
+  const exact = options.some((o) => said(o).name.toLowerCase() === q.trim().toLowerCase());
   const canCreate = q.trim().length > 0 && !exact;
   const count = filtered.length + (canCreate ? 1 : 0);
-  useEffect(() => setHi(0), [q]);
+  useEffect(() => {
+    setHi(startLine(filtered.map((o) => o.id), value, { several: multi, typed: !!q.trim() }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
 
   const toggle = (id: Id) => {
     if (multi) onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
@@ -150,8 +164,9 @@ export function OptionPicker({ databaseId, prop, value, multi, onChange, onDone,
       setHi((h) => Math.max(0, h - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (hi < filtered.length) toggle(filtered[hi].id);
-      else if (canCreate) void create();
+      if (hi >= filtered.length && canCreate) void create();
+      else if (enterOn(filtered[hi]?.id, value, multi) === 'pick') toggle(filtered[hi].id);
+      else onDone?.();
     } else if (e.key === 'Backspace' && !q && multi && value.length) {
       onChange(value.slice(0, -1));
     } else if (e.key === 'Escape') {
@@ -172,7 +187,7 @@ export function OptionPicker({ databaseId, prop, value, multi, onChange, onDone,
     <div className="edb-picker" onKeyDown={(e) => e.stopPropagation()}>
       <div className="edb-picker-input" onClick={() => inputRef.current?.focus()}>
         {selected.map((o) => (
-          <OptionTag key={o.id} opt={o} status={live.type === 'status'} onRemove={() => onChange(value.filter((x) => x !== o.id))} />
+          <OptionTag key={o.id} opt={said(o)} status={live.type === 'status'} onRemove={() => onChange(value.filter((x) => x !== o.id))} />
         ))}
         <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder={selected.length ? '' : multi ? 'Search or add options' : 'Search or create an option'} aria-label="Search options" />
       </div>
@@ -188,7 +203,7 @@ export function OptionPicker({ databaseId, prop, value, multi, onChange, onDone,
               return (
                 <div key={o.id} data-idx={i} role="option" aria-selected={on} className={cn('edb-picker-item', i === hi && 'is-hi')} onMouseEnter={() => setHi(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => toggle(o.id)}>
                   <GripVertical size={12} className="edb-grip" aria-hidden />
-                  <OptionTag opt={o} status={live.type === 'status'} />
+                  <OptionTag opt={said(o)} status={live.type === 'status'} />
                   <span className="flex-1" />
                   {on ? <Check size={14} className="text-accent-text" aria-hidden /> : null}
                   <OptionEditMenu databaseId={databaseId} prop={live} opt={o} onDeleted={() => onChange(value.filter((x) => x !== o.id))} />

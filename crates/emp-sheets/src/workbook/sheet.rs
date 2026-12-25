@@ -1,5 +1,7 @@
 //! Sheet storage: sparse cells per column, spill bookkeeping, sizes, merges, conditional formats.
 
+use super::lists::CellList;
+use super::objects::{AutoFilter, SheetChart};
 use crate::address::{Rect, SheetId};
 use crate::ast::Expr;
 use crate::value::Value;
@@ -84,7 +86,7 @@ pub struct CondFormatRule {
     /// `gt` | `lt` | `between` | `eq` | `text_contains`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
-    /// Operand values.
+    /// Operand values. Colour scales keep the style ids of their 25 steps here (interned when the rule is set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
     /// Formula (relative to the top-left cell of `rect`).
@@ -93,7 +95,7 @@ pub struct CondFormatRule {
     /// Style applied when the rule matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_id: Option<u32>,
-    /// Colours for data bars / colour scales.
+    /// Colours for data bars / colour scales, or `[fill, text]` of a highlight rule without a style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Vec<String>>,
 }
@@ -125,12 +127,20 @@ pub struct Sheet {
     pub row_heights: BTreeMap<u32, f64>,
     /// Custom column widths.
     pub col_widths: BTreeMap<u32, f64>,
+    /// Style of a column's cells that have none of their own (a format given to the whole column).
+    pub col_styles: BTreeMap<u32, u32>,
+    /// Style of a row's cells that have none of their own; it wins over the column's.
+    pub row_styles: BTreeMap<u32, u32>,
     /// Merged ranges.
     pub merges: Vec<Rect>,
     /// Conditional formats.
     pub cond_formats: Vec<CondFormatRule>,
-    /// Charts (opaque to the engine; stored for the UI and xlsx export).
-    pub charts: Vec<serde_json::Value>,
+    /// Dropdown lists on cells (see `lists.rs`).
+    pub lists: Vec<CellList>,
+    /// Charts floating over the sheet (see `objects.rs`).
+    pub charts: Vec<SheetChart>,
+    /// The sheet's filter (an autofilter), if any.
+    pub filter: Option<AutoFilter>,
 }
 
 impl Sheet {
@@ -149,15 +159,32 @@ impl Sheet {
             blocked: FxHashMap::default(),
             row_heights: BTreeMap::new(),
             col_widths: BTreeMap::new(),
+            col_styles: BTreeMap::new(),
+            row_styles: BTreeMap::new(),
             merges: Vec::new(),
             cond_formats: Vec::new(),
+            lists: Vec::new(),
             charts: Vec::new(),
+            filter: None,
         }
     }
 
     /// Stored cell.
     pub fn cell(&self, r: u32, c: u32) -> Option<&Cell> {
         self.cols.get(&c).and_then(|m| m.get(&r))
+    }
+    /// The style a cell without one of its own gets from its row or column.
+    pub fn default_style(&self, r: u32, c: u32) -> u32 {
+        self.row_styles
+            .get(&r)
+            .or_else(|| self.col_styles.get(&c))
+            .copied()
+            .unwrap_or(0)
+    }
+    /// The style a cell typed into at this position takes: its own, else its row's or column's.
+    pub fn base_style(&self, r: u32, c: u32) -> u32 {
+        self.cell(r, c)
+            .map_or_else(|| self.default_style(r, c), |x| x.style)
     }
     /// Stored cell, mutable.
     pub fn cell_mut(&mut self, r: u32, c: u32) -> Option<&mut Cell> {

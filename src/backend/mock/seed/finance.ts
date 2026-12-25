@@ -22,8 +22,10 @@ import type { KnownServices, MockCtx } from '../ctx';
 import { closeOn, instrument } from '../market';
 import { createRng, type Rng } from '../rng';
 import { TAX_DEDUCTION_CATEGORIES, type TaxDeductionCategory } from '../../taxDeductions';
+import { vaultSettings } from '../lib/settings';
+import { templates as moneyTemplates } from '../../../../crates/emp-store/lifeapps/money-hq.json';
 
-const TAX_CATEGORY_COLORS: Record<TaxDeductionCategory['key'], BlockColor> = {
+export const TAX_CATEGORY_COLORS: Record<TaxDeductionCategory['key'], BlockColor> = {
   charity: 'pink',
   medical: 'red',
   salt: 'blue',
@@ -67,7 +69,8 @@ export interface TaxSet {
   id: Id;
   instanceId: Id | null;
   rootPageId: Id | null;
-  dbs: { documents: Id; deductions: Id; payments: Id };
+  /** No estimated payments outside the United States (the Generic organizer). */
+  dbs: { documents: Id; deductions: Id; payments?: Id };
   year: number;
   createdAt: number;
 }
@@ -186,29 +189,48 @@ const CATEGORIES: CatDef[] = [
   { name: 'Side income', group: 'Income', color: 'green', target: 0, icon: 'coins' },
   { name: 'Interest earned', group: 'Income', color: 'green', target: 0, icon: 'percent' },
   { name: 'Rent', group: 'Bills', color: 'blue', target: 2150, essential: true, icon: 'home' },
-  { name: 'Utilities', group: 'Bills', color: 'blue', target: 160, essential: true, icon: 'zap' },
-  { name: 'Phone & internet', group: 'Bills', color: 'blue', target: 135, essential: true, icon: 'wifi' },
-  { name: 'Insurance', group: 'Bills', color: 'blue', target: 185, essential: true, icon: 'shield' },
-  { name: 'Subscriptions', group: 'Bills', color: 'purple', target: 85, icon: 'repeat' },
-  { name: 'Transit', group: 'Bills', color: 'blue', target: 100, essential: true, icon: 'train-front' },
+  { name: 'Utilities', group: 'Bills', color: 'purple', target: 160, essential: true, icon: 'zap' },
+  { name: 'Phone & internet', group: 'Bills', color: 'gray', target: 135, essential: true, icon: 'wifi' },
+  { name: 'Insurance', group: 'Bills', color: 'gray', target: 185, essential: true, icon: 'shield' },
+  { name: 'Subscriptions', group: 'Bills', color: 'pink', target: 85, icon: 'repeat' },
+  { name: 'Transit', group: 'Bills', color: 'purple', target: 100, essential: true, icon: 'train-front' },
   { name: 'Groceries', group: 'Everyday', color: 'green', target: 680, essential: true, icon: 'shopping-basket' },
   { name: 'Dining out', group: 'Everyday', color: 'orange', target: 320, icon: 'utensils' },
   { name: 'Fuel', group: 'Everyday', color: 'yellow', target: 150, essential: true, icon: 'fuel' },
   { name: 'Household', group: 'Everyday', color: 'brown', target: 110, icon: 'sofa' },
   { name: 'Health', group: 'Everyday', color: 'red', target: 90, essential: true, icon: 'heart-pulse' },
   { name: 'Personal care', group: 'Everyday', color: 'pink', target: 60, icon: 'scissors' },
-  { name: 'Entertainment', group: 'Fun', color: 'purple', target: 90, icon: 'clapperboard' },
-  { name: 'Shopping', group: 'Fun', color: 'pink', target: 200, icon: 'shopping-bag' },
-  { name: 'Travel', group: 'Fun', color: 'blue', target: 250, rollover: true, icon: 'plane' },
-  { name: 'Gifts', group: 'Fun', color: 'red', target: 75, rollover: true, icon: 'gift' },
+  { name: 'Entertainment', group: 'Fun', color: 'pink', target: 90, icon: 'clapperboard' },
+  { name: 'Shopping', group: 'Fun', color: 'red', target: 200, icon: 'shopping-bag' },
+  { name: 'Travel', group: 'Fun', color: 'purple', target: 250, rollover: true, icon: 'plane' },
+  { name: 'Gifts', group: 'Fun', color: 'pink', target: 75, rollover: true, icon: 'gift' },
   { name: 'Hobbies', group: 'Fun', color: 'orange', target: 60, icon: 'palette' },
-  { name: 'Emergency fund', group: 'Savings & Debt', color: 'green', target: 400, rollover: true, icon: 'life-buoy' },
+  { name: 'Emergency fund', group: 'Savings & Debt', color: 'green', target: 600, rollover: true, icon: 'life-buoy' },
   { name: 'Vacation fund', group: 'Savings & Debt', color: 'blue', target: 250, rollover: true, icon: 'palmtree' },
   { name: 'Car replacement', group: 'Savings & Debt', color: 'gray', target: 150, rollover: true, icon: 'car' },
   { name: 'Annual insurance', group: 'Savings & Debt', color: 'yellow', target: 60, rollover: true, icon: 'umbrella' },
   { name: 'Investing', group: 'Savings & Debt', color: 'purple', target: 500, icon: 'trending-up' },
   { name: 'Debt payments', group: 'Savings & Debt', color: 'red', target: 555, icon: 'landmark' },
 ];
+
+/** Group keys of money-hq.json's category rows, as this seed names them. */
+const MANIFEST_GROUPS: Record<string, CatDef['group']> = { income: 'Income', bills: 'Bills', everyday: 'Everyday', fun: 'Fun', savings_debt: 'Savings & Debt' };
+
+/**
+ * A new Money's categories, without sample data: money-hq.json's own rows, as desktop makes them. None has a target,
+ * because nobody has set one, and none has a colour (nobody chose one). Rows the manifest makes only for some answers are added with the answers' rows
+ * (features/lifeapps/mock/finance.ts), as are the 50/30/20 groups.
+ */
+function manifestCategories(): CatDef[] {
+  const rows = (moneyTemplates as { key: string; spec?: { rows?: { key: string; when?: string; icon?: string; values: Record<string, unknown> }[] } }[]).find((t) => t.key === 'categories')?.spec?.rows ?? [];
+  return rows
+    .filter((r) => !r.when)
+    .map((r) => {
+      // `{{if(answers.method == "fifty_thirty_twenty", "needs", "bills")}}`: the last name is the group otherwise.
+      const group = MANIFEST_GROUPS[/"([a-z_]+)"\)\}\}$/.exec(String(r.values.group))?.[1] ?? ''] ?? 'Everyday';
+      return { name: r.key, group, color: '', target: 0, essential: r.values.essential === true, rollover: r.values.rollover === true, icon: r.icon?.replace('lucide:', '') ?? 'circle' };
+    });
+}
 
 function moneyHqSchemas(accountsDb?: Id, categoriesDb?: Id) {
   const accounts: NewProp[] = [
@@ -268,6 +290,7 @@ export function provisionMoneyHq(ctx: MockCtx, o: ProvisionOpts): FinSet {
     { name: 'Memo', type: 'text', role: 'txn.memo' },
     { name: 'Cleared', type: 'status', role: 'txn.cleared', config: { options: [{ id: 'uncleared', name: 'Uncleared', color: 'gray', group: 'todo' }, { id: 'cleared', name: 'Cleared', color: 'blue', group: 'in_progress' }, { id: 'reconciled', name: 'Reconciled', color: 'green', group: 'complete' }] } },
     { name: 'Tags', type: 'multi_select', role: 'txn.tags', config: { options: [{ id: 'tax', name: 'Tax', color: 'yellow' }, { id: 'reimbursable', name: 'Reimbursable', color: 'blue' }, { id: 'trip', name: 'Trip', color: 'purple' }, { id: 'work', name: 'Work', color: 'gray' }] } },
+    { name: 'Receipt', type: 'files', role: 'txn.receipt' },
     { name: 'Source', type: 'select', role: 'txn.source', config: { options: [{ id: 'manual', name: 'Manual', color: 'gray' }, { id: 'import', name: 'Import', color: 'blue' }, { id: 'rule', name: 'Rule', color: 'purple' }] } },
     { name: 'Import ID', type: 'text', role: 'txn.import_id', hidden: true },
     // §16 role table: `txn.reviewed` (PROGRAMME-v3 K5). Imports write false; the review lane ticks it.
@@ -287,19 +310,20 @@ export function provisionMoneyHq(ctx: MockCtx, o: ProvisionOpts): FinSet {
     ...common,
     title: 'Recurring',
     icon: lucide('calendar-clock', 'green'),
-    description: 'Bills, subscriptions and income on a schedule. Upcoming items appear on the Money HQ dashboard.',
+    description: 'Bills, subscriptions and income on a schedule. Upcoming items appear in Money.',
     properties: [
       { name: 'Name', type: 'title' },
       { name: 'Amount', type: 'money', role: 'rec.amount', config: { currency: 'USD' } },
       { name: 'Schedule', type: 'recurrence', role: 'rec.schedule' },
       { name: 'Account', type: 'relation', role: 'rec.account', config: { targetDatabaseId: acc.db.id, limit: 'one' } },
       { name: 'Category', type: 'relation', role: 'rec.category', config: { targetDatabaseId: cat.db.id, limit: 'one' } },
-      { name: 'Kind', type: 'select', role: 'rec.kind', config: { options: [{ id: 'bill', name: 'Bill', color: 'blue' }, { id: 'subscription', name: 'Subscription', color: 'purple' }, { id: 'income', name: 'Income', color: 'green' }] } },
+      { name: 'Kind', type: 'select', role: 'rec.kind', config: { options: [{ id: 'bill', name: 'Bill', color: 'blue' }, { id: 'subscription', name: 'Subscription', color: 'purple' }, { id: 'income', name: 'Income', color: 'green' }, { id: 'transfer', name: 'Transfer', color: 'gray' }] } },
       { name: 'Autopay', type: 'checkbox', role: 'rec.autopay' },
       { name: 'Reminder days', type: 'number', role: 'rec.reminder_days' },
       { name: 'Variable', type: 'checkbox', role: 'rec.variable' },
       { name: 'Previous amount', type: 'money', role: 'rec.prev_amount', config: { currency: 'USD' } },
       { name: 'Cancel URL', type: 'url', role: 'rec.cancel_url' },
+      { name: 'To account', type: 'relation', role: 'rec.to_account', config: { targetDatabaseId: acc.db.id, limit: 'one' } },
     ],
     views: [{ name: 'All recurring', layout: 'table' }, { name: 'Calendar', layout: 'calendar' }],
   });
@@ -332,7 +356,7 @@ export function provisionMoneyHq(ctx: MockCtx, o: ProvisionOpts): FinSet {
     createdAt: now,
   };
   finSets(ctx).insert(set);
-  seedCategories(ctx, set);
+  seedCategories(ctx, set, o.sample ? CATEGORIES : manifestCategories());
   if (o.sample) seedMoneySample(ctx, set);
   return set;
 }
@@ -341,11 +365,11 @@ function roleIds(ctx: MockCtx, dbId: Id): Record<string, Id> {
   return ctx.db.table<DbRecord>('db_databases').require(dbId).roles;
 }
 
-function seedCategories(ctx: MockCtx, set: FinSet): Map<string, Id> {
+function seedCategories(ctx: MockCtx, set: FinSet, list: readonly CatDef[]): Map<string, Id> {
   const R = roleIds(ctx, set.dbs.categories);
   const primary = ctx.db.table<DbRecord>('db_databases').require(set.dbs.categories).primaryPropId;
   const ids = new Map<string, Id>();
-  for (const c of CATEGORIES) {
+  for (const c of list) {
     const r = createRow(ctx, set.dbs.categories, {
       silent: true,
       values: {
@@ -353,10 +377,10 @@ function seedCategories(ctx: MockCtx, set: FinSet): Map<string, Id> {
         [R['cat.group']]: V.sel(slugify(c.group)),
         [R['cat.essential']]: V.check(!!c.essential),
         [R['cat.rollover']]: V.check(!!c.rollover),
-        [R['cat.color']]: V.sel(c.color),
+        ...(c.color ? { [R['cat.color']]: V.sel(c.color) } : {}),
         [R['cat.icon']]: V.text(c.icon),
         [R['cat.target_type']]: V.sel(c.target > 0 ? 'monthly' : 'none'),
-        [R['cat.target']]: V.money(c.target * 100),
+        ...(c.target > 0 ? { [R['cat.target']]: V.money(c.target * 100) } : {}),
       },
     });
     ids.set(c.name, r.id);
@@ -387,6 +411,9 @@ const ACCOUNTS: AcctDef[] = [
   { key: 'auto', name: 'Auto Loan', type: 'auto_loan', institution: 'Harbor Credit Union', opening: -12_600_00, apr: 6.9, min: 345_00, onBudget: false },
   { key: 'brokerage', name: 'Brokerage', type: 'investment', institution: 'Harbor Brokerage', opening: 0, onBudget: false },
 ];
+
+/** What the demo's funds held when its budget started, seven months ago (cents). */
+const FUND_STARTS: Record<string, number> = { 'Car replacement': 1_100_00, 'Annual insurance': 120_00 };
 
 interface TxDraft {
   date: string;
@@ -519,6 +546,9 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
   for (const a of ACCOUNTS) {
     const r = createRow(ctx, set.dbs.accounts, {
       silent: true,
+      // Sample data like every row of the sample set, as desktop flags its sample accounts: "Remove sample data"
+      // takes them away with their transactions.
+      sample: true,
       values: {
         [primary(set.dbs.accounts)]: V.text(a.name),
         [A['acct.type']]: V.sel(a.type),
@@ -548,6 +578,8 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
   const uncategorised = new Set(recent.slice(-11));
   const txPrimary = primary(set.dbs.txns);
   const counters = new Map<string, number>();
+  /** Split transactions: their own category is empty, their parts have one. */
+  const splitRows = new Set<Id>();
   for (const d of drafts) {
     const created = new Date(`${d.date}T12:00:00`).getTime();
     const key = `${d.account}|${d.date}|${d.amount}|${d.payee}`;
@@ -572,6 +604,7 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
     if (d.category && !uncategorised.has(d)) values[T['txn.category']] = V.rel([catIds.get(d.category)!]);
     const row = createRow(ctx, set.dbs.txns, { values, silent: true, sample: true, createdAt: created, updatedAt: created });
     if (d.splits) {
+      splitRows.add(row.id);
       for (const s of d.splits) {
         createRow(ctx, set.dbs.txns, {
           silent: true,
@@ -631,20 +664,59 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
     },
   });
 
-  // Budget assignments: category targets each month; a few deliberate overspends come from the data itself.
-  for (let m = monthStart(start); m <= today; m = monthStart(m, 1)) {
+  // Budget assignments: category targets each month, more where a finished month went over (it was covered then); this
+  // month's overspends come from the data itself. The budget starts with the money that was in the accounts: the savings
+  // are the emergency fund, and each fund starts with what its goal had, so Budget and Goals show the same money (the
+  // fund follows the savings account to the cent).
+  const spentIn = new Map<string, number>();
+  for (const d of drafts) {
+    if (uncategorised.has(d)) continue;
+    for (const part of d.splits ?? (d.category ? [{ category: d.category, amount: d.amount }] : [])) spentIn.set(`${d.date.slice(0, 7)}|${part.category}`, (spentIn.get(`${d.date.slice(0, 7)}|${part.category}`) ?? 0) - part.amount);
+  }
+  const savingsId = acctIds.get('savings')!;
+  const savingsAt = (day: string) =>
+    ctx.db
+      .table<RowRecord>('db_rows')
+      .filter((r) => r.databaseId === set.dbs.txns && ((r.values[T['txn.account']] as { v?: Id[] } | undefined)?.v ?? [])[0] === savingsId && ((r.values[T['txn.date']] as { v?: { start: string } } | undefined)?.v?.start ?? '9') <= day)
+      .reduce((sum, r) => sum + strToCents((r.values[T['txn.amount']] as { v?: string } | undefined)?.v), ACCOUNTS.find((a) => a.key === 'savings')!.opening);
+  let savedBefore = 0;
+  let held = 0;
+  for (let m = monthStart(start), i = 0; m <= today; m = monthStart(m, 1), i++) {
+    const monthEnd = addDays(monthStart(m, 1), -1);
     for (const c of CATEGORIES) {
       if (c.group === 'Income' || c.target <= 0) continue;
       const id = catIds.get(c.name)!;
-      let amt = c.target * 100;
+      let amt = c.target * 100 + (i === 0 ? (FUND_STARTS[c.name] ?? 0) : 0);
+      if (m < monthStart(today) && !c.rollover) amt = Math.max(amt, spentIn.get(`${m.slice(0, 7)}|${c.name}`) ?? 0);
       if (c.name === 'Dining out' && m === monthStart(today)) amt = 300_00;
+      if (c.name === 'Emergency fund') {
+        const saved = savingsAt(monthEnd < today ? monthEnd : today);
+        amt = saved - savedBefore;
+        savedBefore = saved;
+      }
       budgets(ctx).put({ id: `${set.id}|${m.slice(0, 7)}|${id}`, setId: set.id, month: m.slice(0, 7), categoryId: id, assigned: amt });
+      if (c.rollover || m === monthStart(today)) held += amt - (spentIn.get(`${m.slice(0, 7)}|${c.name}`) ?? 0);
     }
+  }
+  // On the first days of a month its pay has not arrived, and a budget filled to its targets would open on "more assigned
+  // than you have": the demo's checking account then simply started with more. (To be assigned = the money on budget, less
+  // what the categories hold and what has no category yet.)
+  const onBudgetIds = new Set(ACCOUNTS.filter((a) => a.onBudget).map((a) => acctIds.get(a.key)!));
+  let free = ACCOUNTS.filter((a) => a.onBudget).reduce((sum, a) => sum + a.opening, 0) - held;
+  for (const r of ctx.db.table<RowRecord>('db_rows').filter((x) => x.databaseId === set.dbs.txns)) {
+    const linked = (role: string) => (r.values[T[role]] as { v?: Id[] } | undefined)?.v?.[0];
+    if (!onBudgetIds.has(linked('txn.account') ?? '') || linked('txn.split_parent')) continue;
+    if (linked('txn.category') || linked('txn.transfer') || splitRows.has(r.id)) free += strToCents((r.values[T['txn.amount']] as { v?: string } | undefined)?.v);
+  }
+  if (free < 0) {
+    const checking = acctIds.get('checking')!;
+    const opening = ACCOUNTS.find((a) => a.key === 'checking')!.opening + Math.ceil((400_00 - free) / 100_00) * 100_00;
+    ctx.db.table<RowRecord>('db_rows').update(checking, (r) => void (r.values[A['acct.opening']] = V.money(opening)));
   }
 
   // Recurring items (bills, subscriptions, income)
   const recP = primary(set.dbs.recurring);
-  const recur: { name: string; amount: number; rrule: string; start: string; kind: string; category: string; account: string; autopay: boolean; prev?: number; variable?: boolean; cancel?: string }[] = [
+  const recur: { name: string; amount: number; rrule: string; start: string; kind: string; category: string; account: string; autopay: boolean; prev?: number; variable?: boolean; cancel?: string; to?: string }[] = [
     { name: 'Paycheck · Acme Studio', amount: 3_084_20, rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=FR', start: '2026-01-09', kind: 'income', category: 'Paycheck', account: 'checking', autopay: true },
     { name: 'Rent · Parkside Residences', amount: -2_150_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', start: start, kind: 'bill', category: 'Rent', account: 'checking', autopay: true },
     { name: 'City Power & Light', amount: -145_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=8', start: start, kind: 'bill', category: 'Utilities', account: 'checking', autopay: true, variable: true },
@@ -656,8 +728,8 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
     { name: 'Melodia Music', amount: -10_99, rrule: 'FREQ=MONTHLY;BYMONTHDAY=9', start: start, kind: 'subscription', category: 'Subscriptions', account: 'card', autopay: true },
     { name: 'Cloudbox 2 TB', amount: -9_99, rrule: 'FREQ=MONTHLY;BYMONTHDAY=17', start: start, kind: 'subscription', category: 'Subscriptions', account: 'card', autopay: true },
     { name: 'Fitlab Gym', amount: -39_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=20', start: start, kind: 'subscription', category: 'Subscriptions', account: 'card', autopay: true },
-    { name: 'Savings transfer', amount: -600_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=2', start: start, kind: 'bill', category: 'Emergency fund', account: 'checking', autopay: true },
-    { name: 'Brokerage contribution', amount: -500_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=3', start: start, kind: 'bill', category: 'Investing', account: 'checking', autopay: true },
+    { name: 'Savings transfer', amount: -600_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=2', start: start, kind: 'transfer', category: 'Emergency fund', account: 'checking', autopay: true, to: 'savings' },
+    { name: 'Brokerage contribution', amount: -500_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=3', start: start, kind: 'transfer', category: 'Investing', account: 'checking', autopay: true, to: 'brokerage' },
     { name: 'Harbor CU auto loan', amount: -345_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=5', start: start, kind: 'bill', category: 'Car replacement', account: 'checking', autopay: true },
     { name: 'Federal Direct student loan', amount: -210_00, rrule: 'FREQ=MONTHLY;BYMONTHDAY=15', start: start, kind: 'bill', category: 'Phone & internet', account: 'checking', autopay: true },
   ];
@@ -677,6 +749,7 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
         [RR['rec.variable']]: V.check(!!r.variable),
         ...(r.prev ? { [RR['rec.prev_amount']]: V.money(r.prev) } : {}),
         ...(r.cancel ? { [RR['rec.cancel_url']]: { t: 'url', v: r.cancel } as CellValue } : {}),
+        ...(r.to ? { [RR['rec.to_account']]: V.rel([acctIds.get(r.to)!]) } : {}),
       },
     });
   }
@@ -685,7 +758,7 @@ function seedMoneySample(ctx: MockCtx, set: FinSet): void {
   const gp = primary(set.dbs.goals);
   const goalsDef: { name: string; kind: string; target: number; date?: string; saved?: number; account?: string; priority: string; icon: string }[] = [
     { name: 'Emergency fund', kind: 'emergency', target: 21_000_00, account: 'savings', priority: 'high', icon: 'life-buoy' },
-    { name: 'Lisbon & Porto, spring', kind: 'sinking', target: 3_200_00, date: monthStart(today, 6).slice(0, 8) + '15', saved: 1_340_00, priority: 'medium', icon: 'palmtree' },
+    { name: 'Lisbon & Porto, spring', kind: 'sinking', target: 3_200_00, date: monthStart(today, 6).slice(0, 8) + '15', saved: 1_750_00, priority: 'medium', icon: 'palmtree' },
     { name: 'New laptop', kind: 'sinking', target: 2_400_00, date: monthStart(today, 4).slice(0, 8) + '01', saved: 1_650_00, priority: 'medium', icon: 'laptop' },
     { name: 'Car replacement', kind: 'savings', target: 9_000_00, date: '2029-06-01', saved: 2_150_00, priority: 'low', icon: 'car' },
     { name: 'Annual insurance premium', kind: 'sinking', target: 720_00, date: monthStart(today, 2).slice(0, 8) + '10', saved: 540_00, priority: 'high', icon: 'umbrella' },
@@ -779,7 +852,39 @@ export function provisionPortfolio(ctx: MockCtx, o: ProvisionOpts): PfSet {
   const set: PfSet = { id: ctx.id(), instanceId: o.instanceId, rootPageId: o.parentId, dbs: { accounts: accounts.db.id, securities: securities.db.id, txns: txns.db.id, targets: targets.db.id }, benchmark: 'EMP500:INDEX', createdAt: now };
   pfSets(ctx).insert(set);
   if (o.sample) seedPortfolioSample(ctx, set);
+  // Desktop makes the setup's accounts with or without sample data; the demo seed's curated accounts stand in for
+  // its own answers.
+  if (!(o.sample && ctx.seeding)) addSetupAccounts(ctx, set);
   return set;
+}
+
+/**
+ * portfolio.json's `inv_accounts` rows: one account per setup answer (`answers.accounts`), as desktop makes them.
+ * "Basis method" stays empty, so the account uses the method chosen in setup (r3-fin-basis). With sample data, a
+ * sample account of the same name stands for the answer's account (no two "Roth IRA" rows).
+ */
+function addSetupAccounts(ctx: MockCtx, set: PfSet): void {
+  const inst = set.instanceId ? ctx.services.get<{ get(id: Id): { answers?: Record<string, unknown> } | undefined }>('lifeapp.api')?.get(set.instanceId) : undefined;
+  const answered = inst?.answers?.accounts;
+  const list = Array.isArray(answered) ? (answered as Record<string, unknown>[]) : [];
+  const A = roleIds(ctx, set.dbs.accounts);
+  const P = ctx.db.table<DbRecord>('db_databases').require(set.dbs.accounts).primaryPropId;
+  const str = (v: unknown, d: string) => (typeof v === 'string' && v.trim() ? v.trim() : d);
+  const titleOf = (r: RowRecord) => {
+    const v = r.values[P] as { t?: string; v?: { text?: string }[] } | undefined;
+    return v?.t === 'text' && Array.isArray(v.v) ? v.v.map((x) => x.text ?? '').join('') : '';
+  };
+  const taken = new Set(ctx.db.table<RowRecord>('db_rows').filter((r) => r.databaseId === set.dbs.accounts && !r.deletedAt).map((r) => titleOf(r).trim().toLowerCase()));
+  for (const a of list) {
+    if (!a || typeof a !== 'object') continue;
+    const name = str(a.name, 'Account');
+    if (taken.has(name.toLowerCase())) continue;
+    taken.add(name.toLowerCase());
+    createRow(ctx, set.dbs.accounts, {
+      silent: true,
+      values: { [P]: V.text(name), [A['iacct.broker']]: V.text(str(a.broker, '')), [A['iacct.type']]: V.sel(str(a.type, 'taxable')), [A['iacct.tax']]: V.sel(str(a.taxTreatment, 'taxable')), [A['iacct.currency']]: V.text(str(a.currency, 'USD')) },
+    });
+  }
 }
 
 function labelOf(id: string): string {
@@ -805,7 +910,7 @@ function seedPortfolioSample(ctx: MockCtx, set: PfSet): void {
   ];
   const acctId = new Map<string, Id>();
   for (const a of accts) {
-    const r = createRow(ctx, set.dbs.accounts, { silent: true, sample: true, values: { [P(set.dbs.accounts)]: V.text(a.name), [A['iacct.broker']]: V.text(a.broker), [A['iacct.type']]: V.sel(a.type), [A['iacct.tax']]: V.sel(a.tax), [A['iacct.basis']]: V.sel('fifo'), [A['iacct.currency']]: V.text('USD') } });
+    const r = createRow(ctx, set.dbs.accounts, { silent: true, sample: true, values: { [P(set.dbs.accounts)]: V.text(a.name), [A['iacct.broker']]: V.text(a.broker), [A['iacct.type']]: V.sel(a.type), [A['iacct.tax']]: V.sel(a.tax), [A['iacct.currency']]: V.text('USD') } });
     acctId.set(a.key, r.id);
   }
   const held = ['AXIS:ARCX', 'TERRA:ARCX', 'MERI:ARCX', 'LEDG:ARCX', 'BRIX:XNYS', 'EMPX:XNAS', 'NOVA:XNAS', 'BTC:CRYPTO'];
@@ -902,11 +1007,11 @@ function seedPortfolioSample(ctx: MockCtx, set: PfSet): void {
         if (q <= 0.0001) continue;
         const amount = Math.round(q * priceOn(key, day) * (i.divYield / 4) * 100) / 100;
         if (amount < 0.5) continue;
-        divs.push({ date: day, type: 'dividend', sec: key, amount, account: a.key, desc: `${i.ticker} dividend` });
+        // One row per payout: a reinvested one is the dividend and the shares it bought together, as Rust reads it.
         if (a.key === 'k401') {
           const price = priceOn(key, day);
-          divs.push({ date: day, type: 'reinvest', sec: key, qty: Math.floor((amount / price) * 10_000) / 10_000, price, amount: -amount, account: a.key, desc: `Reinvest ${i.ticker}` });
-        }
+          divs.push({ date: day, type: 'reinvest', sec: key, qty: Math.floor((amount / price) * 10_000) / 10_000, price, amount, account: a.key, desc: `Reinvest ${i.ticker}` });
+        } else divs.push({ date: day, type: 'dividend', sec: key, amount, account: a.key, desc: `${i.ticker} dividend` });
       }
     }
   }
@@ -938,7 +1043,7 @@ function seedPortfolioSample(ctx: MockCtx, set: PfSet): void {
 
 // ───────────────────────────────────────────────────────────────────────────── Tax Organizer
 
-export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number }): TaxSet {
+export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number; country?: string }): TaxSet {
   const existing = o.instanceId ? taxSets(ctx).find((s) => s.instanceId === o.instanceId) : undefined;
   if (existing) return existing;
   const now = ctx.clock.now();
@@ -946,11 +1051,17 @@ export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number })
   const year = o.year ?? (today.slice(5) < '04-16' ? Number(today.slice(0, 4)) - 1 : Number(today.slice(0, 4)));
   const ws = o.workspaceId ?? ctx.workspaceId();
   const common = { workspaceId: ws, parentId: o.parentId, appInstanceId: o.instanceId ?? undefined, createdAt: now - 120 * DAY, silent: true };
+  // Outside the United States Taxes is the Generic organizer, as on desktop (tax-organizer.json `when`, r3-x-taxseed):
+  // plain titles, no US pack wording, no US-only deduction categories, no Estimated payments table, amounts in the
+  // workspace currency and sample rows without US forms.
+  const us = (o.country ?? 'US').toUpperCase() === 'US';
+  const currency = us ? 'USD' : vaultSettings(ctx).baseCurrency || 'USD';
+  const titled = (t: string) => (us ? `Tax ${year} · ${t}` : t);
   const docs = createDatabase(ctx, {
     ...common,
-    title: `Tax ${year} · Document checklist`,
+    title: titled('Document checklist'),
     icon: lucide('folder-check', 'yellow'),
-    description: 'Generated from the US pack and your answers. Status moves Expected → Received → Reviewed → Sent to preparer.',
+    description: us ? 'Generated from the US pack and your answers. Status moves Expected → Received → Reviewed → Sent to preparer.' : 'Every form you expect, when it should arrive, and where it is.',
     properties: [
       { name: 'Document', type: 'title', role: 'taxdoc.name' },
       { name: 'Issuer', type: 'text', role: 'taxdoc.issuer' },
@@ -962,16 +1073,18 @@ export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number })
     ],
     views: [{ name: 'Checklist', layout: 'table' }, { name: 'By status', layout: 'board' }],
   });
+  // The same keys and names as the desktop manifest (`TAX_DEDUCTION_CATEGORIES`, held by the parity test); the US-only
+  // ones (State & local taxes, HSA, Traditional IRA: tax-organizer.json options with `when`) only in the US.
+  const US_ONLY: readonly string[] = ['salt', 'hsa', 'ira'];
   const deductions = createDatabase(ctx, {
     ...common,
-    title: `Tax ${year} · Deductions & credits`,
+    title: titled('Deductions & credits'),
     icon: lucide('hand-coins', 'yellow'),
     properties: [
       { name: 'Description', type: 'title', role: 'taxded.desc' },
       { name: 'Date', type: 'date', role: 'taxded.date' },
-      // The same keys and names as the desktop manifest (`TAX_DEDUCTION_CATEGORIES`, held by the parity test).
-      { name: 'Category', type: 'select', role: 'taxded.category', config: { options: TAX_DEDUCTION_CATEGORIES.map((c) => ({ id: c.key, name: c.name, color: TAX_CATEGORY_COLORS[c.key] })) } },
-      { name: 'Amount', type: 'money', role: 'taxded.amount', config: { currency: 'USD' } },
+      { name: 'Category', type: 'select', role: 'taxded.category', config: { options: TAX_DEDUCTION_CATEGORIES.filter((c) => us || !US_ONLY.includes(c.key)).map((c) => ({ id: c.key, name: c.name, color: TAX_CATEGORY_COLORS[c.key] })) } },
+      { name: 'Amount', type: 'money', role: 'taxded.amount', config: { currency } },
       // A fraction (1 = 100%), as on desktop.
       { name: 'Deductible %', type: 'number', role: 'taxded.pct', config: { format: 'percent' } },
       { name: 'Payee', type: 'text', role: 'taxded.payee' },
@@ -979,22 +1092,51 @@ export function provisionTax(ctx: MockCtx, o: ProvisionOpts & { year?: number })
       { name: 'Tax year', type: 'number', role: 'taxded.year' },
     ],
   });
-  const payments = createDatabase(ctx, {
-    ...common,
-    title: `Tax ${year} · Estimated payments`,
-    icon: lucide('calendar-check', 'yellow'),
-    properties: [
-      { name: 'Period', type: 'title', role: 'taxpay.period' },
-      { name: 'Due date', type: 'date', role: 'taxpay.due' },
-      { name: 'Paid amount', type: 'money', role: 'taxpay.amount', config: { currency: 'USD' } },
-      { name: 'Paid date', type: 'date', role: 'taxpay.date' },
-      { name: 'Method', type: 'select', role: 'taxpay.method', config: { options: [{ id: 'direct_pay', name: 'IRS Direct Pay', color: 'blue' }, { id: 'eftps', name: 'EFTPS', color: 'purple' }, { id: 'check', name: 'Check', color: 'gray' }] } },
-    ],
-  });
-  const set: TaxSet = { id: ctx.id(), instanceId: o.instanceId, rootPageId: o.parentId, dbs: { documents: docs.db.id, deductions: deductions.db.id, payments: payments.db.id }, year, createdAt: now };
+  const payments = us
+    ? createDatabase(ctx, {
+        ...common,
+        title: titled('Estimated payments'),
+        icon: lucide('calendar-check', 'yellow'),
+        properties: [
+          { name: 'Period', type: 'title', role: 'taxpay.period' },
+          { name: 'Due date', type: 'date', role: 'taxpay.due' },
+          { name: 'Paid amount', type: 'money', role: 'taxpay.amount', config: { currency: 'USD' } },
+          { name: 'Paid date', type: 'date', role: 'taxpay.date' },
+          { name: 'Method', type: 'select', role: 'taxpay.method', config: { options: [{ id: 'direct_pay', name: 'IRS Direct Pay', color: 'blue' }, { id: 'eftps', name: 'EFTPS', color: 'purple' }, { id: 'check', name: 'Check', color: 'gray' }] } },
+        ],
+      })
+    : null;
+  const set: TaxSet = { id: ctx.id(), instanceId: o.instanceId, rootPageId: o.parentId, dbs: { documents: docs.db.id, deductions: deductions.db.id, ...(payments ? { payments: payments.db.id } : {}) }, year, createdAt: now };
   taxSets(ctx).insert(set);
-  if (o.sample) seedTaxSample(ctx, set);
+  if (o.sample) (us ? seedTaxSample : seedGenericTaxSample)(ctx, set);
   return set;
+}
+
+/**
+ * Sample rows of the Generic organizer outside the United States, as crates/emp-store's sample generator makes them
+ * (two documents, two deductions; its two sample deadlines go on the app's Deadlines table): no W-2, 1099s or HSA.
+ */
+function seedGenericTaxSample(ctx: MockCtx, set: TaxSet): void {
+  const dbs = ctx.db.table<DbRecord>('db_databases');
+  const P = (id: Id) => dbs.require(id).primaryPropId;
+  const D = roleIds(ctx, set.dbs.documents);
+  const X = roleIds(ctx, set.dbs.deductions);
+  const day = (n: number) => ctx.clock.today(ctx.clock.now() + n * DAY);
+  const docs: [string, string, string, string, string?][] = [
+    ['Income statement from your employer', 'Former employer', day(-30), 'expected'],
+    ['Bank interest statement', 'Sample Bank', day(-40), 'received', 'Interest 212'],
+  ];
+  for (const [doc, issuer, by, status, summary] of docs) {
+    createRow(ctx, set.dbs.documents, { silent: true, sample: true, values: { [P(set.dbs.documents)]: V.text(doc), [D['taxdoc.issuer']]: V.text(issuer), [D['taxdoc.for']]: V.text('self'), [D['taxdoc.expected']]: V.date(by), [D['taxdoc.status']]: V.status(status), ...(summary ? { [D['taxdoc.summary']]: V.text(summary) } : {}) } });
+  }
+  const ded: [string, string, string, number][] = [
+    ['Laptop for client work', day(-60), 'business', 1_240_00],
+    ['Food bank donation', day(-20), 'charity', 300_00],
+  ];
+  const currency = vaultSettings(ctx).baseCurrency || 'USD';
+  for (const [desc, date, cat, amt] of ded) {
+    createRow(ctx, set.dbs.deductions, { silent: true, sample: true, values: { [P(set.dbs.deductions)]: V.text(desc), [X['taxded.date']]: V.date(date), [X['taxded.category']]: V.sel(cat), [X['taxded.amount']]: V.money(amt, currency), [X['taxded.pct']]: V.num(1) } });
+  }
 }
 
 function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
@@ -1002,7 +1144,8 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
   const P = (id: Id) => dbs.require(id).primaryPropId;
   const D = roleIds(ctx, set.dbs.documents);
   const X = roleIds(ctx, set.dbs.deductions);
-  const Q = roleIds(ctx, set.dbs.payments);
+  const payDb = set.dbs.payments;
+  const Q = payDb ? roleIds(ctx, payDb) : {};
   const y = set.year;
   const next = y + 1;
   const docs: [string, string, string, string, string, string?][] = [
@@ -1014,7 +1157,8 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
     ['1098-E', 'Federal Direct', 'Student loan interest', `${next}-01-31`, 'expected'],
     ['5498', 'Harbor Brokerage', 'Roth IRA contributions', `${next}-05-31`, 'expected'],
     ['1099-K', 'Ledgerline Exchange', 'Crypto platform activity', `${next}-01-31`, 'na', 'Below reporting threshold'],
-    [`Prior-year return (${y - 1})`, 'Self', 'Safe-harbor amounts', `${y}-04-15`, 'reviewed', 'AGI and total tax for safe harbor'],
+    // tax-organizer.json's `prior-return` row, named as desktop names it (a setup's answer row of this name stands for it).
+    ['Last year’s tax return', 'Self', 'Safe-harbor amounts', `${y}-04-15`, 'reviewed', 'AGI and total tax for safe harbor'],
   ];
   for (const [doc, issuer, purpose, by, status, notes] of docs) {
     createRow(ctx, set.dbs.documents, { silent: true, sample: true, values: { [P(set.dbs.documents)]: V.text(doc), [D['taxdoc.issuer']]: V.text(issuer), [D['taxdoc.for']]: V.text(purpose), [D['taxdoc.expected']]: V.date(by), [D['taxdoc.status']]: V.status(status), ...(notes ? { [D['taxdoc.notes']]: V.text(notes) } : {}) } });
@@ -1040,11 +1184,14 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
     ['Q3', `${y}-09-15`, 900_00, `${y}-09-14`],
     ['Q4', `${next}-01-15`, null, null],
   ];
-  for (const [period, due, amt, paid] of pays) {
-    createRow(ctx, set.dbs.payments, { silent: true, sample: true, values: { [P(set.dbs.payments)]: V.text(period), [Q['taxpay.due']]: V.date(due), ...(amt ? { [Q['taxpay.amount']]: V.money(amt), [Q['taxpay.method']]: V.sel('direct_pay') } : {}), ...(paid ? { [Q['taxpay.date']]: V.date(paid) } : {}) } });
+  for (const [period, due, amt, paid] of payDb ? pays : []) {
+    createRow(ctx, payDb as Id, { silent: true, sample: true, values: { [P(payDb as Id)]: V.text(period), [Q['taxpay.due']]: V.date(due), ...(amt ? { [Q['taxpay.amount']]: V.money(amt), [Q['taxpay.method']]: V.sel('direct_pay') } : {}), ...(paid ? { [Q['taxpay.date']]: V.date(paid) } : {}) } });
   }
-  // Household profile (wizard answers) used by the estimator; editable in the hub.
-  kvWrite(ctx, 'ui.tax', 'profile', {
+  // The demo's household profile (what its wizard answers say, plus the incomes the estimator works from), kept as
+  // the hub keeps an app's own profile: `profile:<instance>`. Only the demo seed writes one: desktop's sample data
+  // writes no profile, so a Taxes set up with sample data opens on its own answers, as on desktop.
+  if (!ctx.seeding || ctx.seedKind !== 'demo' || !set.instanceId) return;
+  kvWrite(ctx, 'ui.tax', `profile:${set.instanceId}`, {
     v: 1,
     packId: `us-federal-${y}`,
     year: y,
@@ -1053,8 +1200,8 @@ function seedTaxSample(ctx: MockCtx, set: TaxSet): void {
     age65OrBlind: 0,
     incomes: [
       { kind: 'wages', amount: '112400', source: 'W-2 · Acme Studio (projected)' },
-      { kind: 'self_employment', amount: '11850', source: 'Money HQ · Side income (net of expenses)' },
-      { kind: 'interest', amount: '585', source: 'Money HQ · Interest earned' },
+      { kind: 'self_employment', amount: '11850', source: 'Money · Side income (net of expenses)' },
+      { kind: 'interest', amount: '585', source: 'Money · Interest earned' },
     ],
     adjustments: [{ kind: 'hsa', amount: '2400' }],
     deductions: 'auto',
@@ -1156,6 +1303,9 @@ export function seed(ctx: MockCtx): void {
   ctx.seedRefs.set('finance.instance.moneyHq', money.instanceId);
   ctx.seedRefs.set('finance.instance.portfolio', pf.instanceId);
   ctx.seedRefs.set('finance.instance.tax', tax.instanceId);
+  // Portfolio's Lots database holds the sample's open lots from the start, as desktop's upkeep fills it right after
+  // setup (the last seed step, so no seeded id moves).
+  ctx.services.get<(c: MockCtx) => void>('portfolio.syncAllLots')?.(ctx);
   ctx.pages.emitTree(ws, [money.rootPageId, pf.rootPageId, tax.rootPageId]);
 }
 

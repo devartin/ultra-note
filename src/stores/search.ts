@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import { api, latestRequest } from '@/backend';
 import type { Id, SearchFilters, SearchHit } from '@/backend/types';
+import { useWorkspace } from './workspace';
 
 interface SearchState {
   query: string;
@@ -27,8 +28,17 @@ interface SearchState {
   addRecent(q: string): void;
   recordOpen(id: Id): void;
   setIndexReady(ready: boolean, docs?: number): void;
-  load(): Promise<void>;
+  /**
+   * Recent queries and open frequency, and (unless `status: false`) the index status. Asking the status starts the
+   * vault's deferred post-unlock jobs at once (the index build: Rust's `search_status`), so the shell's boot leaves it
+   * out: those jobs wait for the first screen's quiet spell instead of competing with Home's first render and Money's
+   * ledger warm-up; `search:ready` and the palette's own load bring the status.
+   */
+  load(opts?: { status?: boolean }): Promise<void>;
 }
+
+/** Search stays in the open workspace (events from Google and imported calendars belong to all of them). */
+const here = (): Id | undefined => useWorkspace.getState().workspace?.id;
 
 const DEBOUNCE_MS = 60;
 const RECENT_MAX = 8;
@@ -63,7 +73,7 @@ export const useSearch = create<SearchState>()((set, get) => ({
       timer = null;
       const reqId = latest.next();
       try {
-        const res = await api.search.query({ q, filters, limit, reqId });
+        const res = await api.search.query({ q, filters, workspaceId: here(), limit, reqId });
         if (!latest.isLatest(res.reqId)) return;
         set({ hits: res.hits, loading: false, indexReady: res.indexReady, tookMs: res.tookMs, error: null });
       } catch (e) {
@@ -74,7 +84,7 @@ export const useSearch = create<SearchState>()((set, get) => ({
   },
 
   async query1(q, filters, limit = 10) {
-    const res = await api.search.query({ q, filters, limit, reqId: 0 });
+    const res = await api.search.query({ q, filters, workspaceId: here(), limit, reqId: 0 });
     return res.hits;
   },
 
@@ -106,16 +116,25 @@ export const useSearch = create<SearchState>()((set, get) => ({
 
   setIndexReady: (ready, docs) => set((s) => ({ indexReady: ready, docs: docs ?? s.docs })),
 
-  async load() {
+  async load(opts) {
     try {
+      const s0 = get();
       const [kv, status] = await Promise.all([
         api.kv.getMany({ ns: 'ui.search', keys: ['recent', 'frequency'] }),
-        api.search.status(),
+        opts?.status === false ? { ready: s0.indexReady, docs: s0.docs } : api.search.status(),
       ]);
       const recent = Array.isArray(kv.recent) ? (kv.recent as unknown[]).filter((x): x is string => typeof x === 'string') : [];
       const frequency =
         kv.frequency && typeof kv.frequency === 'object' ? (kv.frequency as Record<string, number>) : {};
-      set({ recent, frequency, indexReady: status.ready, docs: status.docs });
+      // The palette reloads this each time it opens: an unchanged answer keeps the same objects, so the open palette
+      // does not render its list again in the middle of its entrance (MOT-13).
+      const s = get();
+      const same =
+        s.indexReady === status.ready &&
+        s.docs === status.docs &&
+        JSON.stringify(s.recent) === JSON.stringify(recent) &&
+        JSON.stringify(s.frequency) === JSON.stringify(frequency);
+      if (!same) set({ recent, frequency, indexReady: status.ready, docs: status.docs });
     } catch {
       /* defaults */
     }

@@ -1,11 +1,11 @@
 name: Bug report
-description: Something in Ultra Note doesn't work as expected.
+description: Something in Ultranote doesn't work as expected.
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. Please don't include personal data, passwords, recovery phrases or real financial details.
+        Thanks for reporting. Please don't include personal data, passwords, recovery keys or real financial details.
         Security problems go through [private reporting](https://github.com/devartin/ultra-note/security/advisories/new) instead.
   - type: textarea
     id: what-happened
@@ -27,9 +27,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Ultra Note version
+      label: Ultranote version
       description: The release you downloaded, or the commit you built from.
-      placeholder: "0.3.0"
+      placeholder: "1.0.0"
     validations:
       required: true
   - type: dropdown
@@ -49,9 +49,9 @@ body:
       label: OS version
       placeholder: "macOS 15.2, Windows 11 24H2, Ubuntu 24.04 …"
   - type: dropdown
-    id: vault
+    id: encrypted
     attributes:
-      label: Is vault encryption on?
+      label: Is the workspace locked with a password (encrypted)?
       options:
         - "Yes"
         - "No"

@@ -205,11 +205,14 @@ fn reimport_dedupes_and_pairs_transfers() {
         learner: &learner,
         other_accounts: &others,
         owned_accounts: &owned,
+        category_named: &|_| None,
+        file_category: &|_| None,
+        merchant_edits: &emp_finance::merchants::Edits::new(),
     };
     let first = preview(&rows, &cx);
     assert_eq!(first.duplicates, 0);
     assert_eq!(first.rows[2].transfer_pair.as_deref(), Some("sav0"));
-    assert_eq!(first.rows[3].payee, "Wholefds Mkt");
+    assert_eq!(first.rows[3].payee, "Whole Foods");
     // Commit, then import the same file again: every row is an exact duplicate.
     let existing: Vec<Existing> = first
         .rows

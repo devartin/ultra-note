@@ -7,7 +7,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '@/backend';
 import type { Id, TipTapDoc, VersionMeta } from '@/backend/types';
 import { cn } from '@/lib/cn';
-import { formatBytes } from '@/lib/format';
 import { formatDayLabel, formatTime } from '@/lib/dates';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
@@ -24,7 +23,7 @@ const REASON: Record<string, string> = {
   pre_import: 'Before import',
   pre_bulk: 'Before a big change',
   pre_migration: 'Before an update',
-  pre_lifeapp: 'Before a life-app change',
+  pre_lifeapp: 'Before an app change',
 };
 
 export interface HistoryDrawerProps {
@@ -52,7 +51,7 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
       setVersions(list);
       setSelected((s) => s ?? list[0]?.id ?? null);
     } catch (e) {
-      notify.fromError(e, "Couldn't load the history");
+      notify.fromError(e, "Couldn’t load the history");
       setVersions([]);
     }
   };
@@ -114,7 +113,7 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
                 await reload();
                 setSelected(v.id);
               } catch (err) {
-                notify.fromError(err, "Couldn't save a version");
+                notify.fromError(err, "Couldn’t save a version");
               } finally {
                 setBusy(null);
               }
@@ -125,11 +124,10 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
               Save version
             </Button>
           </form>
-          <Button
+          {current ? <Button
             size="sm"
             variant="primary"
             icon={RotateCcw}
-            disabled={!current}
             loading={busy === 'restore'}
             onClick={async () => {
               if (!current) return;
@@ -142,28 +140,28 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
                 notify.success(`Restored the version from ${formatDayLabel(current.createdAt)} ${formatTime(current.createdAt)}`);
                 onOpenChange(false);
               } catch (err) {
-                notify.fromError(err, "Couldn't restore that version");
+                notify.fromError(err, "Couldn’t restore that version");
               } finally {
                 setBusy(null);
               }
             }}
           >
             Restore this version
-          </Button>
+          </Button> : null}
         </div>
       }
     >
-      <div className="emp-history">
+      <div className="emp-history" data-empty={versions && !versions.length ? '' : undefined}>
         <div className="emp-history-list" role="listbox" aria-label="Versions">
           {versions === null ? (
             Array.from({ length: 6 }, (_, i) => <Skeleton key={i} height={44} radius={6} className="mb-1.5" />)
           ) : !versions.length ? (
-            <EmptyState icon={History} title="No versions yet" body="Ultra Note keeps a version every 10 minutes while you edit, and whenever you save one." />
+            <EmptyState icon={History} title="No versions yet" body="Ultranote keeps a version every 10 minutes while you edit, and whenever you save one." />
           ) : (
             groups.map((g) => (
               <div key={g.day} className="emp-history-group">
                 <div className="emp-menu-header">{g.day}</div>
-                {g.items.map((v, i) => (
+                {g.items.map((v) => (
                   <button
                     key={v.id}
                     type="button"
@@ -176,11 +174,8 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
                     <span className="emp-history-time">{formatTime(v.createdAt)}</span>
                     <span className="emp-history-meta">
                       <span className="emp-history-reason">{v.label || REASON[v.reason] || 'Version'}</span>
-                      <span className="emp-history-size">
-                        {v.label ? `${REASON[v.reason] ?? 'Version'} · ` : ''}
-                        {formatBytes(v.size)}
-                        {g === groups[0] && i === 0 ? ' · latest' : ''}
-                      </span>
+                      {/* No byte sizes or "latest" tag (ED-N13): the newest version is not the page as it is now. */}
+                      {v.label ? <span className="emp-history-size">{REASON[v.reason] ?? 'Version'}</span> : null}
                     </span>
                   </button>
                 ))}
@@ -203,7 +198,7 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
           ) : (
             <div className="emp-history-none">
               <History size={20} />
-              <span>{versions && !versions.length ? 'Save a version to keep a snapshot you can come back to.' : 'Select a version to preview it.'}</span>
+              <span>Select a version to see it here.</span>
             </div>
           )}
         </div>

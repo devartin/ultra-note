@@ -4,7 +4,7 @@
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
-import type { CommandName } from './contract';
+import type { AnyCommandName } from './contract';
 import { toBackendError } from './errors';
 import type { Transport, Unlisten } from './facade';
 import type { EventMap, EventName } from './types';
@@ -38,7 +38,7 @@ async function invokeRawAsset(req: Record<string, unknown>): Promise<unknown> {
 export function createTauriTransport(): Transport {
   return {
     kind: 'tauri',
-    async call(command: CommandName, req: Record<string, unknown>) {
+    async call(command: AnyCommandName, req: Record<string, unknown>) {
       try {
         if (command === 'asset_import_bytes') return await invokeRawAsset(req);
         return await invoke(command, { req: withChannels(req) });

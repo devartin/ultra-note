@@ -1,8 +1,13 @@
 /**
  * Privacy (§13.1, §9.23): hide-numbers mirrored to `html[data-privacy]`, blur-when-inactive mirrored to
  * `html[data-inactive-blur]` (the stylesheet applies the 12px/160ms blur), and sensitive clipboard writes that clear
- * themselves after `clipboardClearSeconds` if the clipboard still holds them (compared by SHA-256).
+ * themselves after `clipboardClearSeconds` if the clipboard still holds them (compared by SHA-256). On the desktop Rust
+ * copies and clears (`clipboard_copy_secret`): a web page may not touch the clipboard without a click, so a timer here
+ * would fail without a word.
  */
+import { api } from '@/backend';
+import { isPhone } from '@/lib/phone';
+import { isTauri } from '@/lib/platform';
 import { create } from 'zustand';
 import { markTried } from './checklist';
 import { useSettings } from './settings';
@@ -60,8 +65,13 @@ export const usePrivacy = create<PrivacyState>()((set, get) => ({
   },
 
   async copySensitive(text) {
+    if (isTauri && !isPhone) {
+      const { seconds } = await api.clipboard.copySecret({ text });
+      notify.clipboard(seconds, () => void get().clearClipboard());
+      return;
+    }
     if (typeof navigator === 'undefined' || !navigator.clipboard) {
-      notify.error("Couldn't copy", { description: 'Clipboard access is not available here.' });
+      notify.error("Couldn’t copy", { description: 'Clipboard access isn’t available here.' });
       return;
     }
     await navigator.clipboard.writeText(text);
@@ -73,6 +83,10 @@ export const usePrivacy = create<PrivacyState>()((set, get) => ({
   },
 
   async clearClipboard() {
+    if (isTauri && !isPhone) {
+      await api.clipboard.clearSecret({}).catch(() => undefined);
+      return;
+    }
     if (clearTimer) {
       clearTimeout(clearTimer);
       clearTimer = null;

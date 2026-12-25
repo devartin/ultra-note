@@ -28,7 +28,7 @@ use super::{
     Bar, BarInterval, Bars, Capability, Dividend, FxRates, ProviderInfo, ProviderSymbols, Quote,
     SearchResult, Symbol, date_to_millis,
 };
-use crate::error::{IntegrationError, Result};
+use crate::error::{ErrorCode, IntegrationError, Result};
 use crate::netguard::NetGuard;
 use crate::secret::SecretString;
 
@@ -107,9 +107,85 @@ pub struct ProviderTest {
     pub ok: bool,
     /// Round trip.
     pub latency_ms: u64,
-    /// Error message.
+    /// What went wrong, in plain words for the person reading it ([`plain_test_error`]); never a raw transport
+    /// error (EE-29).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The kind of failure: `AUTH_REQUIRED` when the provider refused the key, `OFFLINE`, `NETWORK`,
+    /// `RATE_LIMITED`, `QUOTA`, `UNSUPPORTED` (no key yet) or `PROVIDER`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<ErrorCode>,
+}
+
+impl ProviderTest {
+    fn from_result(name: &str, latency_ms: u64, r: Result<()>) -> Self {
+        match r {
+            Ok(()) => ProviderTest {
+                ok: true,
+                latency_ms,
+                error: None,
+                code: None,
+            },
+            Err(e) => ProviderTest {
+                ok: false,
+                latency_ms,
+                code: Some(test_error_code(&e)),
+                error: Some(plain_test_error(name, &e)),
+            },
+        }
+    }
+}
+
+/// Whether a provider refused the key itself (HTTP 401 or 403), as opposed to not being reachable.
+#[must_use]
+pub fn is_key_rejection(e: &IntegrationError) -> bool {
+    matches!(
+        e,
+        IntegrationError::AuthRequired
+            | IntegrationError::Http {
+                status: 401 | 403,
+                ..
+            }
+    )
+}
+
+fn test_error_code(e: &IntegrationError) -> ErrorCode {
+    if is_key_rejection(e) {
+        ErrorCode::AuthRequired
+    } else {
+        e.code()
+    }
+}
+
+/// A failed provider check in plain words (EE-29): what happened and what to do, never the transport error.
+#[must_use]
+pub fn plain_test_error(name: &str, e: &IntegrationError) -> String {
+    use IntegrationError as E;
+    if is_key_rejection(e) {
+        return format!(
+            "{name} didn’t accept the key. Check that you copied all of it, then save it again."
+        );
+    }
+    match e {
+        E::Offline => "Offline mode is on, so nothing was sent. You can turn it off in Settings, Privacy & security."
+            .to_owned(),
+        E::Network(_)
+        | E::Timeout
+        | E::BlockedAddress { .. }
+        | E::TooManyRedirects
+        | E::InsecureUrl(_)
+        | E::HostNotAllowed { .. } => {
+            format!("Couldn’t reach {name}. Check your internet connection and try again.")
+        }
+        E::CircuitOpen { .. } => {
+            format!("{name} failed several times in a row, so Ultranote is waiting a few minutes before asking again.")
+        }
+        E::RateLimited { .. } | E::Quota(_) => {
+            format!("{name} is limiting requests right now. Try again in a few minutes.")
+        }
+        E::Unsupported(_) => format!("Add a {name} key first."),
+        _ => format!("{name} answered, but not with prices Ultranote could read. Try again later."),
+    }
 }
 
 /// A daily/weekly/monthly series with hygiene results.
@@ -302,7 +378,7 @@ impl MarketRouter {
         Ok(self.info(&p))
     }
 
-    /// `market_provider_test`.
+    /// `market_provider_test`: one real request with the provider's current key.
     pub async fn test(&self, id: &str) -> Result<ProviderTest> {
         let p = self
             .provider(id)
@@ -310,11 +386,23 @@ impl MarketRouter {
         let started = Instant::now();
         let r = p.ping().await;
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        Ok(ProviderTest {
-            ok: r.is_ok(),
-            latency_ms,
-            error: r.err().map(|e| e.to_string()),
-        })
+        Ok(ProviderTest::from_result(p.meta().name, latency_ms, r))
+    }
+
+    /// Checks `key` with one real request through a separate instance of the provider, so the key in use stays
+    /// as it is until the caller decides to keep the new one. `code` is `AUTH_REQUIRED` when the provider refused
+    /// the key; other failures (offline, unreachable, rate limited) mean the key could not be checked.
+    pub async fn check_key(&self, id: &str, key: SecretString) -> Result<ProviderTest> {
+        let p = self
+            .provider(id)
+            .ok_or_else(|| IntegrationError::NotFound(format!("provider `{id}`")))?;
+        let candidate = p.with_key(key).ok_or_else(|| {
+            IntegrationError::Unsupported(format!("{} doesn’t use a key", p.meta().name))
+        })?;
+        let started = Instant::now();
+        let r = candidate.ping().await;
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(ProviderTest::from_result(p.meta().name, latency_ms, r))
     }
 
     fn eligible(&self, chain: &[String], cap: Capability) -> Vec<Arc<dyn MarketProvider>> {
@@ -330,6 +418,41 @@ impl MarketRouter {
     pub fn cached_quote(&self, key: &str) -> Option<(Quote, bool)> {
         self.quotes
             .get(key, self.clock.now(), self.config.quote_ttl)
+            .map(|(q, fresh)| (self.in_session(q), fresh))
+    }
+
+    /// What one unit of `from` (a quote's currency, `GBX` included) is worth in `to`, from the latest rates already
+    /// here, and whether they are fresh. `None` when they are not here: a price in another currency is then unknown,
+    /// never counted one to one.
+    pub fn cached_rate(&self, from: &str, to: &str) -> Option<(f64, bool)> {
+        let (from, unit) = super::major_unit(from);
+        let to = to.trim().to_ascii_uppercase();
+        if from == to {
+            return Some((unit, true));
+        }
+        let (r, fresh) = self.fx.get(&to, "latest", self.clock.now())?;
+        let per_to = r
+            .rates
+            .get(&from)
+            .copied()
+            .filter(|x| x.is_finite() && *x > 0.0)?;
+        Some((unit / per_to, fresh))
+    }
+
+    /// [`Self::cached_quote`] with its prices in `currency`; `None` also without a rate ([`Self::cached_rate`]).
+    pub fn cached_quote_in(&self, key: &str, currency: &str) -> Option<(Quote, bool)> {
+        let (q, fresh) = self.cached_quote(key)?;
+        let (rate, _) = self.cached_rate(&q.currency, currency)?;
+        Some((q.converted(rate, currency), fresh))
+    }
+
+    /// `q` with the session as it is now. Providers report it for the moment they were asked (Stooq and Yahoo always
+    /// "closed"), so a cached or end-of-day quote would call an open market closed, and the other way round.
+    fn in_session(&self, mut q: Quote) -> Quote {
+        if Symbol::parse(&q.symbol).is_ok_and(|s| s.is_us()) {
+            q.market_state = super::session::us_session(self.clock.now());
+        }
+        q
     }
 
     /// Fetch quotes for `keys` (fresh cache entries are reused). `overrides` maps a symbol
@@ -414,6 +537,7 @@ impl MarketRouter {
         results
             .into_iter()
             .map(|r| r.unwrap_or_else(|| Err(IntegrationError::Internal("quote slot".into()))))
+            .map(|r| r.map(|q| self.in_session(q)))
             .collect()
     }
 
@@ -455,12 +579,13 @@ impl MarketRouter {
         let fetch_from = cached
             .as_ref()
             .and_then(|s| {
-                s.covered
-                    .iter()
-                    .find(|(a, b)| *a <= from && from <= *b)
-                    .map(|(_, b)| *b)
+                let (a, b) = s.covered.iter().find(|(a, b)| *a <= from && from <= *b)?;
+                // An adjusted history is asked for again from its last known day: a split since then shows there.
+                let known = adjusted
+                    .then(|| s.bars.range(*a..=*b).next_back().map(|(day, _)| *day))
+                    .flatten();
+                known.or_else(|| b.succ_opt())
             })
-            .and_then(|b| b.succ_opt())
             .unwrap_or(from)
             .min(to);
 
@@ -1228,6 +1353,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prices_are_converted_or_unknown_never_one_to_one() {
+        let c = clock();
+        let p = Arc::new(Fake::new("a", &[Capability::Quote, Capability::Fx]));
+        let r = router(vec![p], c.clone());
+        r.set_chains(Chains {
+            quote: vec!["a".into()],
+            fx: vec!["a".into()],
+            ..Chains::default()
+        });
+        let k = ["AAPL:XNAS".to_string()];
+        let q = r.quotes(&k, &HashMap::new()).await.remove(0).unwrap();
+        assert_eq!(r.cached_quote_in(&k[0], "USD").unwrap().0, q);
+        assert!(r.cached_quote_in(&k[0], "EUR").is_none(), "no rate yet");
+        // Rates per euro: 1.25 dollars, 0.80 pounds.
+        r.fx.put(
+            "EUR",
+            "latest",
+            FxRates {
+                base: "EUR".into(),
+                date: "2026-11-26".into(),
+                rates: BTreeMap::from([("USD".into(), 1.25), ("GBP".into(), 0.8)]),
+                source: "a".into(),
+                stale: false,
+            },
+            c.now(),
+        );
+        let (e, fresh) = r.cached_quote_in(&k[0], "EUR").unwrap();
+        assert!((e.price - q.price / 1.25).abs() < 1e-9);
+        assert_eq!((e.currency.as_str(), fresh), ("EUR", true));
+        assert_eq!(e.change_pct, q.change_pct);
+        // Pence: 80 of them are a euro here, and a hundredth of a pound at home.
+        assert!((r.cached_rate("GBX", "EUR").unwrap().0 - 0.0125).abs() < 1e-12);
+        assert_eq!(r.cached_rate("GBX", "GBP"), Some((0.01, true)));
+        assert!(r.cached_rate("CHF", "EUR").is_none());
+    }
+
+    #[tokio::test]
     async fn provider_info_and_test() {
         let clock = clock();
         let mut f = Fake::new("tiingo", &[Capability::Daily]);
@@ -1260,5 +1422,97 @@ mod tests {
             .unwrap();
         assert!(finnhub.needs_key && !finnhub.configured);
         assert_eq!(r.chains().search, vec!["finnhub", "tiingo"]);
+    }
+
+    #[tokio::test]
+    async fn key_checks_use_a_real_request_and_plain_words() {
+        use crate::netguard::testing::guard_for;
+        use crate::testutil::{Reply, TestServer};
+        // EE-29: a key Finnhub refuses is reported as refused (AUTH_REQUIRED), in plain words, and the provider in
+        // use keeps no key; a key it accepts passes; unreachable means "couldn't check", not "wrong key".
+        let server = TestServer::start(vec![
+            Reply::json(401, r#"{"error":"Invalid API key."}"#),
+            Reply::json(
+                200,
+                r#"{"c":189.84,"d":1.24,"dp":0.6575,"h":190.32,"l":188.19,"o":188.5,"pc":188.6,"t":1764100000}"#,
+            ),
+        ])
+        .await;
+        let g = guard_for(&["finnhub.io"], server.addr());
+        let r = MarketRouter::new(g.clone(), Arc::new(crate::market::SystemClock));
+        let bad = r
+            .check_key("finnhub", SecretString::new("garbage-key-123"))
+            .await
+            .unwrap();
+        assert!(!bad.ok);
+        assert_eq!(bad.code, Some(ErrorCode::AuthRequired));
+        let msg = bad.error.clone().unwrap();
+        assert!(msg.starts_with("Finnhub didn’t accept the key"), "{msg}");
+        let live = r
+            .providers_info()
+            .into_iter()
+            .find(|p| p.id == "finnhub")
+            .unwrap();
+        assert!(
+            !live.configured,
+            "the live provider must not pick up a key under test"
+        );
+        let good = r
+            .check_key("finnhub", SecretString::new("c1a2b3c4d5e6f7g8h9i0"))
+            .await
+            .unwrap();
+        assert!(good.ok, "{good:?}");
+        assert_eq!(good.code, None);
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[0].path.starts_with("/api/v1/quote"),
+            "{}",
+            reqs[0].path
+        );
+        // Keyless providers have nothing to check.
+        assert!(r.check_key("stooq", SecretString::new("x")).await.is_err());
+        // Offline: nothing is sent and the message says so (no "network error: …").
+        g.set_offline(true);
+        let off = r
+            .check_key("finnhub", SecretString::new("c1a2b3c4d5e6f7g8h9i0"))
+            .await
+            .unwrap();
+        assert_eq!(off.code, Some(ErrorCode::Offline));
+        assert!(off.error.unwrap().starts_with("Offline mode is on"));
+        assert_eq!(server.requests().len(), 2);
+        // A provider without its key says to add one.
+        let none = r.test("finnhub").await.unwrap();
+        assert_eq!(none.error.as_deref(), Some("Add a Finnhub key first."));
+    }
+
+    #[test]
+    fn transport_errors_read_as_plain_words() {
+        let net = IntegrationError::Network("connection failed: client error (Connect)".into());
+        let m = plain_test_error("Stooq", &net);
+        assert_eq!(
+            m,
+            "Couldn’t reach Stooq. Check your internet connection and try again."
+        );
+        assert!(!m.contains("client error"));
+        assert_eq!(test_error_code(&net), ErrorCode::Network);
+        let forbidden = IntegrationError::Http {
+            status: 403,
+            message: "Forbidden".into(),
+        };
+        assert_eq!(test_error_code(&forbidden), ErrorCode::AuthRequired);
+        assert!(
+            plain_test_error(
+                "Tiingo",
+                &IntegrationError::RateLimited { retry_after: None }
+            )
+            .contains("limiting requests")
+        );
+        let t: ProviderTest = serde_json::from_value(
+            serde_json::json!({ "ok": false, "latencyMs": 3, "error": "x", "code": "OFFLINE" }),
+        )
+        .unwrap();
+        assert_eq!(t.code, Some(ErrorCode::Offline));
+        assert_eq!(serde_json::to_value(&t).unwrap()["code"], "OFFLINE");
     }
 }

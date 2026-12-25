@@ -1,5 +1,9 @@
 # EMP Brainstorm
 
+> **History, not a plan.** Written before the first version, when the app was called EMP. What Ultranote is today:
+> [`docs/design/ULTRANOTE-1.0.md`](design/ULTRANOTE-1.0.md) and the [README](../README.md). Names here such as vault, Life OS and
+> Money HQ are no longer used in the app.
+
 > Record of the brainstorming session behind EMP, the local-first productivity super app.
 > Inputs: six specialist lenses (Notion parity, life apps, design, security, architecture, integrations and extras), merged and de-duplicated here by the lead product architect.
 > Companion document: [`SPEC.md`](./SPEC.md), the v1 build spec. Where this document and SPEC.md disagree, **SPEC.md wins**.

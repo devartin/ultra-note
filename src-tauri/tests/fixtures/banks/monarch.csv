@@ -1,0 +1,6 @@
+Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags,Owner
+2026-11-28,Netflix,Entertainment & Recreation,Sapphire Card,NETFLIX.COM,,-17.99,,Alex
+2026-11-27,Acme Corp,Paychecks,Joint Checking,ACME PAYROLL,,2600.00,,Alex
+2026-11-25,Con Edison,Gas & Electric,Joint Checking,CONED BILL,,-142.18,,Alex
+2026-11-24,Joint Checking,Credit Card Payment,Sapphire Card,PAYMENT THANK YOU,,250.00,,Alex
+2026-11-24,Sapphire Card,Credit Card Payment,Joint Checking,CHASE CARD,,-250.00,,Alex

@@ -40,7 +40,7 @@ export function hasCode(e: unknown, ...codes: ErrorCode[]): boolean {
 }
 
 const FRIENDLY: Partial<Record<ErrorCode, string>> = {
-  LOCKED: 'Ultra Note is locked.',
+  LOCKED: 'Ultranote is locked.',
   BAD_PASSWORD: 'Incorrect password',
   RATE_LIMITED: 'Too many attempts. Try again shortly.',
   REAUTH_REQUIRED: 'Confirm your password to continue.',
@@ -52,6 +52,8 @@ const FRIENDLY: Partial<Record<ErrorCode, string>> = {
   UNSUPPORTED: 'Not supported here.',
   INTERNAL: 'Something went wrong.',
 };
+
+const PLAIN = 'Something went wrong. Try again; if it happens again, restart Ultranote.';
 
 /**
  * Normalises anything thrown by `invoke`, a mock handler or a Channel into a BackendError.
@@ -72,7 +74,9 @@ export function toBackendError(e: unknown, command?: string): BackendError {
     }
     const m = /^([A-Z_]+):\s*(.*)$/s.exec(s);
     if (m && isErrorCode(m[1])) return new BackendError(m[1], m[2] || FRIENDLY[m[1]] || m[1], undefined, command);
-    return new BackendError('INTERNAL', s || 'Unknown error', undefined, command);
+    // Text of Tauri's own ("invalid args `req` for command …"): written for whoever wrote the call, not for the person.
+    if (s) console.warn(`${command ?? 'command'}: ${s.slice(0, 200)}`);
+    return new BackendError('INTERNAL', PLAIN, undefined, command);
   }
   if (e instanceof Error) {
     const name = e.name === 'AbortError' ? 'CANCELLED' : 'INTERNAL';

@@ -1,6 +1,7 @@
 //! Read-side views for the IPC layer: `PackedCells`, range windows, cell details, sheet metadata and
 //! conditional-format evaluation.
 
+use super::persist::{StyleRun, style_runs};
 use super::sheet::{CellInput, CondFormatRule};
 use super::{WbGrid, Workbook, finalize};
 use crate::address::{CellKey, Rect, SheetId, format_a1};
@@ -114,6 +115,13 @@ pub struct RangeData {
     pub row_heights: Vec<(u32, f64)>,
     /// Custom column widths inside the window.
     pub col_widths: Vec<(u32, f64)>,
+    /// Default styles of whole columns inside the window, as runs `(first, last, style)`: the look of cells that hold
+    /// nothing yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub col_styles: Vec<StyleRun>,
+    /// Default styles of whole rows inside the window (they win over the columns').
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_styles: Vec<StyleRun>,
     /// Merges intersecting the window.
     pub merges: Vec<Rect>,
     /// Conditional-format hits.
@@ -178,7 +186,7 @@ impl Workbook {
             items.push((
                 r,
                 c,
-                self.format_display(v, cell.style),
+                self.display_at(s, r, c, v, cell.style),
                 kind_code(v),
                 flag,
                 cell.style,
@@ -246,7 +254,7 @@ impl Workbook {
             out.push(
                 r,
                 c,
-                self.format_display(&v, style),
+                self.display_at(s, r, c, &v, style),
                 kind_code(&v),
                 flag,
                 style,
@@ -297,6 +305,18 @@ impl Workbook {
                 .range(rect.c0..=rect.c1)
                 .map(|(k, v)| (*k, *v))
                 .collect(),
+            col_styles: style_runs(
+                &s.col_styles
+                    .range(rect.c0..=rect.c1)
+                    .map(|(k, v)| (*k, *v))
+                    .collect(),
+            ),
+            row_styles: style_runs(
+                &s.row_styles
+                    .range(rect.r0..=rect.r1)
+                    .map(|(k, v)| (*k, *v))
+                    .collect(),
+            ),
             merges: s
                 .merges
                 .iter()
@@ -363,7 +383,7 @@ impl Workbook {
         };
         CellInfo {
             input,
-            display: self.format_display(&v, style),
+            display: self.display_at(s, row, col, &v, style),
             kind: kind_code(&v),
             error: v.as_error().map(|e| e.describe().to_string()),
             style_id: style,
@@ -473,6 +493,47 @@ impl Workbook {
                         }
                     }
                 }
+                "color_scale" => {
+                    let steps: Vec<u32> = rule
+                        .values
+                        .iter()
+                        .flatten()
+                        .filter_map(|v| v.parse().ok())
+                        .collect();
+                    if steps.is_empty() {
+                        continue;
+                    }
+                    let all = s.values_in(&rule.rect);
+                    let nums: Vec<f64> = all
+                        .iter()
+                        .filter_map(|(_, _, v)| match v {
+                            Value::Number(n) => Some(*n),
+                            _ => None,
+                        })
+                        .collect();
+                    if nums.is_empty() {
+                        continue;
+                    }
+                    let lo = nums.iter().copied().fold(f64::INFINITY, f64::min);
+                    let hi = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let span = hi - lo;
+                    let last = (steps.len() - 1) as f64;
+                    for (r, c, v) in all {
+                        if !ix.contains(r, c) {
+                            continue;
+                        }
+                        if let Value::Number(n) = v {
+                            let t = if span > 0.0 { (n - lo) / span } else { 0.5 };
+                            let i = (t.clamp(0.0, 1.0) * last).round() as usize;
+                            hits.push(CfHit {
+                                r,
+                                c,
+                                style_id: steps[i.min(steps.len() - 1)],
+                                bar: None,
+                            });
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -481,6 +542,12 @@ impl Workbook {
 }
 
 fn operand(s: &str) -> Value {
+    if s.trim().eq_ignore_ascii_case("true") {
+        return Value::Bool(true);
+    }
+    if s.trim().eq_ignore_ascii_case("false") {
+        return Value::Bool(false);
+    }
     match parse_number_text(s) {
         Some(n) => Value::Number(n),
         None => Value::text(s),
@@ -494,7 +561,9 @@ fn cell_rule_matches(rule: &CondFormatRule, v: &Value) -> bool {
     let same_kind = |a: &Value, b: &Value| {
         matches!(
             (a, b),
-            (Value::Number(_), Value::Number(_)) | (Value::Text(_), Value::Text(_))
+            (Value::Number(_), Value::Number(_))
+                | (Value::Text(_), Value::Text(_))
+                | (Value::Bool(_), Value::Bool(_))
         )
     };
     match rule.op.as_deref().unwrap_or("") {

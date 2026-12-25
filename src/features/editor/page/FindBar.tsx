@@ -4,6 +4,7 @@ import { m } from 'motion/react';
 import { ChevronDown, ChevronUp, Replace, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { cn } from '@/lib/cn';
+import { isMac } from '@/lib/platform';
 import { Tooltip } from '@/ui/Tooltip';
 import { spring } from '@/ui/motion/tokens';
 import { findStep, getFind, replaceAll, replaceCurrent, revealCurrent, setFind } from '../extensions/findReplace';
@@ -35,11 +36,36 @@ export function FindBar({ editor, replace: replaceInit, onClose, focusToken }: {
   }, [focusToken, replaceInit]);
 
   const count = st.matches.length;
-  const label = st.query ? (count ? `${st.index + 1} of ${count}` : 'No results') : '';
+  // What the last thing done here was: until something else is typed, undo in the bar undoes the replacement.
+  const [replaced, setReplaced] = useState<number | null>(null);
+  const label = replaced !== null && !count ? `Replaced ${replaced}` : st.query ? (count ? `${st.index + 1} of ${count}` : 'No results') : '';
   const close = () => {
     onClose();
     editor.commands.focus();
   };
+  const replace = (all: boolean) => {
+    if (!count) return;
+    if (all) setReplaced(replaceAll(view, replacement));
+    else {
+      replaceCurrent(view, replacement);
+      setReplaced((n) => (n ?? 0) + 1);
+    }
+    // The button that was pressed is disabled at the last match, and a disabled button drops the focus.
+    if (!(document.activeElement instanceof HTMLInputElement)) input.current?.focus();
+  };
+
+  // Escape closes the bar from wherever the focus is, unless something nearer used it.
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   return (
     <m.div
       className="emp-find"
@@ -51,7 +77,16 @@ export function FindBar({ editor, replace: replaceInit, onClose, focusToken }: {
         if (e.key === 'Escape') {
           e.preventDefault();
           close();
+        } else if (replaced !== null && (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.shiftKey) editor.commands.redo();
+          else editor.commands.undo();
         }
+      }}
+      // Pressing a button never takes the focus out of the fields.
+      onMouseDown={(e) => {
+        if ((e.target as HTMLElement).closest('button')) e.preventDefault();
       }}
     >
       <div className="emp-find-row">
@@ -62,7 +97,10 @@ export function FindBar({ editor, replace: replaceInit, onClose, focusToken }: {
             placeholder="Find in page"
             value={st.query}
             spellCheck={false}
-            onChange={(e) => setFind(view, { query: e.target.value })}
+            onChange={(e) => {
+              setReplaced(null);
+              setFind(view, { query: e.target.value });
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
@@ -116,21 +154,23 @@ export function FindBar({ editor, replace: replaceInit, onClose, focusToken }: {
               placeholder="Replace with"
               value={replacement}
               spellCheck={false}
-              onChange={(e) => setReplacement(e.target.value)}
+              onChange={(e) => {
+                setReplaced(null);
+                setReplacement(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  if (e.metaKey || e.ctrlKey) replaceAll(view, replacement);
-                  else replaceCurrent(view, replacement);
+                  replace(e.metaKey || e.ctrlKey);
                 }
               }}
               aria-label="Replace with"
             />
           </div>
-          <button type="button" className="emp-find-action" disabled={!count} onClick={() => replaceCurrent(view, replacement)}>
+          <button type="button" className="emp-find-action" disabled={!count} onClick={() => replace(false)}>
             Replace
           </button>
-          <button type="button" className="emp-find-action" disabled={!count} onClick={() => replaceAll(view, replacement)}>
+          <button type="button" className="emp-find-action" disabled={!count} onClick={() => replace(true)}>
             Replace all
           </button>
         </div>

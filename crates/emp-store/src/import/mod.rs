@@ -6,13 +6,16 @@
 //! * [`markdown`]: Markdown → TipTap (GFM, wikilinks, callouts, math, to-dos, front matter, `emp-block` round trip).
 //! * [`html`]: a tolerant HTML → TipTap converter for Notion HTML exports (no scripts, no entities beyond the
 //!   basic set, no DTD).
-//! * [`files`]: Markdown file / folder import into the page tree with pass-2 link resolution.
+//! * [`docx`]: Word documents as HTML for that converter.
+//! * [`files`]: file / folder / zip import into the page tree with pass-2 link resolution: notes become pages, tables
+//!   databases and workbooks spreadsheets.
 //! * [`notion`]: Notion export zips (pages, nested pages, databases from CSV, assets, report).
 //! * [`table`]: CSV / XLSX → database import (preview with type inference, new or existing database), database →
 //!   CSV / XLSX export, sheet range → database.
 //!
 //! Every import records what it created under an import id so that `import_undo` removes it as one unit.
 
+pub mod docx;
 pub mod files;
 pub mod guard;
 pub mod html;
@@ -41,6 +44,9 @@ pub struct UndoLog {
     /// Rows inserted into existing databases.
     #[serde(default)]
     pub rows: Vec<Id>,
+    /// Rows that were there and got new values: `(row, what the changed cells held)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updated: Vec<(Id, serde_json::Value)>,
 }
 
 /// `import_detect` kinds.
@@ -49,6 +55,8 @@ pub struct UndoLog {
 #[allow(missing_docs)]
 pub enum ImportKind {
     Markdown,
+    /// A Word document or a saved web page: one page.
+    Document,
     MarkdownFolder,
     NotionZip,
     Csv,
@@ -69,6 +77,7 @@ pub fn detect(name: &str, head: &[u8]) -> ImportKind {
     let text = String::from_utf8_lossy(&head[..head.len().min(4096)]).to_ascii_uppercase();
     match ext {
         "md" | "markdown" | "mdown" | "txt" => ImportKind::Markdown,
+        "docx" | "html" | "htm" => ImportKind::Document,
         "csv" | "tsv" => ImportKind::Csv,
         "xlsx" | "xlsm" | "xls" | "ods" => ImportKind::Xlsx,
         "ofx" => ImportKind::Ofx,
@@ -105,6 +114,11 @@ pub(crate) fn clean_title(s: &str) -> String {
     if t.is_empty() { "Untitled".into() } else { t }
 }
 
+/// Drops the undo record of a part of a bigger import, which has its own.
+pub(crate) fn forget_log(store: &Store, import_id: &str) {
+    let _ = delete_internal(store, UNDO_NS, import_id);
+}
+
 impl Store {
     pub(crate) fn import_log_save(&self, import_id: &str, log: &UndoLog) -> Result<()> {
         let s = self.session()?;
@@ -118,6 +132,21 @@ impl Store {
         let log: UndoLog =
             get_internal(self, &s, UNDO_NS, import_id)?.ok_or(StoreError::NotFound("import"))?;
         let mut n = 0;
+        for chunk in log.updated.chunks(crate::repo::rows::MAX_BATCH) {
+            // (A row that was deleted since has nothing to put back.)
+            let updates = chunk
+                .iter()
+                .filter(|(id, _)| self.db_row_get(id).is_ok())
+                .map(|(id, was)| {
+                    Ok(crate::query::model::RowUpdate {
+                        id: id.clone(),
+                        values: serde_json::from_value(was.clone())?,
+                        base_rev: None,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            n += self.db_rows_update(updates)?.len();
+        }
         if !log.rows.is_empty() {
             for chunk in log.rows.chunks(crate::repo::rows::MAX_BATCH) {
                 self.db_rows_purge(chunk)?;
@@ -148,6 +177,7 @@ mod tests {
     fn detection() {
         assert_eq!(detect("notes.md", b"# hi"), ImportKind::Markdown);
         assert_eq!(detect("data.CSV", b"a,b"), ImportKind::Csv);
+        assert_eq!(detect("Plan.DOCX", b"PK\x03\x04"), ImportKind::Document);
         assert_eq!(detect("cal", b"BEGIN:VCALENDAR\r\n"), ImportKind::Ics);
         assert_eq!(detect("x.bin", b"\x00\x01"), ImportKind::Unknown);
         assert_eq!(clean_title("  a\u{0007}b "), "ab");

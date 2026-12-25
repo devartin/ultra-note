@@ -21,6 +21,10 @@ use crate::{Result, StoreError};
 pub const SCHEMA_VERSION: u32 = 1;
 /// Maximum nesting depth of blockContainers.
 pub const MAX_DEPTH: usize = 48;
+/// From this depth on, blocks are placed after their parent instead of inside it. A stored document is JSON with four
+/// levels per nested block, and the reader stops at 128: a deeper page (an import of 40 nested quotes) would save and
+/// then never open again.
+pub const FLATTEN_DEPTH: usize = 26;
 /// Maximum number of columns in a `columnList`.
 pub const MAX_COLUMNS: usize = 5;
 
@@ -138,7 +142,16 @@ pub static SCHEMA: Schema = Schema {
             "mention",
             None,
             Some("inline"),
-            &["kind", "pageId", "date", "reminderId"],
+            &[
+                "kind",
+                "pageId",
+                "date",
+                "reminderId",
+                "rowId",
+                "label",
+                "blockId",
+                "heading",
+            ],
         ),
         n("emoji", None, Some("inline"), &["native", "shortcode"]),
         n("mathInline", None, Some("inline"), &["latex"]),
@@ -382,7 +395,12 @@ fn norm_container(
             child_containers.push(extra);
         }
     }
-    let kids = norm_group(child_containers, ctx, depth + 1, in_column)?;
+    let kids = norm_group(
+        child_containers,
+        ctx,
+        (depth + 1).min(FLATTEN_DEPTH),
+        in_column,
+    )?;
 
     if content.kind == "columnList" {
         let (columns, widths) = norm_columns(content, ctx, depth)?;
@@ -413,7 +431,7 @@ fn norm_container(
         return Ok(());
     }
 
-    let leaf = !can_have_children(&content);
+    let leaf = !can_have_children(&content) || depth >= FLATTEN_DEPTH;
     node.content = Some(vec![content]);
     if kids.is_empty() {
         out.push(node);

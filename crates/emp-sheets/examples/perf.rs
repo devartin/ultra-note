@@ -1,4 +1,6 @@
 //! Recalculation smoke benchmark: `cargo run --release -p emp-sheets --example perf`.
+#![forbid(unsafe_code)]
+
 use emp_sheets::*;
 
 fn main() -> Result<(), SheetError> {

@@ -1,9 +1,11 @@
-/* Dev-only gallery sections for Design Language v3 "Paper, ink and keys": tokens, type, keys, money, icons, motion. */
+/* Dev-only gallery sections for docs/design/LOOK.md: planes and edges, type, a calm screen, keys, money, icons, motion. */
 import { Filter, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { money } from "@/lib/money";
 import { Amount } from "./Amount";
+import { Badge } from "./Badge";
 import { Button, type ButtonVariant } from "./Button";
+import { Checkbox } from "./Checkbox";
 import { Delta } from "./Delta";
 import { IconButton } from "./IconButton";
 import { IconPickerPanel } from "./IconPickerPanel";
@@ -13,6 +15,9 @@ import { PAGE_ICON_GROUPS } from "./icons/pageIcons";
 import { Kbd } from "./Kbd";
 import { CLASSES, REGISTER } from "./motion/register";
 import { RollingNumber } from "./motion/RollingNumber";
+import { Progress } from "./Progress";
+import { Section } from "./Section";
+import { Tabs } from "./Tabs";
 import { Text } from "./Text";
 
 function GSection({ id, title, lead, children }: { id: string; title: string; lead?: string; children: ReactNode }) {
@@ -39,62 +44,96 @@ function Label({ children }: { children: ReactNode }) {
   );
 }
 
-/* ─────────────── Paper, ink and keys ─────────────── */
-const SWATCHES: [string, string][] = [
-  ["--bg-window", "Window, sidebar"],
-  ["--bg-canvas", "Canvas (paper)"],
-  ["--bg-surface-2", "Surface 2"],
-  ["--bg-surface-3", "Surface 3"],
-  ["--text-primary", "Ink"],
-  ["--text-secondary", "Secondary"],
-  ["--text-tertiary", "Tertiary"],
-  ["--gain-text", "Gain (deltas only)"],
-  ["--loss-text", "Loss (deltas only)"],
+/* ─────────────── Light and colour ─────────────── */
+const PLANES: [string, string][] = [
+  ["--bg-floor", "Floor, welcome"],
+  ["--bg-window", "Chassis"],
+  ["--bg-well", "Well"],
+  ["--bg-canvas", "Sheet"],
+  ["--bg-raised", "Raised"],
+  ["--bg-raised-hover", "Hover"],
+  ["--bg-raised-press", "Pressed"],
+  ["--bg-overlay", "Float"],
 ];
+const EDGES: [string, string, string][] = [
+  ["sheet", "--bg-canvas", "the page"],
+  ["well", "--bg-well", "type into it"],
+  ["field", "--bg-field", "a text field"],
+  ["raised", "--bg-raised", "press it"],
+  ["pressed", "--bg-raised-press", "held or done"],
+  ["accent", "--accent-solid", "the one key"],
+  ["float", "--bg-overlay", "summoned"],
+];
+const CONTENT = ["blue", "teal", "green", "amber", "coral", "rose", "slate"] as const;
+
+/** A patch of one plane, with one edge. */
+function Swatch({ className, bg, edge }: { className: string; bg: string; edge?: string }) {
+  return <span className={className} style={{ background: bg, boxShadow: edge ? `var(--edge-${edge})` : undefined }} />;
+}
 
 export function MaterialsSection() {
   return (
-    <GSection
-      id="materials"
-      title="Paper, ink and keys"
-      lead="Surfaces are flat, warm paper. Everything you read is ink, and ink is the only accent: links, focus, selection, checked fills and the chart line. The only raised objects are keys; the only things that float are things you summoned."
-    >
-      <div className="grid grid-cols-9 gap-3">
-        {SWATCHES.map(([v, l]) => (
+    <GSection id="materials" title="Light and colour" lead="Light comes from above: what you type into is cut in, what you press stands proud, what is done goes back down. Colour is for the person’s own things.">
+      <div className="grid grid-cols-8 gap-3">
+        {PLANES.map(([v, l]) => (
           <div key={v} className="flex flex-col gap-1.5">
-            <span className="block h-12 rounded-md border border-default" style={{ background: `var(${v})` }} />
+            <Swatch className="block h-12 rounded-md" bg={`var(${v})`} edge="line-strong" />
             <Text v="small">{l}</Text>
-            <Text v="micro" tone="tertiary">
-              {v}
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-5">
+        {EDGES.map(([e, bg, l]) => (
+          <div key={e} className="flex flex-col gap-2">
+            <Swatch className="block h-14 rounded-lg" bg={`var(${bg})`} edge={e} />
+            <Text v="small" tone="tertiary">
+              {e}, {l}
             </Text>
           </div>
         ))}
       </div>
-      <div className="grid grid-cols-3 gap-8">
-        <div className="flex flex-col gap-3">
-          <Text v="section">Hairlines, not boxes</Text>
-          <Text v="ui" tone="secondary">
-            1px at 7–11% ink between rows and under section heads. One container level at most: a frame inside a frame loses its border.
-          </Text>
-        </div>
-        <div className="flex flex-col gap-3">
-          <Text v="section">Floating layers</Text>
-          <div className="emp-popover">
-            <Text v="ui">A menu or popover: opaque paper, a 1px warm ring and a soft layer (E2). Dialogs use E3.</Text>
+      <div className="grid grid-cols-7 gap-5">
+        {CONTENT.map((c) => (
+          <div key={c} className="flex flex-col items-start gap-2">
+            <span className="flex w-full gap-1 h-6">
+              <Swatch className="flex-1 rounded-xs" bg={`var(--c-${c})`} />
+              <Swatch className="flex-1 rounded-xs" bg={`color-mix(in srgb, var(--c-${c}) var(--tint-later), var(--bg-well))`} />
+              <Swatch className="flex-1 rounded-xs" bg={`color-mix(in srgb, var(--c-${c}) var(--tint-past), var(--bg-well))`} />
+            </span>
+            <span className="emp-tag" style={{ ["--tag-fg" as string]: `var(--c-${c}-text)`, ["--tag-bg" as string]: `var(--c-${c}-wash)` }}>
+              {c}
+            </span>
+            <Progress value={0.62} color={`var(--c-${c})`} />
           </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-4">
+        <Text v="ui" tone="now">
+          5 days late
+        </Text>
+        <Badge tone="now">Over by $2.37</Badge>
+        <Badge tone="gain">Paid</Badge>
+        <Badge tone="warning">Near the limit</Badge>
+        <Badge tone="accent">New</Badge>
+        <Badge tone="solid">3</Badge>
+        <Badge>Draft</Badge>
+        <Badge tone="outline">Private</Badge>
+      </div>
+      <div className="flex flex-col w-[640px] rounded-lg bg-canvas">
+        <div className="emp-row" data-interactive="">
+          <Checkbox checked shape="round" aria-label="Done" />
+          <span className="flex-1 text-tertiary">Finalize homepage copy with Maya</span>
+          <Text v="ui" tone="tertiary">9:30 AM</Text>
         </div>
-        <div className="flex flex-col gap-3">
-          <Text v="section">Radii</Text>
-          <div className="flex items-end gap-3">
-            {[4, 6, 10, 12].map((r) => (
-              <div key={r} className="flex flex-col items-center gap-1">
-                <span className="block w-10 h-10 border border-strong" style={{ borderRadius: r }} />
-                <Text v="micro" tone="tertiary">
-                  {r}
-                </Text>
-              </div>
-            ))}
-          </div>
+        <div className="emp-row" data-current="">
+          <Checkbox shape="round" aria-label="Copy review" />
+          <span className="flex-1">Copy review</span>
+          <Text v="ui" tone="tertiary">until 11:15 AM</Text>
+        </div>
+        <div className="emp-row" data-interactive="">
+          <Checkbox shape="round" aria-label="Review drafts" />
+          <span className="flex-1">Review case-study drafts</span>
+          <Text v="ui" tone="tertiary">Website relaunch</Text>
         </div>
       </div>
     </GSection>
@@ -103,28 +142,130 @@ export function MaterialsSection() {
 
 /* ─────────────── Type ─────────────── */
 export function TypeSection() {
-  const rows: [Parameters<typeof Text>[0]["v"], string][] = [
-    ["title", "title 30/39 600"],
-    ["h1", "h1 24/31 600"],
-    ["h2", "h2 20/26 600"],
-    ["h3", "h3 16/24 600"],
-    ["section", "section 14/20 600, ruled"],
-    ["body", "body 14/20 400"],
-    ["doc", "doc 16/24 400"],
-    ["ui", "ui 13/18 400"],
-    ["small", "small 12/16 400"],
-    ["micro", "micro 11/14 500"],
-    ["mono", "mono 13/20"],
+  const rows: [Parameters<typeof Text>[0]["v"], string, string][] = [
+    ["doctitle", "doctitle 28/36 600", "Lisbon in March"],
+    ["hero", "hero 40/44 600", "$217,016"],
+    ["title", "title 20/28 600", "Money"],
+    ["figure", "figure 28/36 600", "4.7 months"],
+    ["lede", "lede 14/20 400", "33 minutes left in Copy review, then free until 3:30"],
+    ["h1", "h1 20/28 600", "Pay the quarterly estimate by Jan 15"],
+    ["h2", "h2 20/28 600", "Pay the quarterly estimate by Jan 15"],
+    ["section", "section 15/20 600", "Budget"],
+    ["body", "body 14/20 400", "Pay the quarterly estimate by Jan 15"],
+    ["doc", "doc 16/26 400", "Pay the quarterly estimate by Jan 15"],
+    ["ui", "ui 13/20 400", "Pay the quarterly estimate by Jan 15"],
+    ["small", "small 12/16 400", "Pay the quarterly estimate by Jan 15"],
+    ["micro", "micro 12/16 500", "Pay the quarterly estimate by Jan 15"],
+    ["mono", "mono 13/20", "=SUM(B2:B14)"],
   ];
   return (
-    <GSection id="type" title="Type" lead="IBM Plex Sans in four weights (400, 500, 600, 700). Figures are tabular by default and the minus is as wide as the plus. Tracking is 0 below 20px. No uppercase eyebrows.">
-      <div className="flex flex-col">
-        {rows.map(([v, spec]) => (
-          <div key={v} className="grid grid-cols-[200px_1fr] items-baseline gap-4 py-2 border-b border-default">
+    <GSection id="type" title="Type" lead="One face, the system’s own. 400 for text, 500 for controls and row titles, 600 for headings, figures and the current item.">
+      <div data-area="money" className="flex flex-col">
+        {rows.map(([v, spec, sample]) => (
+          <div key={v} className="grid grid-cols-[200px_1fr] items-baseline gap-4 py-2 border-b border-subtle">
             <Label>{spec}</Label>
-            <Text v={v}>Pay the quarterly estimate by Jan 15</Text>
+            <Text v={v} as="span">
+              {sample}
+            </Text>
           </div>
         ))}
+      </div>
+    </GSection>
+  );
+}
+
+/* ─────────────── A calm screen ─────────────── */
+const BILLS: [string, string, string, boolean][] = [
+  ["Rent, Parkside Residences", "Dec 1", "$2,150.00", false],
+  ["Metro Transit pass", "Dec 1", "$98.00", false],
+  ["Harbor CU auto loan", "Nov 24", "$345.00", true],
+];
+
+/** Section 0 of ALMANAC.md as one screen: one figure, one key, three regions; the rest is one step away. */
+export function CalmSection() {
+  const [tab, setTab] = useState("overview");
+  return (
+    <GSection id="calm" title="A calm screen, full power" lead="At rest: what this is for, the one thing that matters now, one key. Row actions come in on hover and focus, the rest lives in More.">
+      <div data-area="money" className="flex flex-col gap-9 border border-default p-10 rounded-lg">
+        <div className="flex items-end gap-8 border-b border-default">
+          <h2 className="t-app pb-2">Money</h2>
+          <Tabs
+            plain
+            value={tab}
+            onValueChange={setTab}
+            aria-label="Money sections"
+            items={[
+              { value: "overview", label: "Overview" },
+              { value: "transactions", label: "Transactions", count: 12 },
+              { value: "budget", label: "Budget" },
+              { value: "accounts", label: "Accounts" },
+            ]}
+          />
+          <div className="ml-auto flex items-center gap-2 pb-2">
+            <Button size="sm" icon={Upload}>
+              Import
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-col gap-1">
+          <Amount role="hero" value={money(1342)} />
+          <Text v="lede" tone="secondary">
+            left to spend, $335 a day for the 4 days to go
+          </Text>
+        </div>
+        <div className="grid grid-cols-2 gap-8">
+          <Section title="Budget" summary="$3,538 of $4,880" action={<Button variant="link">All 8</Button>}>
+            {(
+              [
+                ["Utilities", 1, "$2 over", true],
+                ["Groceries", 0.68, "$219 left", false],
+                ["Household", 0.66, "$37 left", false],
+              ] as const
+            ).map(([n, v, l, over]) => (
+              <div key={n} className="emp-row">
+                <span className="w-24">{n}</span>
+                <Progress size={8} value={v} color={over ? "var(--now)" : undefined} className="flex-1" />
+                <span className={over ? "w-20 text-right text-now-text" : "w-20 text-right text-secondary"}>{l}</span>
+              </div>
+            ))}
+          </Section>
+          <Section title="Next bills" summary="$2,593 this week">
+            {BILLS.map(([n, d, a, late]) => (
+              <div key={n} className="emp-row" tabIndex={0}>
+                <span className={late ? "w-14 text-now-text" : "w-14 text-secondary"}>{d}</span>
+                <span className="flex-1 truncate">{n}</span>
+                <span className="emp-reveal-actions">
+                  <IconButton icon={Pencil} label="Edit" size="xs" />
+                </span>
+                <span className="tabular">{a}</span>
+              </div>
+            ))}
+          </Section>
+        </div>
+        <table className="emp-data">
+          <thead>
+            <tr>
+              <th>Payee</th>
+              <th>Category</th>
+              <th>Date</th>
+              <th data-num>Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[
+              ["Blue Bottle Coffee", "Dining out", "Nov 26", "\u2212$6.25"],
+              ["Trader Joe\u2019s", "Groceries", "Nov 25", "\u2212$84.17"],
+              ["Northwind payroll", "Income", "Nov 24", "$3,120.00"],
+            ].map((r) => (
+              <tr key={r[0]} data-interactive>
+                <td>{r[0]}</td>
+                <td className="text-secondary">{r[1]}</td>
+                <td className="text-secondary">{r[2]}</td>
+                <td data-num>{r[3]}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </GSection>
   );
@@ -141,8 +282,8 @@ const STATES = [
 
 export function StateMatrix() {
   const rows: [string, ButtonVariant, ReactNode, typeof Plus | undefined][] = [
-    ["Primary (ink key)", "primary", "New entry", Plus],
-    ["Secondary (paper key)", "secondary", "Import", Upload],
+    ["Primary, the ink key", "primary", "New entry", Plus],
+    ["Secondary, the quiet key", "secondary", "Import", Upload],
     ["Ghost", "ghost", "Rules", Filter],
     ["Destructive", "destructive", "Delete", Trash2],
   ];
@@ -194,7 +335,7 @@ export function KeycapExtras() {
       <div className="flex flex-col gap-3">
         <Text v="section">Kbd chips</Text>
         <Text v="ui" tone="secondary">
-          Flat outlined chips, 18px, radius 4, with a darker bottom edge. A chip goes down for 120ms only when its exact shortcut fires outside a text field: press Ctrl K here. Typing never moves one.
+          Outlined chips where shortcuts are the subject; plain text inside menus, keys, fields and tooltips. A chip goes down for 120ms only when its exact shortcut fires outside a text field: press Ctrl K here. Typing never moves one.
         </Text>
         <div className="flex items-center gap-4">
           <Kbd keys="mod+k" />
@@ -208,7 +349,7 @@ export function KeycapExtras() {
       <div className="flex flex-col gap-3">
         <Text v="section">Depth budget</Text>
         <Text v="ui" tone="secondary">
-          One ink key per view. Paper keys for secondary actions, a 5% ink wash for ghosts. Press travels 0.5px and the bottom edge collapses in 60ms; release is 100ms with no overshoot. Nothing lifts, glows or tilts on hover.
+          One ink key per view, quiet keys for the rest, an ink wash for ghosts. Press is scale .98 in 100ms, and it comes back in 100ms. Only what floats has a shadow; nothing lifts, glows or tilts on hover.
         </Text>
       </div>
     </div>

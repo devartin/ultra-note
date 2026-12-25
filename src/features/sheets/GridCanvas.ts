@@ -3,16 +3,19 @@
  * Two layers:
  *   base     — cells: fills, gridlines, merges, data bars, borders, text (with overflow into empty neighbours),
  *              painted per pane (frozen corner / frozen rows / frozen cols / main).
- *   overlay  — headers, selection (2px accent border, accent fill at .08, 6×6 fill handle), the copy marquee
+ *   overlay  — headers, selection (1.5px accent border, accent wash, 6×6 fill handle), the copy marquee
  *              (marching ants), formula reference highlights, find matches, spill outline, resize guides.
- * S15 (docs/DESIGN.md): the selection rectangle and active-cell border glide between cells on the `glide` spring
- * (none under reduced motion), the primary range carries a soft lit halo, the fill handle is a small lit dome that
- * grows under the pointer, the fill drag shows a ghost range with a count badge, headers ghost-highlight the row and
- * column under the pointer, and committed numeric results roll their changed digits (`roll` spring, 28ms stagger,
- * right to left). Colours come from CSS tokens and are re-read when the theme / accent changes; stored hex fills are
- * adapted for dark themes.
+ * The 1.0 look (brief §4): flat headers with hairlines, a flat fill handle, no halo or shadows. The selection and the
+ * active cell move at once (keyboard navigation is instant, register C0); the copy marquee is drawn as static dashes, so
+ * nothing repaints while nothing changes. A committed numeric result rolls its changed digits once, all together, over
+ * REGISTER.numberRoll (200ms ease-out, no stagger, no overshoot; none under reduced motion). The fill drag shows a ghost
+ * range with a count badge, and headers ghost-highlight the row and column under the pointer. Colours come from CSS
+ * tokens and are re-read when the theme / accent changes; stored hex fills are adapted for dark themes.
  */
+import { cellShown, regionShown } from './region';
 import type { CellStyle, Rect } from '@/backend/types';
+import { REGISTER } from '@/ui/motion/register';
+import { ease } from '@/ui/motion/tokens';
 import { subscribeRootAttrs, isReducedMotion } from '@/ui/motion/useReducedEffects';
 import { cellKey, colName, MAX_COLS, MAX_ROWS, parseCell, rectContains, rectsIntersect, splitSheetRef } from './engine/addr';
 import { tokenize } from './engine/lexer';
@@ -26,8 +29,6 @@ interface Theme {
   text3: string;
   grid: string;
   headerBg: string;
-  headerTop: string;
-  headerHl: string;
   ghost: string;
   ghostStrong: string;
   headerBorder: string;
@@ -40,13 +41,17 @@ interface Theme {
   accentSoft: string;
   inputBg: string;
   inputText: string;
+  /** Fill and text of the colours the app's own sheets carry (`OWN_FILLS`, `OWN_TEXTS`). */
+  tones: Record<Tone, { fill: string; text: string }>;
   loss: string;
   lossText: string;
   gainText: string;
   warning: string;
   warningSoft: string;
   borderStrong: string;
-  frozenShadow: string;
+  /** Lines someone drew in the plain gray of the borders tool. */
+  rule: string;
+  gridCol: string;
   cat: string[];
   font: string;
   scale: number;
@@ -82,40 +87,49 @@ function readTheme(): Theme {
   const t = root.getAttribute('data-theme');
   const dark = t === 'dark' || t === 'midnight';
   const fontSize = parseFloat(cs.fontSize) || 14;
-  const accent = v('--accent-solid', '#5E5CE6');
-  const mono = (root.getAttribute('data-accent') ?? 'graphite') === 'graphite';
+  const accent = v('--accent-solid', '#2F6EA7');
+  const canvas = v('--bg-canvas', dark ? '#181818' : '#FCFCFC');
+  const tone = (mark: string, ink: string, wash: number) => ({ fill: mixColor(v(mark, accent), canvas, wash), text: v(ink, accent) });
+  const tag = dark ? 0.16 : 0.13;
+  const tones: Theme['tones'] = {
+    accent: { fill: mixColor(accent, canvas, dark ? 0.14 : 0.1), text: v('--accent-text', '#235F95') },
+    blue: tone('--c-blue', '--c-blue-text', tag),
+    green: tone('--c-green', '--c-green-text', tag),
+    amber: tone('--c-amber', '--c-amber-text', tag),
+    coral: tone('--c-coral', '--c-coral-text', tag),
+  };
   return {
     dark,
     bg: v('--bg-canvas', dark ? '#111114' : '#FFFFFF'),
     text: v('--text-primary', dark ? '#EDEDF0' : '#18181B'),
     text2: v('--text-secondary', '#52525B'),
     text3: v('--text-tertiary', '#6E6E77'),
-    grid: dark ? 'rgba(255,255,255,0.075)' : 'rgba(24,24,27,0.085)',
-    headerBg: v('--bg-surface-2', dark ? '#1D1D22' : '#F4F4F5'),
-    headerTop: mixColor(v('--panel-top', dark ? '#232329' : '#FFFFFF'), v('--bg-surface-2', dark ? '#1D1D22' : '#F4F4F5'), 0.55),
-    headerHl: dark ? 'rgba(255,255,255,0.045)' : 'rgba(255,255,255,0.9)',
+    // Rows are parted by the hairline of every table, columns by one half as strong (LOOK.md §2).
+    grid: v('--line', dark ? 'rgba(240,240,240,0.06)' : 'rgba(20,20,20,0.075)'),
+    gridCol: v('--line-column', dark ? 'rgba(240,240,240,0.035)' : 'rgba(20,20,20,0.05)'),
+    headerBg: v('--bg-canvas', dark ? '#181818' : '#FCFCFC'),
     ghost: dark ? 'rgba(255,255,255,0.05)' : 'rgba(16,16,24,0.035)',
     ghostStrong: dark ? 'rgba(255,255,255,0.09)' : 'rgba(16,16,24,0.07)',
-    headerBorder: v('--border', dark ? 'rgba(255,255,255,.10)' : 'rgba(24,24,27,.10)'),
+    headerBorder: v('--line', dark ? 'rgba(240,240,240,.06)' : 'rgba(20,20,20,.075)'),
     headerText: v('--text-tertiary', '#6E6E77'),
-    headerSelBg: mixColor(accent, v('--bg-surface-2', '#F4F4F5'), dark ? 0.2 : 0.1),
-    headerSelFullBg: mixColor(accent, v('--bg-surface-2', '#F4F4F5'), dark ? 0.36 : 0.22),
-    headerSelText: v('--accent-text', '#4B49C8'),
+    headerSelBg: v('--state-selected', dark ? 'rgba(240,240,240,.085)' : 'rgba(20,20,20,.07)'),
+    headerSelFullBg: mixColor(accent, v('--bg-canvas', '#FCFCFC'), dark ? 0.3 : 0.18),
+    headerSelText: v('--text-primary', dark ? '#F0F0F0' : '#141414'),
     accent,
-    accentText: v('--accent-text', '#4B49C8'),
-    accentSoft: v('--accent-soft', 'rgba(94,92,230,.10)'),
-    // Input cells keep the spreadsheet convention of "blue inputs"; with the monochrome (graphite) accent the accent
-    // is grey, so fall back to the info blue to stay distinguishable from formula cells.
-    inputBg: mixColor(mono ? v('--info', '#3B82F6') : accent, v('--bg-canvas', '#FFFFFF'), dark ? 0.18 : 0.08),
-    inputText: mono ? v('--info-text', '#1F6FD1') : v('--accent-text', '#4B49C8'),
+    accentText: v('--accent-text', '#235F95'),
+    accentSoft: v('--accent-soft', 'rgba(47,110,167,.10)'),
+    // Cells to fill in: the accent wash with accent text (LOOK.md §2).
+    inputBg: tones.accent.fill,
+    inputText: tones.accent.text,
+    tones,
     loss: v('--loss', '#E5484D'),
     lossText: v('--loss-text', '#C9302C'),
     gainText: v('--gain-text', '#0B7F45'),
     warning: v('--warning', '#F5A524'),
     warningSoft: dark ? 'rgba(245,165,36,.22)' : 'rgba(245,165,36,.26)',
-    borderStrong: v('--border-strong', 'rgba(24,24,27,.18)'),
-    frozenShadow: dark ? 'rgba(0,0,0,.45)' : 'rgba(24,24,27,.10)',
-    cat: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => v(`--cat-${i}`)).map((c, i) => c || ['#5E5CE6', '#0EA5E9', '#14B8A6', '#F59E0B', '#EC4899', '#A855F7', '#65A30D', '#EA580C'][i]),
+    borderStrong: v('--line-strong', dark ? 'rgba(240,240,240,.11)' : 'rgba(20,20,20,.14)'),
+    rule: ruleColor(dark),
+    cat: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => v(`--cat-${i}`)).map((c, i) => c || ['#5D95C4', '#579D9F', '#619F78', '#AC8947', '#CA7270', '#B97897', '#909498', '#5D95C4'][i]),
     font: v('--font-ui', 'Inter Variable, Inter, system-ui, sans-serif'),
     scale: fontSize / 14,
   };
@@ -143,8 +157,35 @@ function hexToHsl(hex: string): [number, number, number] | null {
 
 const hsl = (h: number, s: number, l: number) => `hsl(${Math.round(h * 360)} ${Math.round(s * 100)}% ${Math.round(l * 1000) / 10}%)`;
 
+/** The lines of a table's own borders (headings, totals): the same gray wherever they are drawn. */
+const ruleColor = (dark: boolean): string => (dark ? 'rgba(240,240,240,.34)' : 'rgba(20,20,20,.38)');
+
+/** A stored border color as the theme draws it: grays take the theme's rule. */
+export const adaptLine = (hex: string | undefined, dark: boolean): string => (!hex || isGray(hex) ? ruleColor(dark) : adaptText(hex, dark));
+
+/** A color without a hue to speak of. */
+function isGray(hex: string): boolean {
+  const c = hexToHsl(hex);
+  return !!c && c[1] * (1 - Math.abs(2 * c[2] - 1)) < 0.08;
+}
+
+export type Tone = 'accent' | 'blue' | 'green' | 'amber' | 'coral';
+/**
+ * The colours the app's own sheets and highlight choices store (Excel needs a hex), by what they stand for. They are
+ * drawn in the theme's tones, so a ready-made sheet looks like the rest of the app; the file keeps its hex.
+ */
+const OWN_FILLS: Record<string, Tone> = { '#E8F0FE': 'accent', '#DDEBF8': 'blue', '#DCFCE7': 'green', '#DCF2E3': 'green', '#FCEFD0': 'amber', '#FDE2E1': 'coral', '#FBE3E4': 'coral' };
+const OWN_TEXTS: Record<string, Tone> = { '#1A56DB': 'accent', '#1F6FA8': 'blue', '#166534': 'green', '#0B7F45': 'green', '#A15C00': 'amber', '#B91C1C': 'coral', '#C9302C': 'coral' };
+export const ownFill = (hex: string): Tone | undefined => OWN_FILLS[hex.toUpperCase()];
+export const ownText = (hex: string): Tone | undefined => OWN_TEXTS[hex.toUpperCase()];
+/** Saturation of a tint on the dark sheet: the content tags are about 0.1, a stronger fill a little more. */
+const MAX_TINT = 0.22;
+
 const fillCache = new Map<string, string>();
+/** A stored fill as the page draws it (CSS). The canvas asks `Theme.tones` for the app's own colours first. */
 export function adaptFill(hex: string, dark: boolean): string {
+  const own = ownFill(hex);
+  if (own) return own === 'accent' ? 'var(--accent-soft)' : `var(--c-${own}-wash)`;
   if (!dark) return hex;
   const k = `f${hex}`;
   const hit = fillCache.get(k);
@@ -153,14 +194,23 @@ export function adaptFill(hex: string, dark: boolean): string {
   let out = hex;
   if (c) {
     const [h, s, l] = c;
+    // A gray stays a gray (a tint of a few percent turned into a brown or navy band).
+    if (s * (1 - Math.abs(2 * l - 1)) < 0.03) {
+      const gray = hsl(0, 0, l > 0.6 ? 0.1 + (1 - l) * 0.9 : Math.max(0.22, l * 0.7));
+      fillCache.set(k, gray);
+      return gray;
+    }
     // Pastels become deep tints; saturated mid-tones are muted.
-    out = l > 0.6 ? hsl(h, Math.min(0.55, s * 0.6), 0.1 + (1 - l) * 0.9) : hsl(h, s * 0.75, Math.max(0.22, l * 0.7));
+    out = l > 0.6 ? hsl(h, Math.min(MAX_TINT, s * 0.6, 0.1 + (1 - l) * 0.5), 0.14 + (1 - l) * 0.55) : hsl(h, s * 0.75, Math.max(0.22, l * 0.7));
   }
   fillCache.set(k, out);
   return out;
 }
 
+/** A stored text color as the page draws it (CSS), see `adaptFill`. */
 export function adaptText(hex: string, dark: boolean): string {
+  const own = ownText(hex);
+  if (own) return own === 'accent' ? 'var(--accent-text)' : `var(--c-${own}-text)`;
   if (!dark) return hex;
   const k = `t${hex}`;
   const hit = fillCache.get(k);
@@ -190,34 +240,58 @@ interface PaneRect {
   spill?: boolean;
 }
 
-interface AnimRect {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-}
-
 const PAD = 6;
+/** A row grows no taller than this to show its text; someone can still drag it taller. */
+const MAX_AUTO_ROW_H = 400;
 
 /** Display-only: numeric cells paint a true minus (U+2212) instead of the ASCII hyphen the engine emits for export/formula-bar use. */
 function shownText(cd: CellData): string {
-  return cd.k === 1 && cd.d.charCodeAt(0) === 45 ? '\u2212' + cd.d.slice(1) : cd.d;
+  return cd.k === 1 ? drawnNumber(cd.d) : cd.d;
 }
 
+const drawnNumber = (d: string): string => regionShown(d.charCodeAt(0) === 45 ? '\u2212' + d.slice(1) : d);
+
 /**
- * Damped-spring step response (0 → 1) at `ms`, matching the motion token table (`glide` 420/34, `roll` 200/24).
- * Drives canvas glides without a JS animation library; transform-free because it is a canvas.
+ * The CSS cubic-bezier(x1, y1, x2, y2) easing as a function of progress 0..1 (Newton steps, then bisection). The canvas
+ * roll uses the app's ease-out (motion tokens `ease.out`), so it never overshoots.
  */
-function springAt(ms: number, k: number, c: number): number {
-  const t = Math.max(0, ms) / 1000;
-  const w0 = Math.sqrt(k);
-  const z = c / (2 * w0);
-  if (z >= 1) return 1 - Math.exp(-w0 * t) * (1 + w0 * t);
-  const wd = w0 * Math.sqrt(1 - z * z);
-  return 1 - Math.exp(-z * w0 * t) * (Math.cos(wd * t) + ((z * w0) / wd) * Math.sin(wd * t));
+export function bezierEase([x1, y1, x2, y2]: readonly number[]): (p: number) => number {
+  const ax = 3 * x1 - 3 * x2 + 1;
+  const bx = 3 * x2 - 6 * x1;
+  const cx = 3 * x1;
+  const ay = 3 * y1 - 3 * y2 + 1;
+  const by = 3 * y2 - 6 * y1;
+  const cy = 3 * y1;
+  const x = (t: number) => ((ax * t + bx) * t + cx) * t;
+  const y = (t: number) => ((ay * t + by) * t + cy) * t;
+  const dx = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
+  return (p: number) => {
+    if (p <= 0) return 0;
+    if (p >= 1) return 1;
+    let t = p;
+    for (let i = 0; i < 6; i++) {
+      const d = dx(t);
+      if (Math.abs(d) < 1e-6) break;
+      const next = t - (x(t) - p) / d;
+      if (next < 0 || next > 1) break;
+      t = next;
+    }
+    if (Math.abs(x(t) - p) > 1e-4) {
+      let lo = 0;
+      let hi = 1;
+      t = p;
+      for (let i = 0; i < 24 && Math.abs(x(t) - p) > 1e-5; i++) {
+        if (x(t) < p) lo = t;
+        else hi = t;
+        t = (lo + hi) / 2;
+      }
+    }
+    return y(t);
+  };
 }
-const GLIDE = { k: 420, c: 34, ms: 460 };
-const ROLL = { k: 200, c: 24, ms: 600, stagger: 28 };
+const easeOut = bezierEase(ease.out);
+/** The roll of a committed result: one 200ms ease-out for every changed digit together (REGISTER.numberRoll). */
+const ROLL_MS = REGISTER.numberRoll.in;
 
 export interface GridHover {
   zone: 'cell' | 'colhead' | 'rowhead' | 'corner';
@@ -238,10 +312,6 @@ export class GridCanvas {
   private h = 0;
   private offPaint: () => void;
   private offTheme: () => void;
-  private anim: { from: AnimRect; to: AnimRect; t0: number } | null = null;
-  private animActive: { from: AnimRect; to: AnimRect; t0: number } | null = null;
-  private lastPrimary: AnimRect | null = null;
-  private lastActive: AnimRect | null = null;
   private loopRaf = 0;
   private hover: GridHover | null = null;
   private roll: { r: number; c: number; sheetId: string; before: string; t0: number; dir: number } | null = null;
@@ -257,15 +327,19 @@ export class GridCanvas {
     this.theme = readTheme();
     this.offPaint = ctrl.onPaint((layer) => this.draw(layer));
     ctrl.onCommitted = (r, c, before, sheetId) => this.startRoll(r, c, before, sheetId);
+    ctrl.textHeight = (cd, width) => this.textHeight(cd, width);
+    ctrl.refitRows();
     this.offTheme = subscribeRootAttrs(() => {
       this.theme = readTheme();
       fillCache.clear();
       this.measureCache.clear();
+      ctrl.refitRows();
       ctrl.paint();
     });
     this.watchDpr();
     if (typeof document !== 'undefined' && document.fonts?.ready) void document.fonts.ready.then(() => {
       this.measureCache.clear();
+      ctrl.refitRows();
       ctrl.paint();
     });
   }
@@ -284,6 +358,7 @@ export class GridCanvas {
 
   dispose(): void {
     if (this.ctrl.onCommitted) this.ctrl.onCommitted = null;
+    this.ctrl.textHeight = null;
     this.offPaint();
     this.offTheme();
     this.mq?.removeEventListener('change', this.onDpr);
@@ -321,7 +396,7 @@ export class GridCanvas {
     const num = (t: string) => parseFloat(t.replace(/[−–]/g, '-').replace(/[^0-9.\-]/g, ''));
     const a = num(before);
     const b = num(cd.d);
-    this.roll = { r, c, sheetId, before: /\d/.test(before) ? before.replace(/^-/, '\u2212') : '', t0: performance.now(), dir: Number.isFinite(a) && Number.isFinite(b) && b < a ? -1 : 1 };
+    this.roll = { r, c, sheetId, before: /\d/.test(before) ? drawnNumber(before) : '', t0: performance.now(), dir: Number.isFinite(a) && Number.isFinite(b) && b < a ? -1 : 1 };
     this.draw('base');
     this.draw('overlay');
   }
@@ -352,6 +427,21 @@ export class GridCanvas {
       this.measureCache.set(k, w);
     }
     return w;
+  }
+
+  /** Text on several lines: wrapped, or typed with line breaks (which show without "Wrap text", as in Excel). */
+  private isMultiline(cd: CellData, st: CellStyle): boolean {
+    return cd.k === 2 && (!!st.align?.wrap || cd.d.includes('\n'));
+  }
+
+  /** The height a cell's text needs in a column `width` px wide; 0 when the default row height does. */
+  private textHeight(cd: CellData, width: number): number {
+    const st = this.ctrl.style(cd.s);
+    const size = (st.font?.size ?? 13) * this.theme.scale;
+    const many = this.isMultiline(cd, st);
+    const lines = many ? this.wrapLines(this.bctx, cd.d, this.fontFor(st), st.align?.wrap ? width - PAD * 2 : Infinity).length : 1;
+    if (lines === 1 && (st.font?.size ?? 13) <= 13) return 0;
+    return Math.min(MAX_AUTO_ROW_H, lines * Math.round(size * 1.3) + 8);
   }
 
   /** The panes (frozen corner, frozen rows, frozen cols, main) with their visible index ranges. */
@@ -395,32 +485,18 @@ export class GridCanvas {
       this.drawPane(ctx, pane, l);
       ctx.restore();
     }
-    // Frozen pane dividers: a 2px line plus a soft shadow once content scrolls under them.
+    // Frozen pane dividers: one line, a step stronger than a cell's.
     if (l.fc) {
       const x = l.headerW + l.frozenW;
-      if (this.ctrl.vp.scrollLeft > 0) {
-        const g = ctx.createLinearGradient(x, 0, x + 8, 0);
-        g.addColorStop(0, th.frozenShadow);
-        g.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(x, l.headerH, 8, this.h - l.headerH);
-      }
       ctx.fillStyle = th.borderStrong;
       // Above the frozen rows the divider steps aside for titles that run across it.
       const top = this.ctrl.vp.scrollLeft === 0 ? l.headerH + l.frozenH : l.headerH;
-      ctx.fillRect(x - 1, top, 2, this.h - top);
+      ctx.fillRect(x - 1, top, 1, this.h - top);
     }
     if (l.fr) {
       const y = l.headerH + l.frozenH;
-      if (this.ctrl.vp.scrollTop > 0) {
-        const g = ctx.createLinearGradient(0, y, 0, y + 8);
-        g.addColorStop(0, th.frozenShadow);
-        g.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(l.headerW, y, this.w - l.headerW, 8);
-      }
       ctx.fillStyle = th.borderStrong;
-      ctx.fillRect(l.headerW, y - 1, this.w - l.headerW, 2);
+      ctx.fillRect(l.headerW, y - 1, this.w - l.headerW, 1);
     }
   }
 
@@ -459,22 +535,27 @@ export class GridCanvas {
 
     // 1. gridlines
     ctx.beginPath();
-    ctx.strokeStyle = th.grid;
+    ctx.strokeStyle = th.gridCol;
     ctx.lineWidth = 1 / this.dpr;
     for (let i = 1; i < xs.length; i++) {
       const x = this.crisp(xs[i] - 0.5);
-      if (x < p.x || x > right) continue;
+      // One line where columns are hidden, not one for each on top of the other.
+      if (x < p.x || x > right || xs[i] === xs[i - 1]) continue;
       ctx.moveTo(x, p.y);
       ctx.lineTo(x, bottom);
     }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.strokeStyle = th.grid;
     for (let i = 1; i < ys.length; i++) {
       const y = this.crisp(ys[i] - 0.5);
-      if (y < p.y || y > bottom) continue;
+      if (y < p.y || y > bottom || ys[i] === ys[i - 1]) continue;
       ctx.moveTo(p.x, y);
       ctx.lineTo(right, y);
     }
     ctx.stroke();
 
+    const head = ctrl.filter?.rect;
     // 2. fills, bars and borders
     const lineW = 1 / this.dpr;
     for (let ri = 0; ri <= p.r1 - p.r0; ri++) {
@@ -490,6 +571,7 @@ export class GridCanvas {
         if (!cd) continue;
         const x = xs[ci];
         const w = xs[ci + 1] - x;
+        if (w <= 0) continue;
         this.paintCellBack(ctx, cd, x, y, w, hgt, lineW);
       }
     }
@@ -517,7 +599,10 @@ export class GridCanvas {
         if (!cd || !cd.d) continue;
         const x = c >= p.c0 ? xs[c - p.c0] : ctrl.colX(c, l);
         const w = cols.size(c);
-        this.paintText(ctx, cd, r, c, x, y, w, hgt, p, l);
+        if (w <= 0) continue;
+        // A filtered table's headings stop short of their key: words are cut, never covered.
+        const keyRoom = head && r === head.r0 && c >= head.c0 && c <= head.c1 ? Math.min(22, w / 2) : 0;
+        this.paintText(ctx, cd, r, c, x, y, w - keyRoom, hgt, p, l);
       }
     }
     for (const m of merges) {
@@ -529,10 +614,20 @@ export class GridCanvas {
     void rows;
   }
 
+  private fillOf(hex: string): string {
+    const own = ownFill(hex);
+    return own ? this.theme.tones[own].fill : adaptFill(hex, this.theme.dark);
+  }
+
+  private textOf(hex: string): string {
+    const own = ownText(hex);
+    return own ? this.theme.tones[own].text : adaptText(hex, this.theme.dark);
+  }
+
   private paintCellBack(ctx: CanvasRenderingContext2D, cd: CellData, x: number, y: number, w: number, h: number, lineW: number): void {
     const th = this.theme;
     const st = this.effStyle(cd);
-    let fill = st.fill ? adaptFill(st.fill, th.dark) : null;
+    let fill = st.fill ? this.fillOf(st.fill) : null;
     if (!fill && st.role === 'input') fill = th.inputBg;
     if (fill) {
       ctx.fillStyle = fill;
@@ -557,7 +652,8 @@ export class GridCanvas {
         if (!b) continue;
         const wpx = b.style === 'thick' ? 3 : b.style === 'medium' ? 2 : 1;
         ctx.save();
-        ctx.fillStyle = adaptText(b.color || '#000000', th.dark);
+        // A gray or black line is a rule at one strength, whichever gray a file or a template brought.
+        ctx.fillStyle = b.color && ownText(b.color) ? this.textOf(b.color) : adaptLine(b.color, th.dark);
         if (b.style === 'dashed') {
           ctx.strokeStyle = ctx.fillStyle;
           ctx.setLineDash([3, 2]);
@@ -591,23 +687,29 @@ export class GridCanvas {
     ctx.font = font;
     let color = th.text;
     if (cd.k === 4) color = th.lossText;
-    else if (st.font?.color) color = adaptText(st.font.color, th.dark);
+    else if (st.font?.color) color = this.textOf(st.font.color);
     else if (st.role === 'input') color = th.inputText;
     const numFmt = ctrl.style(cd.s).numFmt ?? '';
     if (/\[red\]/i.test(numFmt) && /^[-(−]/.test(cd.d)) color = th.lossText;
     const hAlign = st.align?.h ?? (cd.k === 1 ? 'right' : cd.k === 3 || cd.k === 4 ? 'center' : 'left');
     const vAlign = st.align?.v ?? 'middle';
-    const shown = shownText(cd);
+    const shown = cd.k === 3 ? cellShown(cd, st.role) : shownText(cd);
     let text = shown;
     const tw = this.measure(ctx, text, font);
     let clipX0 = x;
     let clipX1 = x + w;
-    const wrap = !!st.align?.wrap && cd.k === 2;
+    const wrap = this.isMultiline(cd, st);
     if (!wrap && !merged && tw > w - PAD * 2) {
       if (cd.k === 1) {
-        // Numbers that don't fit show #### like Excel.
-        const hashW = this.measure(ctx, '#', font);
-        text = '#'.repeat(Math.max(1, Math.floor((w - PAD * 2) / Math.max(1, hashW))));
+        // A General number that doesn't fit is shortened (fewer decimals, then 1.23E+17) as Excel does; formatted
+        // numbers that don't fit show ####.
+        const room = w - PAD * 2;
+        const short = !numFmt || /^general$/i.test(numFmt) ? fitGeneral(cd.d, (t) => this.measure(ctx, t, font) <= room) : null;
+        if (short) text = regionShown(short);
+        else {
+          const hashW = this.measure(ctx, '#', font);
+          text = '#'.repeat(Math.max(1, Math.floor(room / Math.max(1, hashW))));
+        }
       } else if (cd.k === 2 && hAlign === 'left') {
         // Overflow into empty cells to the right.
         let cc = c + 1;
@@ -644,10 +746,11 @@ export class GridCanvas {
     ctx.fillStyle = color;
     const size = (st.font?.size ?? 13) * th.scale;
     if (wrap) {
-      const lines = this.wrapLines(ctx, text, font, w - PAD * 2);
+      const lines = this.wrapLines(ctx, text, font, st.align?.wrap ? w - PAD * 2 : Infinity);
       const lh = Math.round(size * 1.3);
       const total = lines.length * lh;
-      let ty = vAlign === 'top' ? y + 4 + lh / 2 : vAlign === 'bottom' ? y + h - 4 - total + lh / 2 : y + (h - total) / 2 + lh / 2;
+      // Text taller than its cell starts at the top: its first lines show, not the middle ones.
+      let ty = vAlign === 'top' || total > h - 4 ? y + 4 + lh / 2 : vAlign === 'bottom' ? y + h - 4 - total + lh / 2 : y + (h - total) / 2 + lh / 2;
       for (const line of lines) {
         const lw = this.measure(ctx, line, font);
         const tx = hAlign === 'right' ? x + w - PAD - lw : hAlign === 'center' ? x + (w - lw) / 2 : x + PAD;
@@ -743,34 +846,20 @@ export class GridCanvas {
     const primaryIdx = ranges.length - 1;
     ranges.forEach((range, i) => {
       const rect = this.clampRect(range);
-      const target = ctrl.rectPx(rect, l);
-      let rp = target;
-      if (i === primaryIdx) {
-        const anim = this.animFor('primary', target, rect, l, now);
-        if (anim.animating) animating = true;
-        rp = anim.rect;
-      }
+      const rp = ctrl.rectPx(rect, l);
       this.withPaneClip(ctx, rect, l, () => {
         const single = rect.r0 === rect.r1 && rect.c0 === rect.c1;
         const m = ctrl.mergeAt(rect.r0, rect.c0);
         const isOneMerged = !!m && m.r0 === rect.r0 && m.c0 === rect.c0 && m.r1 === rect.r1 && m.c1 === rect.c1;
         if (!single && !isOneMerged) {
           ctx.fillStyle = th.accent;
-          ctx.globalAlpha = th.dark ? 0.14 : 0.08;
+          ctx.globalAlpha = th.dark ? 0.14 : 0.1;
           ctx.fillRect(rp.x, rp.y, rp.w, rp.h);
           ctx.globalAlpha = 1;
         }
-        if (i === primaryIdx && !editing) {
-          // A soft lit halo outside the border: the selection reads as a raised, lit frame.
-          ctx.strokeStyle = th.accent;
-          ctx.globalAlpha = th.dark ? 0.26 : 0.14;
-          ctx.lineWidth = 3;
-          ctx.strokeRect(rp.x - 2.5, rp.y - 2.5, rp.w + 4, rp.h + 4);
-          ctx.globalAlpha = 1;
-        }
         ctx.strokeStyle = th.accent;
-        ctx.lineWidth = i === primaryIdx ? 2 : 1;
-        const inset = i === primaryIdx ? 1 : 0.5;
+        ctx.lineWidth = i === primaryIdx ? 1.5 : 1;
+        const inset = i === primaryIdx ? 0.75 : 0.5;
         ctx.strokeRect(rp.x - 1 + inset, rp.y - 1 + inset, rp.w + 1 - inset * 2 + (i === primaryIdx ? 0 : 0), rp.h + 1 - inset * 2);
       });
     });
@@ -783,17 +872,14 @@ export class GridCanvas {
       const pr = this.clampRect(ctrl.primary);
       const bigger = pr.r1 > ar.r1 || pr.c1 > ar.c1 || pr.r0 < ar.r0 || pr.c0 < ar.c0 || ranges.length > 1;
       if (bigger) {
-        const target = ctrl.rectPx(ar, l);
-        const anim = this.animFor('active', target, ar, l, now);
-        if (anim.animating) animating = true;
-        const rp = anim.rect;
+        const rp = ctrl.rectPx(ar, l);
         this.withPaneClip(ctx, ar, l, () => {
           ctx.clearRect(rp.x, rp.y, rp.w - 1, rp.h - 1);
           ctx.strokeStyle = th.accent;
           ctx.lineWidth = 1.5;
           ctx.strokeRect(rp.x + 0.75, rp.y + 0.75, rp.w - 2.5, rp.h - 2.5);
         });
-      } else this.lastActive = null;
+      }
     }
 
     // Spill outline for the active dynamic array.
@@ -815,11 +901,10 @@ export class GridCanvas {
       const pr = this.clampRect(ctrl.primary);
       const full = ctrl.primary.r1 >= MAX_ROWS - 1 || ctrl.primary.c1 >= MAX_COLS - 1;
       if (!full) {
-        const glide = this.anim ? this.toScreen(this.interp(this.anim, now), pr, l) : null;
-        const rp = glide ?? (this.lastPrimary ? this.toScreen(this.lastPrimary, pr, l) : ctrl.rectPx(pr, l));
+        const rp = ctrl.rectPx(pr, l);
         const cx = rp.x + rp.w - 1;
         const cy = rp.y + rp.h - 1;
-        if (cx > l.headerW + 2 && cy > l.headerH + 2) this.drawFillDome(ctx, cx, cy, !!this.hover?.fill || !!ctrl.fillPreview);
+        if (cx > l.headerW + 2 && cy > l.headerH + 2) this.drawFillHandle(ctx, cx, cy, !!this.hover?.fill || !!ctrl.fillPreview);
       }
     }
 
@@ -850,23 +935,20 @@ export class GridCanvas {
       }
     }
 
-    // Copy marquee: marching ants.
+    // Copy marquee: static dashes (CRT-01: nothing repaints while it is shown; Escape or the next edit clears it).
     if (ctrl.marquee && ctrl.marquee.sheetId === ctrl.sheetId) {
       const rect = this.clampRect(ctrl.marquee.rect);
       const rp = ctrl.rectPx(rect, l);
-      const reduced = isReducedMotion();
       this.withPaneClip(ctx, rect, l, () => {
         ctx.save();
         ctx.lineWidth = 1.5;
         ctx.strokeStyle = th.bg;
         ctx.strokeRect(rp.x + 1, rp.y + 1, rp.w - 3, rp.h - 3);
         ctx.setLineDash([5, 4]);
-        ctx.lineDashOffset = reduced ? 0 : -((now / 45) % 9);
         ctx.strokeStyle = th.accent;
         ctx.strokeRect(rp.x + 1, rp.y + 1, rp.w - 3, rp.h - 3);
         ctx.restore();
       });
-      if (!reduced) animating = true;
     }
 
     // Formula reference highlights while editing.
@@ -891,30 +973,17 @@ export class GridCanvas {
     if (animating) this.loop();
   }
 
-  /** The fill handle as a small lit dome (keycap family), with a bg ring so it reads on any fill. */
-  private drawFillDome(ctx: CanvasRenderingContext2D, cx: number, cy: number, hot: boolean): void {
+  /** The fill handle: a flat accent square with a 1.5px canvas-coloured ring, so it reads on any fill. */
+  private drawFillHandle(ctx: CanvasRenderingContext2D, cx: number, cy: number, hot: boolean): void {
     const th = this.theme;
-    const s = hot ? 10 : 8;
+    const s = hot ? 8 : 6;
     const x = cx - s / 2;
     const y = cy - s / 2;
     ctx.save();
-    // contact shadow
-    ctx.fillStyle = th.dark ? 'rgba(0,0,0,0.55)' : 'rgba(16,16,24,0.22)';
-    roundRect(ctx, x - 0.5, y + 1, s + 1, s + 1, 3);
-    ctx.fill();
-    // bg ring
     ctx.fillStyle = th.bg;
-    roundRect(ctx, x - 1.5, y - 1.5, s + 3, s + 3, 3.5);
-    ctx.fill();
-    // lit face
-    const g = ctx.createLinearGradient(0, y, 0, y + s);
-    g.addColorStop(0, mixColor('#ffffff', th.accent, th.dark ? 0.1 : 0.22));
-    g.addColorStop(1, th.accent);
-    ctx.fillStyle = g;
-    roundRect(ctx, x, y, s, s, 2.5);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.fillRect(x + 2, y + 0.75, s - 4, 1);
+    ctx.fillRect(x - 1.5, y - 1.5, s + 3, s + 3);
+    ctx.fillStyle = th.accent;
+    ctx.fillRect(x, y, s, s);
     ctx.restore();
   }
 
@@ -930,9 +999,6 @@ export class GridCanvas {
     x = Math.min(Math.max(l.headerW + 4, x), this.w - w - 4);
     y = Math.min(Math.max(l.headerH + 4, y), this.h - h - 4);
     ctx.save();
-    ctx.fillStyle = th.dark ? 'rgba(0,0,0,0.5)' : 'rgba(16,16,24,0.18)';
-    roundRect(ctx, x, y + 1.5, w, h, 10);
-    ctx.fill();
     ctx.fillStyle = th.text;
     roundRect(ctx, x, y, w, h, 10);
     ctx.fill();
@@ -953,13 +1019,14 @@ export class GridCanvas {
     if (!cd || cd.k !== 1) return false;
     const elapsed = now - ro.t0;
     const text = shownText(cd);
-    const total = ROLL.ms + ROLL.stagger * Math.min(text.length, 10);
-    if (elapsed > total) return false;
+    if (elapsed >= ROLL_MS) return false;
+    // Every changed digit moves together on the ease-out: no stagger, no overshoot.
+    const p = easeOut(elapsed / ROLL_MS);
     const th = this.theme;
     const st = this.effStyle(cd);
     const font = this.fontFor(st);
     let color = th.text;
-    if (st.font?.color) color = adaptText(st.font.color, th.dark);
+    if (st.font?.color) color = this.textOf(st.font.color);
     else if (st.role === 'input') color = th.inputText;
     const numFmt = ctrl.style(cd.s).numFmt ?? '';
     if (/\[red\]/i.test(numFmt) && /^[-(−]/.test(text)) color = th.lossText;
@@ -988,7 +1055,6 @@ export class GridCanvas {
       ctx.textAlign = 'left';
       ctx.fillStyle = color;
       const n = Math.max(text.length, before.length);
-      let order = 0;
       for (let j = 0; j < n; j++) {
         const ni = text.length - 1 - j;
         const bi = before.length - 1 - j;
@@ -1001,15 +1067,12 @@ export class GridCanvas {
           ctx.fillText(nc, npos, ty);
           continue;
         }
-        const p = Math.min(1, springAt(elapsed - order * ROLL.stagger, ROLL.k, ROLL.c));
-        const q = Math.max(0, Math.min(1, (elapsed - order * ROLL.stagger) / 140));
-        order++;
         if (bc) {
-          ctx.globalAlpha = Math.max(0, 1 - q);
+          ctx.globalAlpha = 1 - p;
           ctx.fillText(bc, bpos, ty - ro.dir * travel * p);
         }
         if (nc) {
-          ctx.globalAlpha = Math.min(1, q * 1.2);
+          ctx.globalAlpha = p;
           ctx.fillText(nc, npos, ty + ro.dir * travel * (1 - p));
         }
       }
@@ -1029,49 +1092,6 @@ export class GridCanvas {
   private clampRect(r: Rect): Rect {
     const ctrl = this.ctrl;
     return { r0: r.r0, c0: r.c0, r1: Math.min(r.r1, ctrl.rows.count - 1), c1: Math.min(r.c1, ctrl.cols.count - 1) };
-  }
-
-  /** Content-space rect (frozen-aware) → screen. */
-  private toScreen(a: AnimRect, rect: Rect, l: Layout): { x: number; y: number; w: number; h: number } {
-    const sx = rect.c0 >= l.fc ? this.ctrl.vp.scrollLeft : 0;
-    const sy = rect.r0 >= l.fr ? this.ctrl.vp.scrollTop : 0;
-    return { x: l.headerW + a.x0 - sx, y: l.headerH + a.y0 - sy, w: a.x1 - a.x0, h: a.y1 - a.y0 };
-  }
-
-  /** Glide the selection between positions (content coordinates, so scrolling never animates). */
-  private animFor(which: 'primary' | 'active', target: { x: number; y: number; w: number; h: number }, rect: Rect, l: Layout, now: number): { rect: { x: number; y: number; w: number; h: number }; animating: boolean } {
-    const ctrl = this.ctrl;
-    const straddles = (rect.c0 < l.fc && rect.c1 >= l.fc) || (rect.r0 < l.fr && rect.r1 >= l.fr);
-    const to: AnimRect = { x0: ctrl.cols.offset(rect.c0), y0: ctrl.rows.offset(rect.r0), x1: ctrl.cols.end(rect.c1), y1: ctrl.rows.end(rect.r1) };
-    const last = which === 'primary' ? this.lastPrimary : this.lastActive;
-    let cur = which === 'primary' ? this.anim : this.animActive;
-    const reduced = isReducedMotion();
-    const same = (a: AnimRect | null) => !!a && a.x0 === to.x0 && a.y0 === to.y0 && a.x1 === to.x1 && a.y1 === to.y1;
-    if (!same(cur?.to ?? null) && last && !straddles && !reduced && !this.ctrl.fillPreview) {
-      const from = cur ? this.interp(cur, now) : last;
-      const far = Math.abs(from.x0 - to.x0) + Math.abs(from.y0 - to.y0) > 1600;
-      cur = far ? null : { from, to, t0: now };
-    } else if (!same(cur?.to ?? null)) cur = null;
-    if (which === 'primary') {
-      this.anim = cur;
-      this.lastPrimary = to;
-    } else {
-      this.animActive = cur;
-      this.lastActive = to;
-    }
-    if (!cur || straddles) return { rect: target, animating: false };
-    if (now - cur.t0 >= GLIDE.ms) {
-      if (which === 'primary') this.anim = null;
-      else this.animActive = null;
-      return { rect: target, animating: false };
-    }
-    return { rect: this.toScreen(this.interp(cur, now), rect, l), animating: true };
-  }
-
-  private interp(a: { from: AnimRect; to: AnimRect; t0: number }, now: number): AnimRect {
-    const e = now - a.t0 >= GLIDE.ms ? 1 : springAt(now - a.t0, GLIDE.k, GLIDE.c);
-    const lerp = (x: number, y: number) => x + (y - x) * e;
-    return { x0: lerp(a.from.x0, a.to.x0), y0: lerp(a.from.y0, a.to.y0), x1: lerp(a.from.x1, a.to.x1), y1: lerp(a.from.y1, a.to.y1) };
   }
 
   /** Clip drawing of a range to the pane(s) it lives in, so it never paints over frozen panes. */
@@ -1158,9 +1178,9 @@ export class GridCanvas {
     const ctrl = this.ctrl;
     const th = this.theme;
     const v = ctrl.visible();
-    const fontSize = 11 * th.scale;
-    const font = `500 ${fontSize}px ${th.font}`;
-    const fontSel = `600 ${fontSize}px ${th.font}`;
+    const fontSize = 12 * th.scale;
+    const font = `400 ${fontSize}px ${th.font}`;
+    const fontSel = `500 ${fontSize}px ${th.font}`;
     // Selection coverage per header.
     const colState = (c: number): 0 | 1 | 2 => {
       let s: 0 | 1 | 2 = 0;
@@ -1181,14 +1201,9 @@ export class GridCanvas {
       return s;
     };
     const hv = this.hover;
-    // Column header strip: a machined plate (lit top, slightly darker foot).
-    const hg = ctx.createLinearGradient(0, 0, 0, l.headerH);
-    hg.addColorStop(0, th.headerTop);
-    hg.addColorStop(1, th.headerBg);
-    ctx.fillStyle = hg;
+    // Column header strip: a flat fill with hairlines (brief §4: no lit or machined surfaces).
+    ctx.fillStyle = th.headerBg;
     ctx.fillRect(l.headerW, 0, this.w - l.headerW, l.headerH);
-    ctx.fillStyle = th.headerHl;
-    ctx.fillRect(l.headerW, 0, this.w - l.headerW, 1);
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'center';
     const colsToDraw: number[] = [];
@@ -1198,6 +1213,7 @@ export class GridCanvas {
     for (const c of colsToDraw) {
       const x = ctrl.colX(c, l);
       const w = ctrl.cols.size(c);
+      if (w <= 0) continue;
       ctx.save();
       ctx.beginPath();
       if (c >= l.fc) ctx.rect(fx, 0, this.w - fx, l.headerH);
@@ -1207,9 +1223,6 @@ export class GridCanvas {
       if (s) {
         ctx.fillStyle = s === 2 ? th.headerSelFullBg : th.headerSelBg;
         ctx.fillRect(x, 0, w, l.headerH);
-        ctx.fillStyle = th.accent;
-        roundRect(ctx, x + 2, l.headerH - 2.5, Math.max(2, w - 4), 2.5, 1.25);
-        ctx.fill();
       } else if (hv && hv.c === c && hv.zone !== 'rowhead' && hv.zone !== 'corner') {
         ctx.fillStyle = hv.zone === 'colhead' ? th.ghostStrong : th.ghost;
         ctx.fillRect(x, 0, w, l.headerH);
@@ -1218,26 +1231,32 @@ export class GridCanvas {
       ctx.fillStyle = s ? th.headerSelText : th.headerText;
       ctx.fillText(colName(c), x + w / 2, l.headerH / 2 + 0.5);
       ctx.fillStyle = th.headerBorder;
-      ctx.fillRect(Math.round(x + w) - 1, 4, 1 / this.dpr + 0.0, l.headerH - 8);
+      ctx.fillRect(Math.round(x + w) - 1, 0, 1 / this.dpr, l.headerH);
+      if (c > 0 && ctrl.cols.isFolded(c - 1)) {
+        // Hidden columns before this one: a small double line where they are.
+        ctx.fillStyle = th.text3;
+        ctx.fillRect(Math.round(x) - 1, 5, 1, l.headerH - 10);
+        ctx.fillRect(Math.round(x) + 1, 5, 1, l.headerH - 10);
+      }
       ctx.restore();
     }
     ctx.fillStyle = th.headerBorder;
     ctx.fillRect(0, l.headerH - 1 / this.dpr, this.w, 1 / this.dpr);
 
-    // Row header strip
-    const rg = ctx.createLinearGradient(0, 0, l.headerW, 0);
-    rg.addColorStop(0, th.headerTop);
-    rg.addColorStop(1, th.headerBg);
-    ctx.fillStyle = rg;
+    // Row header strip: flat, like the column headers.
+    ctx.fillStyle = th.headerBg;
     ctx.fillRect(0, l.headerH, l.headerW, this.h - l.headerH);
     ctx.textAlign = 'right';
     const rowsToDraw: number[] = [];
     for (let r = 0; r < l.fr; r++) rowsToDraw.push(r);
     for (let r = v.r0; r <= v.r1; r++) rowsToDraw.push(r);
     const fy = l.headerH + l.frozenH;
+    // Rows a filter leaves showing are numbered in the accent (Excel's cue that rows are hidden around them).
+    const filter = ctrl.rows.filteredCount ? ctrl.sheet?.filter : undefined;
     for (const r of rowsToDraw) {
       const y = ctrl.rowY(r, l);
       const h = ctrl.rows.size(r);
+      if (h <= 0) continue;
       ctx.save();
       ctx.beginPath();
       if (r >= l.fr) ctx.rect(0, fy, l.headerW, this.h - fy);
@@ -1247,32 +1266,34 @@ export class GridCanvas {
       if (s) {
         ctx.fillStyle = s === 2 ? th.headerSelFullBg : th.headerSelBg;
         ctx.fillRect(0, y, l.headerW, h);
-        ctx.fillStyle = th.accent;
-        roundRect(ctx, l.headerW - 2.5, y + 2, 2.5, Math.max(2, h - 4), 1.25);
-        ctx.fill();
       } else if (hv && hv.r === r && hv.zone !== 'colhead' && hv.zone !== 'corner') {
         ctx.fillStyle = hv.zone === 'rowhead' ? th.ghostStrong : th.ghost;
         ctx.fillRect(0, y, l.headerW, h);
       }
       ctx.font = s ? fontSel : font;
-      ctx.fillStyle = s ? th.headerSelText : th.headerText;
+      ctx.fillStyle = s ? th.headerSelText : filter && r > filter.rect.r0 && r <= filter.rect.r1 ? th.accent : th.headerText;
       ctx.fillText(String(r + 1), l.headerW - 8, y + h / 2 + 0.5);
       ctx.fillStyle = th.headerBorder;
-      ctx.fillRect(6, Math.round(y + h) - 1, l.headerW - 12, 1 / this.dpr);
+      ctx.fillRect(0, Math.round(y + h) - 1, l.headerW, 1 / this.dpr);
+      if (r > 0 && ctrl.rows.isFolded(r - 1)) {
+        ctx.fillStyle = th.text3;
+        ctx.fillRect(8, Math.round(y) - 1, l.headerW - 16, 1);
+        ctx.fillRect(8, Math.round(y) + 1, l.headerW - 16, 1);
+      }
       ctx.restore();
     }
     ctx.fillStyle = th.headerBorder;
     ctx.fillRect(l.headerW - 1 / this.dpr, 0, 1 / this.dpr, this.h);
     // Frozen dividers continue through the headers.
     ctx.fillStyle = th.borderStrong;
-    if (l.fc) ctx.fillRect(fx - 1, 0, 2, l.headerH);
-    if (l.fr) ctx.fillRect(0, fy - 1, l.headerW, 2);
+    if (l.fc) ctx.fillRect(fx - 1, 0, 1, l.headerH);
+    if (l.fr) ctx.fillRect(0, fy - 1, l.headerW, 1);
     // Corner: select-all triangle.
     ctx.fillStyle = hv?.zone === 'corner' ? mixColor(th.text, th.headerBg, th.dark ? 0.08 : 0.05) : th.headerBg;
     ctx.fillRect(0, 0, l.headerW - 1 / this.dpr, l.headerH - 1 / this.dpr);
     const all = ctrl.sel.ranges.some((r) => r.r0 === 0 && r.c0 === 0 && r.r1 >= MAX_ROWS - 1 && r.c1 >= MAX_COLS - 1);
     ctx.fillStyle = all ? th.accent : th.text3;
-    ctx.globalAlpha = all ? 1 : 0.45;
+    ctx.globalAlpha = all ? 1 : 0.3;
     ctx.beginPath();
     ctx.moveTo(l.headerW - 6, l.headerH - 6);
     ctx.lineTo(l.headerW - 6, l.headerH - 15);
@@ -1302,4 +1323,23 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.lineTo(x, y + rr);
   ctx.quadraticCurveTo(x, y, x + rr, y);
   ctx.closePath();
+}
+
+/** The longest rounding of a General number display that fits (decimals first, then scientific), or null. */
+export function fitGeneral(shown: string, fits: (t: string) => boolean): string | null {
+  const n = Number(shown.replace(/\u2212/g, '-').replace(/,/g, ''));
+  if (!/^[-\u2212]?[\d,]*\.?\d+(e[+-]?\d+)?$/i.test(shown) || !Number.isFinite(n)) return null;
+  const minus = (t: string) => t.replace(/^-/, '\u2212');
+  const dot = shown.indexOf('.');
+  if (dot >= 0 && Math.abs(n) >= 1e-4 && Math.abs(n) < 1e15) {
+    for (let d = shown.length - dot - 2; d >= 0; d--) {
+      const t = minus(Number(n.toFixed(d)).toString());
+      if (fits(t)) return t;
+    }
+  }
+  for (let d = 5; d >= 0; d--) {
+    const t = minus(n.toExponential(d).replace(/\.?0+e/, 'e').replace('e', 'E').replace(/E\+?(-?)(\d)$/, 'E+$10$2').replace('E+-', 'E-'));
+    if (fits(t)) return t;
+  }
+  return null;
 }

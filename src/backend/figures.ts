@@ -21,18 +21,21 @@ export interface SpendingBudget {
   assigned: number;
   /** Net spent this month in those envelopes (refunds reduce it). Uncategorised spending is in no envelope. */
   spent: number;
-  /** `assigned − spent`, never below zero: what is left of this month's spending budget. */
+  /** Outflow of the month that has no category yet (`FinanceOverview.uncategorizedOut`): spent money all the same. */
+  uncategorized: number;
+  /** `assigned − spent − uncategorized`, never below zero: what is left of this month's spending budget. */
   remaining: number;
-  /** `spent / assigned` (0 without a budget). */
+  /** `(spent + uncategorized) / assigned` (0 without a budget). */
   ratio: number;
 }
 
 /**
  * "Spent vs budget" — one definition for the Home ring, the Overview envelopes and the `month_spend` /
  * `month_budget` metrics: every non-income budget line outside the Savings & Debt group (savings transfers and debt
- * payments are not spending).
+ * payments are not spending). Pass the month's `uncategorizedOut` for the "left" figures: right after an import most
+ * rows have no category, and leaving them out would promise money that is gone.
  */
-export function spendingBudget(lines: readonly BudgetLine[] | undefined): SpendingBudget {
+export function spendingBudget(lines: readonly BudgetLine[] | undefined, uncategorizedOut?: { amount: string }): SpendingBudget {
   let assigned = 0;
   let spent = 0;
   for (const b of lines ?? []) {
@@ -40,7 +43,8 @@ export function spendingBudget(lines: readonly BudgetLine[] | undefined): Spendi
     assigned += Number(b.assigned.amount) || 0;
     spent -= Number(b.activity.amount) || 0;
   }
-  return { assigned, spent, remaining: Math.max(0, assigned - spent), ratio: assigned > 0 ? spent / assigned : 0 };
+  const uncategorized = Number(uncategorizedOut?.amount) || 0;
+  return { assigned, spent, uncategorized, remaining: Math.max(0, assigned - spent - uncategorized), ratio: assigned > 0 ? (spent + uncategorized) / assigned : 0 };
 }
 
 /**

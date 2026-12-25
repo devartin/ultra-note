@@ -4,15 +4,24 @@
 //!   defined names, number formats, bold/italic/underline, fills, column widths, row heights, freeze panes,
 //!   the 1904 date system.
 //! * [`xlsx_export::export_xlsx`]: values and formulas with cached results, styles and number formats,
-//!   sizes, merges, freeze panes, defined names and conditional formats (cell rules and data bars).
+//!   sizes, merges, freeze panes, defined names, conditional formats (cell rules and data bars), the sheet's
+//!   filter (autofilter) and its charts.
+//! * Import also keeps a sheet's autofilter (lists of values) and the charts that read cells of their own sheet.
+//! * [`legacy_import::import_legacy`]: `.xls` and `.ods` values (and xls formulas) through calamine.
 //! * [`csv`]: delimiter and encoding sniffing, streaming import, export with formula-injection protection.
 
+pub(crate) mod biff;
 pub mod csv;
+pub mod legacy_import;
 pub mod xlsx_export;
 pub mod xlsx_import;
+pub(crate) mod xlsx_objects;
+pub(crate) mod xlsx_rules;
 pub mod xlsx_styles;
+pub(crate) mod xlsx_tables;
 
 use crate::limits::IMPORT_CELL_CAP;
+use crate::value::ErrorKind;
 use crate::workbook::SheetError;
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -25,6 +34,8 @@ pub struct ImportOptions {
     pub max_cells: usize,
     /// CSV: cells starting with `= + - @` become formulas instead of text.
     pub csv_formulas: bool,
+    /// CSV: `3/4/2026` is 3 April (the person's date setting), unless the column itself shows the other order.
+    pub day_first: bool,
     /// Cancellation flag.
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -34,6 +45,7 @@ impl Default for ImportOptions {
         ImportOptions {
             max_cells: IMPORT_CELL_CAP,
             csv_formulas: false,
+            day_first: false,
             cancel: None,
         }
     }
@@ -49,6 +61,39 @@ impl ImportOptions {
             return Err(SheetError::Io("cancelled".into()));
         }
         Ok(())
+    }
+}
+
+/// Most bytes of formula text (xlsx) or formula tokens (xls) an import expands shared formulas to. A shared formula is
+/// stored once and repeated for every cell that uses it, so a small file could otherwise ask for many gigabytes.
+pub(crate) const MAX_SHARED_FORMULA_BYTES: usize = 128 * 1024 * 1024;
+
+/// The refusal for a file above [`MAX_SHARED_FORMULA_BYTES`].
+pub(crate) fn shared_formulas_too_large() -> SheetError {
+    SheetError::TooLarge("the file’s shared formulas expand to more than 128 MiB".into())
+}
+
+/// The error for a file whose reader panicked: the importers run in `catch_unwind`, since a damaged or crafted file
+/// can still trip a reader (calamine 0.40 on a short `MergeCells` record). It is the file's fault, not the app's.
+pub(crate) fn damaged_file() -> SheetError {
+    SheetError::Io("could not read the spreadsheet: the file is damaged".into())
+}
+
+/// The error value of a cell read by calamine. Error values Excel has and Ultranote does not (and an OpenDocument
+/// error in the author's language) stay errors: `#VALUE!`, or `#FETCH!` for a value that was still loading.
+pub(crate) fn error_kind(e: &calamine::CellErrorType) -> ErrorKind {
+    use calamine::CellErrorType as E;
+    match e {
+        E::Div0 => ErrorKind::Div0,
+        E::NA => ErrorKind::NA,
+        E::Name => ErrorKind::Name,
+        E::Null => ErrorKind::Null,
+        E::Num => ErrorKind::Num,
+        E::Ref => ErrorKind::Ref,
+        E::Spill => ErrorKind::Spill,
+        E::Calc => ErrorKind::Calc,
+        E::GettingData | E::Busy => ErrorKind::Fetch,
+        _ => ErrorKind::Value,
     }
 }
 

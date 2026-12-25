@@ -17,7 +17,7 @@
  * LOCKED for data commands while locked, REAUTH_REQUIRED for (reauth) commands, activity stamping,
  * job lifecycle (JobRef + progress/done/error events + job_cancel → CANCELLED). Missing handlers → UNSUPPORTED.
  */
-import type { CommandName, Req, Res } from '../contract';
+import type { AnyCommandName, CommandName, PhoneCommandName, PhoneCommands, Req, Res } from '../contract';
 import type {
   AssetDTO,
   EventMap,
@@ -50,7 +50,10 @@ import type { Rng } from './rng';
 /** Requests reach handlers already cloned; (job) requests carry their `onEvent` listener (handled for you). */
 export type MockHandler<K extends CommandName> = (req: Req<K>, ctx: MockCallCtx) => Res<K> | Promise<Res<K>>;
 
-export type MockHandlers = { [K in CommandName]?: MockHandler<K> };
+/** Handlers of the iPhone app's own commands (SPEC §11.5): `commands/phone.ts` only. */
+type PhoneMockHandler<K extends PhoneCommandName> = (req: PhoneCommands[K]['req'], ctx: MockCallCtx) => PhoneCommands[K]['res'] | Promise<PhoneCommands[K]['res']>;
+
+export type MockHandlers = { [K in CommandName]?: MockHandler<K> } & { [K in PhoneCommandName]?: PhoneMockHandler<K> };
 
 export interface MockModule {
   handlers?: MockHandlers;
@@ -93,7 +96,10 @@ export interface WorkspaceRecord {
   icon?: Icon;
   favorites: Id[];
   recents: Id[];
+  /** When each recent page was last opened (as Rust's `recent_at`). */
+  recentAt?: Record<Id, number>;
   defaults: { font: 'sans' | 'serif' | 'mono'; fullWidth: boolean; smallText: boolean };
+  dailyTemplateId?: Id;
   createdAt: number;
   updatedAt: number;
   rev: Rev;
@@ -143,7 +149,7 @@ export interface PagesService {
   create(input: CreatePageInput): PageRecord;
   /** Patch meta fields, bump rev/updatedAt, emit tree:changed + page:changed. */
   update(id: Id, patch: Partial<Pick<PageRecord, 'title' | 'icon' | 'cover' | 'flags' | 'appInstanceId'>>): PageRecord;
-  /** Bump updatedAt (doc saved). */
+  /** Bump updatedAt (a document save, a spreadsheet edit) and emit tree:changed with the page, as Rust does. */
   touch(id: Id): void;
   children(parentId: Id | null, workspaceId?: Id): PageRecord[];
   ancestors(id: Id): PageRecord[];
@@ -213,6 +219,8 @@ export interface VaultService {
 export interface SearchCandidate extends Omit<SearchHit, 'score' | 'snippet'> {
   /** Searchable body text (optional). */
   text?: string;
+  /** Found by, never shown (a date in figures). */
+  hiddenText?: string;
   /** Workspace page id this hit lives under (for `in:` filters). */
   ancestorIds?: Id[];
   databaseId?: Id;
@@ -303,7 +311,7 @@ export interface MockCtx {
 
 /** Per-call context: the base context plus call details. */
 export interface MockCallCtx extends MockCtx {
-  readonly command: CommandName;
+  readonly command: AnyCommandName;
   /** (job) Report progress. */
   progress(done: number, total: number, label?: string): void;
   /** (job) Aborted by job_cancel. */

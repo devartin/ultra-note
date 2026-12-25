@@ -175,10 +175,30 @@ impl BarCache {
         self.map.lock().get(&(key.to_string(), adjusted)).cloned()
     }
 
-    /// Store closed bars (dated before `today`) and mark `[from, min(to, today-1)]` covered.
+    /// Store closed bars (dated before `today`) and mark `[from, min(to, today-1)]` covered. An adjusted history changes
+    /// as a whole when a stock splits: a day both know with another price (more than a tenth apart) tells by how much,
+    /// and the bars kept from before are brought to the new shares.
     pub fn store(&self, key: &str, adjusted: bool, fetched: Fetched<'_>, today: NaiveDate) {
         let mut map = self.map.lock();
         let series = map.entry((key.to_string(), adjusted)).or_default();
+        let split = fetched
+            .bars
+            .iter()
+            .filter(|b| adjusted && b.date < today && b.close > 0.0)
+            .find_map(|b| {
+                let old = series.bars.get(&b.date).filter(|o| o.close > 0.0)?;
+                Some(b.close / old.close)
+            })
+            .filter(|f| f.is_finite() && !(0.9..=1.1).contains(f));
+        if let Some(f) = split {
+            for b in series.bars.values_mut() {
+                for x in [&mut b.open, &mut b.high, &mut b.low, &mut b.close] {
+                    *x *= f;
+                }
+                b.volume /= f;
+                b.adj_close = b.adj_close.map(|x| x * f);
+            }
+        }
         for b in fetched.bars.iter().filter(|b| b.date < today) {
             series.bars.insert(b.date, b.clone());
         }
@@ -320,6 +340,41 @@ mod tests {
         let c2 = BarCache::default();
         c2.import(exported);
         assert_eq!(c2.get("A:XNAS", false).unwrap(), s);
+    }
+
+    /// 1,200 before a 10 for 1 split is 120 of today's shares: the day kept and fetched again says so.
+    #[test]
+    fn a_split_brings_the_kept_bars_to_the_new_shares() {
+        let c = BarCache::default();
+        let put = |adjusted: bool, bars: &[Bar], from: NaiveDate, to: NaiveDate| {
+            let f = Fetched {
+                bars,
+                from,
+                to,
+                currency: "USD",
+                source: "tiingo",
+            };
+            c.store("A:XNAS", adjusted, f, d(2026, 6, 12));
+        };
+        let old = [
+            Bar::close_only(d(2026, 6, 8), 1180.0, 10.0),
+            Bar::close_only(d(2026, 6, 9), 1200.0, 10.0),
+        ];
+        let new = [
+            Bar::close_only(d(2026, 6, 9), 120.0, 100.0),
+            Bar::close_only(d(2026, 6, 10), 121.0, 100.0),
+        ];
+        for adjusted in [true, false] {
+            put(adjusted, &old, d(2026, 6, 8), d(2026, 6, 9));
+            put(adjusted, &new, d(2026, 6, 9), d(2026, 6, 10));
+        }
+        let closes = |adjusted: bool| -> Vec<f64> {
+            let s = c.get("A:XNAS", adjusted).unwrap();
+            s.bars.values().map(|b| b.close).collect()
+        };
+        assert_eq!(closes(true), [118.0, 120.0, 121.0]);
+        // Raw prices are what they were.
+        assert_eq!(closes(false), [1180.0, 120.0, 121.0]);
     }
 
     #[test]

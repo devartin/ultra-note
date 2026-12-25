@@ -6,6 +6,7 @@ import {
   ALL_COMMANDS,
   COMMAND_FLAGS,
   splitCommand,
+  type AnyCommandName,
   type CommandName,
   type EmpBackend,
   type JobHandle,
@@ -18,7 +19,7 @@ export type Unlisten = () => void;
 
 export interface Transport {
   readonly kind: 'tauri' | 'mock';
-  call(command: CommandName, req: Record<string, unknown>): Promise<unknown>;
+  call(command: AnyCommandName, req: Record<string, unknown>): Promise<unknown>;
   listen<E extends EventName>(event: E, handler: (payload: EventMap[E]) => void): Promise<Unlisten>;
 }
 

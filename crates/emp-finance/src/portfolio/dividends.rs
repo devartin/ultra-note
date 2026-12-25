@@ -64,7 +64,62 @@ fn dividends(events: &[IncomeEvent]) -> Vec<&IncomeEvent> {
     v
 }
 
+/// Days a broker may take to post its part of one payout: the same dividend reaches two accounts, or its cash row and
+/// its reinvestment, a day or two apart. Shorter than a week, so a weekly payer's payments stay apart.
+const SAME_PAYMENT_DAYS: i64 = 5;
+
+/// One payout of a security over every account that holds it.
+struct Payment {
+    /// First date it was posted.
+    date: NaiveDate,
+    /// Paid in total.
+    amount: Decimal,
+    /// Paid per share (the whole amount when no row knows its shares).
+    per_share: Decimal,
+    /// Whether the shares it was paid on are known.
+    shares_known: bool,
+}
+
+/// Merges one security's dividend rows (oldest first) into payments. An account's shares count once however many rows
+/// it has for a payment (a dividend and its reinvestment).
+fn payments(events: &[&IncomeEvent]) -> Vec<Payment> {
+    let mut groups: Vec<Vec<&IncomeEvent>> = Vec::new();
+    for e in events {
+        match groups.last_mut() {
+            Some(g) if (e.date - g[0].date).num_days() <= SAME_PAYMENT_DAYS => g.push(e),
+            _ => groups.push(vec![e]),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|g| {
+            let amount: Decimal = g.iter().map(|e| e.amount).sum();
+            let mut shares: HashMap<&str, Decimal> = HashMap::new();
+            for e in &g {
+                let s = shares.entry(e.account_id.as_str()).or_default();
+                *s = (*s).max(e.qty_held);
+            }
+            // An account whose shares are unknown says nothing about the payment per share.
+            let known: Decimal = g
+                .iter()
+                .filter(|e| !shares[e.account_id.as_str()].is_zero())
+                .map(|e| e.amount)
+                .sum();
+            let held: Decimal = shares.values().sum();
+            Payment {
+                date: g[0].date,
+                amount,
+                per_share: if held.is_zero() { amount } else { known / held },
+                shares_known: !held.is_zero(),
+            }
+        })
+        .collect()
+}
+
 /// Summarises dividends as of `today`, with `held_now` = current shares per security.
+///
+/// The forward estimate works on payments, not rows: a security held in two accounts posts a row in each for one
+/// payment.
 ///
 /// "Regular" means not a special dividend: a payment more than 3× the median of that security's payments
 /// per share is treated as special and skipped for the forward estimate.
@@ -86,30 +141,20 @@ pub fn summary(
     let mut out = Vec::new();
     let mut fwd = Decimal::ZERO;
     for (sec, evs) in by_sec {
-        let per_share: Vec<Decimal> = evs
-            .iter()
-            .map(|e| {
-                if e.qty_held.is_zero() {
-                    e.amount
-                } else {
-                    e.amount / e.qty_held
-                }
-            })
-            .collect();
+        let pays = payments(&evs);
+        let per_share: Vec<Decimal> = pays.iter().map(|p| p.per_share).collect();
         let med = crate::money::median(&per_share).unwrap_or_default();
-        let regular: Vec<(usize, &IncomeEvent)> = evs
+        let regular: Vec<&Payment> = pays
             .iter()
-            .copied()
-            .enumerate()
-            .filter(|(i, _)| med.is_zero() || per_share[*i] <= med * Decimal::from(3))
+            .filter(|p| med.is_zero() || p.per_share <= med * Decimal::from(3))
             .collect();
-        let Some(&(li, last)) = regular.last() else {
+        let Some(&last) = regular.last() else {
             continue;
         };
         // Use the trailing two years of regular payments to infer frequency.
         let recent: Vec<NaiveDate> = regular
             .iter()
-            .map(|(_, e)| e.date)
+            .map(|p| p.date)
             .filter(|d| (last.date - *d).num_days() <= 730)
             .collect();
         let freq = frequency(&recent);
@@ -119,11 +164,11 @@ pub fn summary(
             continue;
         }
         let held = held_now.get(sec).copied().unwrap_or_default();
-        let lps = per_share[li];
-        let f12 = if last.qty_held.is_zero() {
-            last.amount * Decimal::from(freq)
-        } else {
+        let lps = last.per_share;
+        let f12 = if last.shares_known {
             lps * Decimal::from(freq) * held
+        } else {
+            last.amount * Decimal::from(freq)
         };
         fwd += f12;
         out.push(ForwardDividend {
@@ -233,6 +278,61 @@ mod tests {
         assert_eq!(cal[0].projected, Decimal::ZERO);
         let cal25 = calendar(&events, &held, 2025, today);
         assert_eq!(cal25[10].paid, dec("500"));
+    }
+
+    fn ev_in(acct: &str, date: &str, amount: &str, held: &str) -> IncomeEvent {
+        IncomeEvent {
+            account_id: acct.into(),
+            ..ev(date, "VTI", amount, held)
+        }
+    }
+
+    #[test]
+    fn one_payment_in_two_accounts_is_one_payment() {
+        // $0.50 a share each quarter on 100 shares in each of two accounts: $400 over the next year.
+        let quarters = ["2025-12-20", "2026-03-20", "2026-06-20", "2026-09-20"];
+        let day_after = ["2025-12-21", "2026-03-21", "2026-06-22", "2026-09-21"];
+        let held: HashMap<String, Decimal> = [("VTI".to_string(), dec("200"))].into();
+        for second in [quarters, day_after] {
+            let events: Vec<IncomeEvent> = quarters
+                .iter()
+                .zip(second)
+                .flat_map(|(a, b)| [ev_in("brk", a, "50", "100"), ev_in("ira", b, "50", "100")])
+                .collect();
+            for today in ["2026-10-10", "2026-12-15"] {
+                let today = today.parse().unwrap();
+                let s = summary(&events, &held, today);
+                assert_eq!(s.by_security.len(), 1, "{today}");
+                assert_eq!(s.by_security[0].frequency, 4);
+                assert_eq!(s.by_security[0].last_per_share, dec("0.5"));
+                assert_eq!(s.forward_12m, dec("400"));
+                let cal = calendar(&events, &held, 2026, today);
+                assert_eq!(cal[8].paid, dec("100"));
+                assert_eq!(cal[9].projected, Decimal::ZERO);
+                assert_eq!(cal[10].projected, Decimal::ZERO);
+                assert_eq!(cal[11].projected, dec("100"));
+            }
+            let s = summary(&events, &held, "2026-10-10".parse().unwrap());
+            assert_eq!(s.ttm, dec("400"));
+        }
+    }
+
+    #[test]
+    fn a_dividend_and_its_reinvestment_count_the_shares_once() {
+        let mut events = Vec::new();
+        for d in ["2026-03-20", "2026-06-20", "2026-09-20"] {
+            // Half paid in cash, half reinvested, in one account of 100 shares.
+            events.push(ev_in("brk", d, "25", "100"));
+            events.push(ev_in("brk", d, "25", "100"));
+        }
+        // A second account that does not know its shares adds its money, not a wrong rate.
+        events.push(ev_in("old", "2026-09-20", "10", "0"));
+        let held: HashMap<String, Decimal> = [("VTI".to_string(), dec("100"))].into();
+        let s = summary(&events, &held, "2026-10-01".parse().unwrap());
+        assert_eq!(s.by_security[0].frequency, 4);
+        assert_eq!(s.by_security[0].last_per_share, dec("0.5"));
+        assert_eq!(s.forward_12m, dec("200"));
+        assert_eq!(s.ttm, dec("160"));
     }
 
     #[test]

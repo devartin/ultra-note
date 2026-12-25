@@ -433,7 +433,7 @@ pub async fn import_spreadsheet(
                 let mut names: Vec<_> = unsupported.into_iter().collect();
                 names.sort();
                 warnings.push(format!(
-                    "Sheet \"{}\": unsupported functions ({}) — values frozen at import.",
+                    "Sheet \"{}\": {} isn’t supported here, so those cells keep the values they had in Google Sheets.",
                     s.title,
                     names.join(", ")
                 ));

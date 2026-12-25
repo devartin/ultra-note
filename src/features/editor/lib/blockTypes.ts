@@ -94,12 +94,13 @@ export function blockLabel(content: ContentLike): string {
   if (t) return t.label;
   const names: Record<string, string> = {
     divider: 'Divider', mathBlock: 'Equation', pageRef: 'Page', pageLink: 'Link to page', image: 'Image', file: 'File', toc: 'Table of contents',
-    databaseView: 'Database', chart: 'Chart', kpi: 'KPI', sheetEmbed: 'Spreadsheet', watchlist: 'Watchlist', table: 'Table', columnList: 'Columns',
+    databaseView: 'Database', chart: 'Chart', kpi: 'Key number', sheetEmbed: 'Spreadsheet', watchlist: 'Watchlist', table: 'Table', columnList: 'Columns',
   };
   return names[content.type.name] ?? 'Block';
 }
 
 export const BLOCK_COLOR_NAMES = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'] as const;
 export const COLOR_LABEL: Record<string, string> = {
-  default: 'Default', gray: 'Gray', brown: 'Brown', orange: 'Orange', yellow: 'Yellow', green: 'Green', blue: 'Blue', purple: 'Purple', pink: 'Pink', red: 'Red',
+  // What a stored name looks like (LOOK.md §2, ui/ColorPicker.tsx): nine names, seven colours.
+  default: 'Default', gray: 'Slate', brown: 'Amber', orange: 'Amber', yellow: 'Amber', green: 'Green', blue: 'Blue', purple: 'Teal', pink: 'Rose', red: 'Coral',
 };

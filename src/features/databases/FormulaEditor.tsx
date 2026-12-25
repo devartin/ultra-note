@@ -2,8 +2,8 @@
  * Formula editor (§14.6): syntax-highlighted input with error spans, property and function palettes with docs,
  * and a live preview of the first rows through `db_formula_check` (debounced; stale responses dropped).
  */
-import { AlertCircle, CheckCircle2, Sigma } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronRight, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, latestRequest } from '@/backend';
 import type { FormulaCheckResult, Id, Property } from '@/backend/types';
 import { cn } from '@/lib/cn';
@@ -14,6 +14,9 @@ import { FUNCTIONS, highlight, toDisplay } from './engine/formula';
 import { TYPE_META } from './engine/schema';
 import { TypeIcon } from './properties/meta';
 
+/** Function groups a person opened, for as long as the app runs. */
+const openGroups = new Set<string>();
+
 export interface FormulaEditorProps {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -23,7 +26,8 @@ export interface FormulaEditorProps {
   expression: string;
   propertyId?: Id;
   title?: string;
-  onSave: (displayExpression: string) => void;
+  /** `resultType`: what the last check said the formula returns (number, money, text …), when it knew. */
+  onSave: (displayExpression: string, resultType?: string) => void;
 }
 
 const KIND_LABEL: Record<string, string> = { number: 'Number', money: 'Money', text: 'Text', bool: 'Checkbox', date: 'Date', list: 'List' };
@@ -31,7 +35,7 @@ const KIND_LABEL: Record<string, string> = { number: 'Number', money: 'Money', t
 const EXAMPLES: { label: string; expr: string }[] = [
   { label: 'Days until a date', expr: 'dateBetween(prop("Date"), today(), "days")' },
   { label: 'Status label', expr: 'if(prop("Done"), "Done", "Open")' },
-  { label: 'Sum related amounts', expr: 'prop("Related").map(current.prop("Amount")).sum()' },
+  { label: 'Linked total', expr: 'prop("Related").map(current.prop("Amount")).sum()' },
   { label: 'Monthly payment', expr: 'round(pmt(0.05 / 12, 360, 250000), 2)' },
 ];
 
@@ -87,20 +91,35 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
     return () => clearTimeout(h);
   }, [text, open, databaseId, latest]);
 
+  // The caret after an insertion is applied in the same commit as the new text, so fast typing never lands at the
+  // end of the field in between.
+  const caretAfter = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = ta.current;
+    if (caretAfter.current === null || !el) return;
+    el.focus();
+    el.setSelectionRange(caretAfter.current, caretAfter.current);
+    caretAfter.current = null;
+  }, [text]);
   const insert = (s: string, caretBack = 0) => {
     const el = ta.current;
     if (!el) return setText((t) => t + s);
     const a = el.selectionStart;
     const b = el.selectionEnd;
     const next = text.slice(0, a) + s + text.slice(b);
+    caretAfter.current = a + s.length - caretBack;
     setText(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const p = a + s.length - caretBack;
-      el.setSelectionRange(p, p);
-    });
   };
 
+  // What a line on the right does, while the pointer or the keyboard is on it.
+  const explain = (h: { sig: string; doc: string }) => ({ onMouseEnter: () => setHover(h), onFocus: () => setHover(h) });
+  // The function groups start closed (75 functions); a search opens them, and one opened stays open.
+  const [shown, setShown] = useState<ReadonlySet<string>>(openGroups);
+  const toggle = (g: string) => {
+    if (openGroups.has(g)) openGroups.delete(g);
+    else openGroups.add(g);
+    setShown(new Set(openGroups));
+  };
   const others = properties.filter((p) => p.id !== propertyId && p.type !== 'secret');
   const s = q.trim().toLowerCase();
   const propList = others.filter((p) => !s || p.name.toLowerCase().includes(s));
@@ -124,15 +143,14 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
       onOpenChange={onOpenChange}
       size="lg"
       title={title}
-      description="Compute a value from other properties. Changes preview live on your first rows."
-      icon={<Sigma size={18} aria-hidden />}
+      description="Worked out from the other properties of the same row."
       bodyClassName="!pt-2"
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!!err || !text.trim()} onClick={() => onSave(text)} kbd="mod+enter">
+          <Button variant="primary" disabled={!!err || !text.trim()} onClick={() => onSave(text, res?.ok ? res.type : undefined)} kbd="mod+enter">
             Save formula
           </Button>
         </>
@@ -157,14 +175,21 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
-                  if (!err && text.trim()) onSave(text);
-                } else if (e.key === '(' && !e.metaKey) {
-                  // auto-close parens
+                  if (!err && text.trim()) onSave(text, res?.ok ? res.type : undefined);
+                } else if ((e.key === ')' || e.key === '"') && ta.current && ta.current.selectionStart === ta.current.selectionEnd && text[ta.current.selectionStart] === e.key) {
+                  // Typing the closer that was auto-inserted steps over it.
                   e.preventDefault();
-                  insert('()', 1);
-                } else if (e.key === '"' && text[ta.current?.selectionStart ?? 0] !== '"') {
+                  const p = ta.current.selectionStart + 1;
+                  ta.current.setSelectionRange(p, p);
+                } else if ((e.key === '(' || e.key === '"') && !e.metaKey && !e.ctrlKey && ta.current) {
+                  // Auto-close only before whitespace, a closer or the end (never in the middle of a word).
+                  const at = ta.current.selectionStart;
+                  const next = text[at] ?? '';
+                  const prev = text[at - 1] ?? '';
+                  if (ta.current.selectionStart !== ta.current.selectionEnd || !(next === '' || /[\s),]/.test(next))) return;
+                  if (e.key === '"' && /[\w"]/.test(prev)) return;
                   e.preventDefault();
-                  insert('""', 1);
+                  insert(e.key === '(' ? '()' : '""', 1);
                 }
               }}
               placeholder='e.g. prop("Price") * prop("Quantity")'
@@ -181,7 +206,15 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               </span>
             ) : res?.ok ? (
               <span className="flex items-center gap-1.5 text-secondary">
-                <CheckCircle2 size={14} className="text-gain-text" aria-hidden /> Returns <b className="text-primary font-medium">{KIND_LABEL[res.type ?? 'text'] ?? res.type}</b>
+                <CheckCircle2 size={14} className="text-gain-text" aria-hidden />{' '}
+                {/* A result whose kind depends on the row ("any") gets no label rather than jargon (DB-29). */}
+                {KIND_LABEL[res.type ?? 'text'] ? (
+                  <>
+                    Returns <b className="text-primary font-medium">{KIND_LABEL[res.type ?? 'text']}</b>
+                  </>
+                ) : (
+                  'The formula works'
+                )}
                 {checking ? <span className="text-tertiary"> · checking…</span> : null}
               </span>
             ) : (
@@ -208,23 +241,19 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               ))}
             </div>
           ) : null}
-          <div className="edb-fx-doc">
-            {hover ? (
-              <>
-                <code className="text-primary">{hover.sig}</code>
-                <span className="text-secondary">{hover.doc}</span>
-              </>
-            ) : (
-              <span className="text-tertiary">Hover a function to see how it works. Click to insert.</span>
-            )}
-          </div>
+          {hover ? (
+            <div className="edb-fx-doc">
+              <code className="text-primary">{hover.sig}</code>
+              <span className="text-secondary">{hover.doc}</span>
+            </div>
+          ) : null}
         </div>
         <aside className="edb-fx-side">
-          <SearchField value={q} onChange={(e) => setQ(e.target.value)} placeholder="Properties & functions" shortcut={null} size="sm" />
+          <SearchField value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a property or function" shortcut={null} size="sm" />
           <div className="edb-fx-list">
             {propList.length ? <div className="emp-menu-header">Properties</div> : null}
             {propList.map((p) => (
-              <button key={p.id} type="button" className="emp-menu-item w-full" onClick={() => insert(`prop("${p.name.replace(/"/g, '\\"')}")`)} onMouseEnter={() => setHover({ sig: `prop("${p.name}")`, doc: `${TYPE_META[p.type].label} property.` })}>
+              <button key={p.id} type="button" className="emp-menu-item w-full" onClick={() => insert(`prop("${p.name.replace(/"/g, '\\"')}")`)} {...explain({ sig: `prop("${p.name}")`, doc: `${TYPE_META[p.type].label} property.` })}>
                 <span className="emp-menu-icon">
                   <TypeIcon type={p.type} size={14} />
                 </span>
@@ -233,9 +262,12 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
             ))}
             {groups.map(([g, fns]) => (
               <div key={g}>
-                <div className="emp-menu-header">{g}</div>
-                {fns.map(([name, spec]) => (
-                  <button key={name} type="button" className="emp-menu-item w-full font-mono" onClick={() => insert(spec.max === 0 ? `${name}()` : `${name}()`, spec.max === 0 ? 0 : 1)} onMouseEnter={() => setHover({ sig: spec.sig, doc: spec.doc })}>
+                <button type="button" className="edb-fx-group" aria-expanded={!!s || shown.has(g)} onClick={() => toggle(g)} disabled={!!s}>
+                  <ChevronRight size={12} aria-hidden /> {g}
+                  <span className="tabular-nums">{fns.length}</span>
+                </button>
+                {(s || shown.has(g) ? fns : []).map(([name, spec]) => (
+                  <button key={name} type="button" className="emp-menu-item w-full font-mono" onClick={() => insert(spec.max === 0 ? `${name}()` : `${name}()`, spec.max === 0 ? 0 : 1)} {...explain({ sig: spec.sig, doc: spec.doc })}>
                     <span className="emp-menu-label text-body-sm">{name}</span>
                   </button>
                 ))}

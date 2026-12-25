@@ -204,6 +204,10 @@ pub fn matches(ev: &Evaluator<'_>, db: usize, row: usize, f: &Filter) -> bool {
         Filter::And { and } => and.iter().all(|k| matches(ev, db, row, k)),
         Filter::Or { or } => or.is_empty() || or.iter().any(|k| matches(ev, db, row, k)),
         Filter::Cond { prop, op, value } => {
+            // A rule still being written (no value yet) filters nothing out.
+            if incomplete(*op, value.as_ref()) {
+                return true;
+            }
             let d = ev.world().at(db);
             let Some(r) = d.rows.get(row) else {
                 return false;
@@ -229,6 +233,22 @@ pub fn matches(ev: &Evaluator<'_>, db: usize, row: usize, f: &Filter) -> bool {
     }
 }
 
+/// Whether a condition lacks the value its operator needs (`""`, `[]` and `null` count as missing).
+pub(crate) fn incomplete(op: FilterOp, value: Option<&Value>) -> bool {
+    if matches!(
+        op,
+        FilterOp::Empty | FilterOp::NotEmpty | FilterOp::Checked | FilterOp::Unchecked
+    ) {
+        return false;
+    }
+    match value {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        Some(Value::Array(a)) => a.is_empty(),
+        Some(_) => false,
+    }
+}
+
 fn dynamic_class(c: Option<&CellValue>) -> Class {
     match c {
         Some(CellValue::Computed { v }) => match v.kind {
@@ -243,7 +263,7 @@ fn dynamic_class(c: Option<&CellValue>) -> Class {
     }
 }
 
-fn str_list(v: Option<&Value>) -> Vec<String> {
+pub(crate) fn str_list(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::Array(a)) => a
             .iter()

@@ -4,9 +4,10 @@
  * unique-id prefix, rating, progress, ticker. Used both for editing and for creating properties that need config.
  */
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/backend';
 import type { BlockColor, DbSchema, Id, Property, PropType } from '@/backend/types';
+import { formatDate, formatTime } from '@/lib/dates';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
 import { Button } from '@/ui/Button';
@@ -15,16 +16,15 @@ import { Segmented } from '@/ui/Segmented';
 import { Switch } from '@/ui/Switch';
 import { Tag, nextTagColor } from '@/ui/Tag';
 import { FormulaEditor } from '../FormulaEditor';
+import { currencyOptions } from '../engine/currencies';
 import { toDisplay } from '../engine/formula';
 import { formatNumberValue } from '../engine/format';
 import { familyOf, ROLLUP_FNS, TYPE_META } from '../engine/schema';
 import { optionsOf, STATUS_GROUPS, type SelectOption } from '../engine/values';
-import { useSchema, useSchemas } from '../store';
+import { baseCurrency, useSchema, useSchemas } from '../store';
 import { OptionEditMenu, upsertOption } from './OptionPicker';
 import { TypeIcon } from './meta';
 import { PageGlyph } from '@/ui/icons/Icon';
-
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'SEK', 'NOK', 'INR', 'BTC', 'ETH'];
 
 export interface PropertyConfigProps {
   schema: DbSchema;
@@ -33,6 +33,43 @@ export interface PropertyConfigProps {
   onConfig: (patch: Record<string, unknown>) => void;
   /** Create mode: the property doesn't exist yet. */
   draft?: boolean;
+}
+
+/**
+ * A text field that saves its value when it is confirmed (Enter), left (blur) or closed with the popover (Esc, or a
+ * click elsewhere that unmounts it). WebKit fires no blur when a focused field is removed from the page, so saving
+ * only on blur lost what was typed before Esc (DB-16).
+ */
+function CommitInput({ initial, onCommit, ...rest }: { initial: string; onCommit: (value: string) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'defaultValue' | 'value' | 'onBlur' | 'onChange'>) {
+  const value = useRef(initial);
+  const saved = useRef(initial);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  const commit = () => {
+    if (value.current === saved.current) return;
+    saved.current = value.current;
+    commitRef.current(value.current);
+  };
+  const commitOnUnmount = useRef(commit);
+  commitOnUnmount.current = commit;
+  useEffect(() => () => commitOnUnmount.current(), []);
+  return (
+    <input
+      {...rest}
+      defaultValue={initial}
+      onChange={(e) => (value.current = e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        // Keys typed here belong to the field, not to the table or board behind the popover.
+        e.stopPropagation();
+        rest.onKeyDown?.(e);
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        }
+      }}
+    />
+  );
 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -52,7 +89,7 @@ export async function savePropConfig(schema: DbSchema, prop: Property, patch: Re
     useSchemas.getState().patchProp(dbId, prop.id, p);
   } catch (e) {
     useSchemas.getState().patchProp(dbId, prop.id, { config: prop.config });
-    notify.fromError(e, "Couldn't update the property");
+    notify.fromError(e, "Couldn’t update the property");
   }
 }
 
@@ -73,7 +110,7 @@ function NumberConfig({ prop, onConfig }: PropertyConfigProps) {
       </Row>
       {c.display === 'bar' || c.display === 'ring' ? (
         <Row label="Out of">
-          <input className="edb-input w-24" type="number" defaultValue={typeof c.divideBy === 'number' ? c.divideBy : fmt === 'percent' ? 1 : 100} onBlur={(e) => onConfig({ divideBy: Math.max(0.0001, Number(e.target.value) || 100) })} />
+          <CommitInput className="edb-input w-24" type="number" initial={String(typeof c.divideBy === 'number' ? c.divideBy : fmt === 'percent' ? 1 : 100)} onCommit={(v) => onConfig({ divideBy: Math.max(0.0001, Number(v) || 100) })} aria-label="Out of" />
         </Row>
       ) : null}
       <div className="edb-hint">Preview: <span className="tabular-nums text-primary">{sample}</span></div>
@@ -86,7 +123,7 @@ function MoneyConfig({ prop, onConfig }: PropertyConfigProps) {
   return (
     <>
       <Row label="Currency">
-        <Select size="sm" searchable value={String(c.currency ?? 'USD')} onValueChange={(v) => onConfig({ currency: v })} options={CURRENCIES.map((x) => ({ value: x, label: x }))} />
+        <Select size="sm" searchable value={String(c.currency ?? 'USD')} onValueChange={(v) => onConfig({ currency: v })} options={currencyOptions(typeof c.currency === 'string' ? c.currency : undefined, baseCurrency()).map((x) => ({ value: x, label: x }))} />
       </Row>
       <Row label="Decimals">
         <Select size="sm" value={String(c.decimals ?? 2)} onValueChange={(v) => onConfig({ decimals: Number(v) })} options={[0, 2, 4, 8].map((n) => ({ value: String(n), label: String(n) }))} />
@@ -156,14 +193,40 @@ function OptionsConfig({ schema, prop, onConfig, draft }: PropertyConfigProps) {
   );
 }
 
+/** "As in Settings" (no format of its own, `null`) follows Region / Date format / Clock; the others pin this property. */
 function DateConfig({ prop, onConfig }: PropertyConfigProps) {
+  const fmt = typeof prop.config.format === 'string' && prop.config.format ? prop.config.format : 'auto';
+  const clock = prop.config.clock === 12 || prop.config.clock === 24 ? String(prop.config.clock) : 'auto';
+  const sample = new Date(2026, 10, 26, 15, 30).getTime();
   return (
     <>
       <Row label="Date format">
-        <Select size="sm" value={String(prop.config.format ?? 'full')} onValueChange={(v) => onConfig({ format: v })} options={[{ value: 'full', label: 'Nov 26, 2026' }, { value: 'mdy', label: '11/26/2026' }, { value: 'dmy', label: '26/11/2026' }, { value: 'ymd', label: '2026-11-26' }, { value: 'relative', label: 'Relative (Today, Tomorrow)' }]} />
+        <Select
+          size="sm"
+          value={fmt}
+          onValueChange={(v) => onConfig({ format: v === 'auto' ? null : v })}
+          options={[
+            { value: 'auto', label: `As in Settings (${formatDate(sample)})` },
+            { value: 'full', label: 'Nov 26, 2026' },
+            { value: 'mdy', label: '11/26/2026' },
+            { value: 'dmy', label: '26/11/2026' },
+            { value: 'ymd', label: '2026-11-26' },
+            { value: 'relative', label: 'Relative (Today, Tomorrow)' },
+          ]}
+        />
       </Row>
       <Row label="Time format">
-        <Segmented size="sm" value={String(prop.config.clock ?? 12)} onValueChange={(v) => onConfig({ clock: Number(v) })} options={[{ value: '12', label: '12-hour' }, { value: '24', label: '24-hour' }]} aria-label="Clock" />
+        <Segmented
+          size="sm"
+          value={clock}
+          onValueChange={(v) => onConfig({ clock: v === 'auto' ? null : Number(v) })}
+          options={[
+            { value: 'auto', label: `As in Settings (${formatTime(sample)})` },
+            { value: '12', label: '12-hour' },
+            { value: '24', label: '24-hour' },
+          ]}
+          aria-label="Clock"
+        />
       </Row>
     </>
   );
@@ -176,7 +239,7 @@ function RelationConfig({ schema, prop, onConfig, draft }: PropertyConfigProps) 
   const dual = (prop.config.dual as { propertyId?: Id } | null)?.propertyId;
   return (
     <>
-      <Row label="Related to">
+      <Row label="Linked to">
         <Select
           size="sm"
           searchable
@@ -193,7 +256,7 @@ function RelationConfig({ schema, prop, onConfig, draft }: PropertyConfigProps) 
       {draft ? (
         <Switch size="sm" label="Show on the other database" description="Two-way: links appear on both sides and stay in sync" checked={prop.config.twoWay === true} onCheckedChange={(v) => onConfig({ twoWay: v })} />
       ) : (
-        <div className="edb-hint">{dual ? 'Two-way relation. Edits sync to the linked database.' : 'One-way relation.'}</div>
+        <div className="edb-hint">{dual ? 'The links show in both databases and stay in step.' : 'Only this database shows the links.'}</div>
       )}
     </>
   );
@@ -209,12 +272,12 @@ function RollupConfig({ schema, prop, onConfig }: PropertyConfigProps) {
   const fns = ROLLUP_FNS.filter((f) => !f.family || f.family.includes(fam));
   return (
     <>
-      {!rels.length ? <div className="edb-hint">Add a relation first. Rollups summarise the rows it links to.</div> : null}
-      <Row label="Relation">
-        <Select size="sm" placeholder="Choose a relation" value={relId || null} onValueChange={(v) => onConfig({ relationPropId: v, targetPropId: null })} options={rels.map((r) => ({ value: r.id, label: r.name, icon: <TypeIcon type="relation" /> }))} />
+      {!rels.length ? <div className="edb-hint">Add a property of linked rows first. This one adds up, counts or dates the rows it links to.</div> : null}
+      <Row label="Linked rows">
+        <Select size="sm" placeholder="Choose a property" value={relId || null} onValueChange={(v) => onConfig({ relationPropId: v, targetPropId: null })} options={rels.map((r) => ({ value: r.id, label: r.name, icon: <TypeIcon type="relation" /> }))} />
       </Row>
       <Row label="Property">
-        <Select size="sm" searchable placeholder={rel ? 'Choose a property' : 'Pick a relation first'} disabled={!target} value={(prop.config.targetPropId as string) ?? null} onValueChange={(v) => onConfig({ targetPropId: v })} options={(target?.properties ?? []).filter((p) => p.type !== 'secret').map((p) => ({ value: p.id, label: p.name, icon: <TypeIcon type={p.type} /> }))} />
+        <Select size="sm" searchable placeholder={rel ? 'Choose a property' : 'Choose the linked rows first'} disabled={!target} value={(prop.config.targetPropId as string) ?? null} onValueChange={(v) => onConfig({ targetPropId: v })} options={(target?.properties ?? []).filter((p) => p.type !== 'secret').map((p) => ({ value: p.id, label: p.name, icon: <TypeIcon type={p.type} /> }))} />
       </Row>
       <Row label="Calculate">
         <Select size="sm" value={String(prop.config.fn ?? 'count_all')} onValueChange={(v) => onConfig({ fn: v })} options={fns.map((f) => ({ value: f.fn, label: f.label }))} />
@@ -242,8 +305,9 @@ function FormulaConfig({ schema, prop, onConfig }: PropertyConfigProps) {
         expression={expr}
         propertyId={prop.id}
         title={prop.name || 'Formula'}
-        onSave={(e) => {
-          onConfig({ expression: e });
+        onSave={(e, resultType) => {
+          // The result kind aligns the column (numbers right) and picks filters and footers (DB-30).
+          onConfig({ expression: e, ...(resultType && resultType !== 'any' ? { resultType } : {}) });
           setOpen(false);
         }}
       />
@@ -275,7 +339,7 @@ export function PropertyConfig(props: PropertyConfigProps) {
     case 'unique_id':
       return (
         <Row label="Prefix">
-          <input className="edb-input w-28 font-mono" defaultValue={String(prop.config.prefix ?? '')} placeholder="TASK" maxLength={12} onBlur={(e) => onConfig({ prefix: e.target.value.trim().toUpperCase() })} />
+          <CommitInput className="edb-input w-28 font-mono" initial={String(prop.config.prefix ?? '')} placeholder="TASK" maxLength={12} onCommit={(v) => onConfig({ prefix: v.trim().toUpperCase() })} aria-label="Prefix" />
         </Row>
       );
     case 'rating':
@@ -296,11 +360,11 @@ export function PropertyConfig(props: PropertyConfigProps) {
         </Row>
       );
     case 'ticker':
-      return <Switch size="sm" label="Show live quote" description="When market data is on and the vault is unlocked" checked={prop.config.showQuote !== false} onCheckedChange={(v) => onConfig({ showQuote: v })} />;
+      return <Switch size="sm" label="Show live quote" description="When market data is on and the workspace is unlocked" checked={prop.config.showQuote !== false} onCheckedChange={(v) => onConfig({ showQuote: v })} />;
     case 'secret':
       return <div className="edb-hint">Values are encrypted in the secrets table. Only the last 4 characters are ever shown; revealing needs your password.</div>;
     case 'computed':
-      return <div className="edb-hint">Maintained by {String(prop.config.owner ?? 'a life app')}. Read-only.</div>;
+      return <div className="edb-hint">Maintained by {String(prop.config.owner ?? 'an app')}. Read-only.</div>;
     default:
       return <div className="edb-hint">{TYPE_META[prop.type as PropType]?.description}</div>;
   }

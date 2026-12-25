@@ -1,18 +1,21 @@
 //! Primitive, invertible edit operations, the undo stack (200 groups per workbook, §14.2), and the
 //! high-level edit API used by the IPC layer.
 
+use super::lists::CellList;
+use super::objects::{AutoFilter, SheetChart};
 use super::recalc::{RecalcReport, Seeds};
 use super::sheet::{Cell, CellInput, CondFormatRule, Sheet};
 use super::structural::StructOp;
-use super::style::StylePatch;
+use super::style::{CellStyle, StylePatch};
 use super::{
-    CalcSettings, DefinedName, ParsedInput, SheetError, Workbook, is_valid_name, parse_input,
+    CalcSettings, DefinedName, ParsedInput, SheetError, Workbook, is_valid_name, parse_input_with,
 };
 use crate::address::{CellKey, Rect, SheetId, is_valid_sheet_name};
-use crate::limits::UNDO_GROUPS;
+use crate::datetime::DateRules;
+use crate::limits::{MAX_COLS, MAX_ROWS, UNDO_GROUPS};
 use crate::value::Value;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -108,6 +111,15 @@ pub enum Op {
         /// Sizes.
         map: BTreeMap<u32, f64>,
     },
+    /// Replace the default styles of whole columns and rows.
+    AxisStyles {
+        /// Sheet.
+        sheet: SheetId,
+        /// Column → style.
+        cols: BTreeMap<u32, u32>,
+        /// Row → style.
+        rows: BTreeMap<u32, u32>,
+    },
     /// Replace conditional formats.
     CondFormats {
         /// Sheet.
@@ -115,12 +127,26 @@ pub enum Op {
         /// Rules.
         rules: Vec<CondFormatRule>,
     },
+    /// Replace the dropdown lists.
+    Lists {
+        /// Sheet.
+        sheet: SheetId,
+        /// Lists.
+        lists: Vec<CellList>,
+    },
     /// Replace charts.
     Charts {
         /// Sheet.
         sheet: SheetId,
         /// Charts.
-        charts: Vec<serde_json::Value>,
+        charts: Vec<SheetChart>,
+    },
+    /// Replace (or remove) the filter.
+    Filter {
+        /// Sheet.
+        sheet: SheetId,
+        /// Filter.
+        filter: Option<AutoFilter>,
     },
     /// Replace calculation settings.
     Calc(CalcSettings),
@@ -198,6 +224,35 @@ pub struct CellEdit {
     pub input: Option<String>,
 }
 
+/// One cell of [`SheetContent`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContentCell {
+    /// Row.
+    pub row: u32,
+    /// Column.
+    pub col: u32,
+    /// Typed text.
+    pub input: String,
+    /// Its look.
+    #[serde(default)]
+    pub style: Option<CellStyle>,
+}
+
+/// What a new sheet starts with (`sheet_add.content`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SheetContent {
+    /// Cells.
+    pub cells: Vec<ContentCell>,
+    /// Column widths.
+    #[serde(default)]
+    pub col_widths: Vec<(u32, f64)>,
+    /// Frozen `(rows, columns)`.
+    #[serde(default)]
+    pub frozen: (u32, u32),
+}
+
 /// A rejected cell edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,6 +276,9 @@ pub struct EditOutcome {
     pub errors: Vec<CellError>,
     /// Workbook revision after the edit.
     pub rev: u64,
+    /// The cells a sort sorted (heading left out; wider than the request when the rest of the table came along), or the
+    /// ones a paste filled.
+    pub area: Option<Rect>,
 }
 
 /// What `clear` removes.
@@ -246,6 +304,8 @@ pub enum Axis {
 }
 
 const STYLE_FILL_LIMIT: u64 = 100_000;
+/// Most whole rows one format gives a default style.
+const MAX_STYLED_ROWS: u32 = 10_000;
 
 impl Workbook {
     pub(crate) fn apply_op(&mut self, op: Op, fx: &mut Effects) -> Result<Op, SheetError> {
@@ -411,6 +471,15 @@ impl Workbook {
                     map: prev,
                 })
             }
+            Op::AxisStyles { sheet, cols, rows } => {
+                let s = self
+                    .sheet_mut(sheet)
+                    .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+                let cols = std::mem::replace(&mut s.col_styles, cols);
+                let rows = std::mem::replace(&mut s.row_styles, rows);
+                fx.sheet(sheet);
+                Ok(Op::AxisStyles { sheet, cols, rows })
+            }
             Op::CondFormats { sheet, rules } => {
                 let s = self
                     .sheet_mut(sheet)
@@ -418,6 +487,14 @@ impl Workbook {
                 let prev = std::mem::replace(&mut s.cond_formats, rules);
                 fx.sheet(sheet);
                 Ok(Op::CondFormats { sheet, rules: prev })
+            }
+            Op::Lists { sheet, lists } => {
+                let s = self
+                    .sheet_mut(sheet)
+                    .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+                let prev = std::mem::replace(&mut s.lists, lists);
+                fx.sheet(sheet);
+                Ok(Op::Lists { sheet, lists: prev })
             }
             Op::Charts { sheet, charts } => {
                 let s = self
@@ -428,6 +505,17 @@ impl Workbook {
                 Ok(Op::Charts {
                     sheet,
                     charts: prev,
+                })
+            }
+            Op::Filter { sheet, filter } => {
+                let s = self
+                    .sheet_mut(sheet)
+                    .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+                let prev = std::mem::replace(&mut s.filter, filter);
+                fx.sheet(sheet);
+                Ok(Op::Filter {
+                    sheet,
+                    filter: prev,
                 })
             }
             Op::Calc(c) => {
@@ -539,6 +627,7 @@ impl Workbook {
             changed_sheets: fx.sheets,
             errors: Vec::new(),
             rev: self.rev,
+            area: None,
         }
     }
 
@@ -596,15 +685,25 @@ impl Workbook {
         col: u32,
         input: Option<&str>,
     ) -> Result<Option<CellData>, String> {
-        let existing_style = self
-            .sheet(sheet)
-            .and_then(|s| s.cell(row, col))
-            .map(|c| c.style)
-            .unwrap_or(0);
+        self.cell_data_by_rules(sheet, row, col, input, self.date_rules())
+    }
+
+    /// [`Workbook::cell_data_for_input`] with dates read by `rules` (a pasted column shows its own order).
+    pub(crate) fn cell_data_by_rules(
+        &mut self,
+        sheet: SheetId,
+        row: u32,
+        col: u32,
+        input: Option<&str>,
+        rules: DateRules,
+    ) -> Result<Option<CellData>, String> {
+        let existing_style = self.sheet(sheet).map_or(0, |s| s.base_style(row, col));
         let text = input.unwrap_or("");
-        match parse_input(text, self.calc.date1904) {
+        match parse_input_with(text, rules) {
             ParsedInput::Clear => {
-                if existing_style == 0 {
+                // An empty cell needs no style of its own when its row or column gives it the same one.
+                let given = self.sheet(sheet).map_or(0, |s| s.default_style(row, col));
+                if existing_style == given {
                     Ok(None)
                 } else {
                     Ok(Some(CellData {
@@ -619,11 +718,7 @@ impl Workbook {
                 if let Some(h) = hint
                     && self.styles.num_fmt(style).is_none()
                 {
-                    let patch = StylePatch {
-                        num_fmt: Some(Some(h.to_string())),
-                        ..Default::default()
-                    };
-                    style = self.styles.patched(style, &patch);
+                    style = self.with_num_fmt(style, h);
                 }
                 Ok(Some(CellData {
                     input: CellInput::Value(v.clone()),
@@ -632,17 +727,34 @@ impl Workbook {
                 }))
             }
             ParsedInput::Formula(src) => match self.compile(&src) {
-                Ok(f) => Ok(Some(CellData {
-                    input: CellInput::Formula(Arc::new(f)),
-                    style: existing_style,
-                    value: Value::Empty,
-                })),
+                Ok(f) => {
+                    let mut style = existing_style;
+                    // `=A1+30` under a date shows as a date, `=SUM(C2:C9)` over dollars as dollars.
+                    if self.styles.num_fmt(style).is_none()
+                        && let Some(code) = self.inferred_format(sheet, &f.expr)
+                    {
+                        style = self.with_num_fmt(style, &code);
+                    }
+                    Ok(Some(CellData {
+                        input: CellInput::Formula(Arc::new(f)),
+                        style,
+                        value: Value::Empty,
+                    }))
+                }
                 Err(SheetError::Parse(p)) => {
                     Err(format!("{} ({}..{})", p.message, p.start + 1, p.end + 1))
                 }
                 Err(e) => Err(e.to_string()),
             },
         }
+    }
+
+    fn with_num_fmt(&mut self, style: u32, code: &str) -> u32 {
+        let patch = StylePatch {
+            num_fmt: Some(Some(code.to_string())),
+            ..Default::default()
+        };
+        self.styles.patched(style, &patch)
     }
 
     /// Set cell inputs (typing, paste of text). Invalid formulas are reported in `errors` and skipped.
@@ -657,6 +769,8 @@ impl Workbook {
         }
         let mut ops = Vec::with_capacity(edits.len());
         let mut errors = Vec::new();
+        let mut choices = HashMap::new();
+        let has_lists = self.sheet(sheet).is_some_and(|s| !s.lists.is_empty());
         for e in edits {
             Self::check_coord(e.row, e.col)?;
             if e.input
@@ -670,7 +784,17 @@ impl Workbook {
                 });
                 continue;
             }
-            match self.cell_data_for_input(sheet, e.row, e.col, e.input.as_deref()) {
+            let accepted = if has_lists {
+                let typed = e.input.as_deref().unwrap_or("");
+                self.list_accepts(sheet, (e.row, e.col), typed, &mut choices)
+            } else {
+                Ok(None)
+            };
+            let read = accepted.and_then(|choice| {
+                let input = choice.as_deref().or(e.input.as_deref());
+                self.cell_data_for_input(sheet, e.row, e.col, input)
+            });
+            match read {
                 Ok(data) => ops.push(Op::Cell {
                     sheet,
                     row: e.row,
@@ -683,6 +807,13 @@ impl Workbook {
                     message,
                 }),
             }
+        }
+        // A number typed between a list and its total joins the total (one number at a time, as a person adds a line).
+        if let ([edit], [Op::Cell { data: Some(d), .. }]) = (edits, ops.as_slice())
+            && matches!(d.input, CellInput::Value(Value::Number(_)))
+            && let Some(total) = self.extended_total(sheet, edit.row, edit.col)
+        {
+            ops.push(total);
         }
         let mut out = self.transact("Edit cells", undo_group.map(|s| s.to_string()), ops)?;
         out.errors = errors;
@@ -713,7 +844,7 @@ impl Workbook {
         Ok(out)
     }
 
-    /// Apply a style patch to rectangles.
+    /// Apply a style patch to rectangles. Rows a filter hides keep their look.
     pub fn set_style(
         &mut self,
         sheet: SheetId,
@@ -723,23 +854,92 @@ impl Workbook {
         let s = self
             .sheet(sheet)
             .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+        let hidden = self.hidden_rows(s);
         let mut targets: Vec<(u32, u32, Option<Cell>)> = Vec::new();
+        // Whole columns and rows also get a default style, so cells filled in later look the same.
+        let (mut col_styles, mut row_styles) = (s.col_styles.clone(), s.row_styles.clone());
         for rect in rects {
-            if rect.area() <= STYLE_FILL_LIMIT {
-                for r in rect.r0..=rect.r1 {
+            let whole_cols = rect.r0 == 0 && rect.r1 == MAX_ROWS - 1;
+            if whole_cols {
+                for c in rect.c0..=rect.c1 {
+                    let ns = self
+                        .styles
+                        .patched(col_styles.get(&c).copied().unwrap_or(0), patch);
+                    if ns == 0 {
+                        col_styles.remove(&c);
+                    } else {
+                        col_styles.insert(c, ns);
+                    }
+                }
+                if rect.c0 == 0 && rect.c1 == MAX_COLS - 1 {
+                    for ns in row_styles.values_mut() {
+                        *ns = self.styles.patched(*ns, patch);
+                    }
+                }
+            } else if rect.c0 == 0 && rect.c1 == MAX_COLS - 1 && rect.rows() <= MAX_STYLED_ROWS {
+                for r in (rect.r0..=rect.r1).filter(|r| !hidden.contains(*r)) {
+                    let ns = self
+                        .styles
+                        .patched(row_styles.get(&r).copied().unwrap_or(0), patch);
+                    if ns == 0 {
+                        row_styles.remove(&r);
+                    } else {
+                        row_styles.insert(r, ns);
+                    }
+                }
+            }
+        }
+        let s = self
+            .sheet(sheet)
+            .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+        for rect in rects {
+            let whole_cols = rect.r0 == 0 && rect.r1 == MAX_ROWS - 1;
+            let whole_rows = rect.c0 == 0 && rect.c1 == MAX_COLS - 1;
+            let whole = whole_cols || whole_rows;
+            // Where a styled column crosses a styled row, the empty cell gets both looks as its own.
+            let crossing: Vec<(u32, u32)> = match (whole_cols, whole_rows) {
+                (true, false) => s
+                    .row_styles
+                    .keys()
+                    .flat_map(|&r| (rect.c0..=rect.c1).map(move |c| (r, c)))
+                    .take(STYLE_FILL_LIMIT as usize)
+                    .collect(),
+                (false, true) => s
+                    .col_styles
+                    .keys()
+                    .flat_map(|&c| (rect.r0..=rect.r1).map(move |r| (r, c)))
+                    .take(STYLE_FILL_LIMIT as usize)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            targets.extend(
+                crossing
+                    .into_iter()
+                    .filter(|&(r, c)| !hidden.contains(r) && s.cell(r, c).is_none())
+                    .map(|(r, c)| (r, c, None)),
+            );
+            if rect.area() <= STYLE_FILL_LIMIT && !whole {
+                for r in (rect.r0..=rect.r1).filter(|r| !hidden.contains(*r)) {
                     for c in rect.c0..=rect.c1 {
                         targets.push((r, c, s.cell(r, c).cloned()));
                     }
                 }
             } else {
-                s.for_each_cell(rect, |r, c, cell| targets.push((r, c, Some(cell.clone()))));
+                s.for_each_cell(rect, |r, c, cell| {
+                    if !hidden.contains(r) {
+                        targets.push((r, c, Some(cell.clone())));
+                    }
+                });
             }
         }
         let mut ops = Vec::with_capacity(targets.len());
         for (r, c, cell) in targets {
             let (input, value, style) = match cell {
                 Some(cell) => (cell.input, cell.value, cell.style),
-                None => (CellInput::Value(Value::Empty), Value::Empty, 0),
+                None => {
+                    let given = self.sheet(sheet).map_or(0, |s| s.default_style(r, c));
+                    (CellInput::Value(Value::Empty), Value::Empty, given)
+                }
             };
             let ns = self.styles.patched(style, patch);
             if ns == style {
@@ -756,10 +956,20 @@ impl Workbook {
                 }),
             });
         }
+        if self
+            .sheet(sheet)
+            .is_some_and(|s| s.col_styles != col_styles || s.row_styles != row_styles)
+        {
+            ops.push(Op::AxisStyles {
+                sheet,
+                cols: col_styles,
+                rows: row_styles,
+            });
+        }
         self.transact("Format cells", None, ops)
     }
 
-    /// Clear contents and/or formats.
+    /// Clear contents and/or formats. Rows a filter hides keep theirs: nobody sees them go.
     pub fn clear(
         &mut self,
         sheet: SheetId,
@@ -769,9 +979,13 @@ impl Workbook {
         let s = self
             .sheet(sheet)
             .ok_or_else(|| SheetError::NotFound(format!("sheet {sheet}")))?;
+        let hidden = self.hidden_rows(s);
         let mut ops = Vec::new();
         for rect in rects {
             s.for_each_cell(rect, |r, c, cell| {
+                if hidden.contains(r) {
+                    return;
+                }
                 let data = match what {
                     ClearWhat::All => None,
                     ClearWhat::Contents => {
@@ -804,6 +1018,21 @@ impl Workbook {
                     data,
                 });
             });
+        }
+        // Whole columns and rows lose the look their empty cells would take, too.
+        if what != ClearWhat::Contents {
+            let (mut cols, mut rows) = (s.col_styles.clone(), s.row_styles.clone());
+            for rect in rects {
+                if rect.r0 == 0 && rect.r1 == MAX_ROWS - 1 {
+                    cols.retain(|c, _| *c < rect.c0 || *c > rect.c1);
+                }
+                if rect.c0 == 0 && rect.c1 == MAX_COLS - 1 {
+                    rows.retain(|r, _| *r < rect.r0 || *r > rect.r1);
+                }
+            }
+            if cols != s.col_styles || rows != s.row_styles {
+                ops.push(Op::AxisStyles { sheet, cols, rows });
+            }
         }
         self.transact("Clear", None, ops)
     }
@@ -845,6 +1074,60 @@ impl Workbook {
                 sheet: Box::new(sheet),
             }],
         )?;
+        Ok(id)
+    }
+
+    /// Adds a sheet that is filled at once (a summary of a table): one undo step takes all of it away again. A name that
+    /// is taken gets a number.
+    pub fn add_filled_sheet(
+        &mut self,
+        name: Option<&str>,
+        after: Option<SheetId>,
+        content: &SheetContent,
+    ) -> Result<SheetId, SheetError> {
+        let base = name.map_or_else(|| format!("Sheet{}", self.sheets.len() + 1), str::to_owned);
+        if !is_valid_sheet_name(&base) {
+            return Err(SheetError::Invalid(format!("invalid sheet name: {base}")));
+        }
+        let name = if self.sheet_by_name(&base).is_some() {
+            self.unique_sheet_name(&base)
+        } else {
+            base
+        };
+        let index = after
+            .and_then(|a| self.sheet_index(a))
+            .map_or(self.sheets.len(), |i| i + 1);
+        let id = self.next_sheet_id;
+        let mut sheet = Sheet::new(id, name);
+        sheet.col_widths = content.col_widths.iter().copied().collect();
+        (sheet.frozen_rows, sheet.frozen_cols) = content.frozen;
+        let mut cells = Vec::with_capacity(content.cells.len());
+        for c in &content.cells {
+            Self::check_coord(c.row, c.col)?;
+            let mut data = self
+                .cell_data_for_input(id, c.row, c.col, Some(&c.input))
+                .map_err(SheetError::Invalid)?
+                .unwrap_or(CellData {
+                    input: CellInput::Value(Value::Empty),
+                    style: 0,
+                    value: Value::Empty,
+                });
+            if let Some(st) = &c.style {
+                data.style = self.styles.intern(st.clone());
+            }
+            cells.push(Op::Cell {
+                sheet: id,
+                row: c.row,
+                col: c.col,
+                data: Some(data),
+            });
+        }
+        let mut ops = vec![Op::AddSheet {
+            index,
+            sheet: Box::new(sheet),
+        }];
+        ops.extend(cells);
+        self.transact("Add sheet", None, ops)?;
         Ok(id)
     }
 
@@ -981,7 +1264,8 @@ impl Workbook {
         self.transact("Resize", None, vec![Op::Sizes { sheet, rows, map }])
     }
 
-    /// Merge or unmerge a rectangle.
+    /// Merge or unmerge a rectangle. Merging keeps the top-left value and empties the other cells, so no hidden number
+    /// is left in a total; undo brings them back.
     pub fn merge(
         &mut self,
         sheet: SheetId,
@@ -997,36 +1281,73 @@ impl Workbook {
             .filter(|m| !m.intersects(&rect))
             .copied()
             .collect();
+        let mut ops = Vec::new();
         if merge && rect.area() > 1 {
             merges.push(rect);
+            s.for_each_cell(&rect, |row, col, cell| {
+                if (row, col) != (rect.r0, rect.c0) && cell.has_content() {
+                    ops.push(Op::Cell {
+                        sheet,
+                        row,
+                        col,
+                        data: Some(CellData {
+                            input: CellInput::Value(Value::Empty),
+                            style: cell.style,
+                            value: Value::Empty,
+                        }),
+                    });
+                }
+            });
         }
-        self.transact(
-            if merge { "Merge" } else { "Unmerge" },
-            None,
-            vec![Op::Merges { sheet, merges }],
-        )
+        ops.push(Op::Merges { sheet, merges });
+        self.transact(if merge { "Merge" } else { "Unmerge" }, None, ops)
     }
 
     /// Replace the conditional formats of a sheet.
     pub fn set_cond_formats(
         &mut self,
         sheet: SheetId,
-        rules: Vec<CondFormatRule>,
+        mut rules: Vec<CondFormatRule>,
     ) -> Result<EditOutcome, SheetError> {
+        for r in &mut rules {
+            // Highlight rules may describe their look inline (`colors: [fill, text]`).
+            if matches!(r.kind.as_str(), "cell" | "formula")
+                && r.style_id.is_none()
+                && let Some(cols) = &r.colors
+            {
+                let fill = cols.first().filter(|c| !c.is_empty()).cloned();
+                let text = cols.get(1).filter(|c| !c.is_empty()).cloned();
+                r.style_id = Some(self.styles.intern(crate::workbook::style::CellStyle {
+                    fill,
+                    font: Some(crate::workbook::style::FontStyle {
+                        b: Some(true),
+                        color: text,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }));
+            }
+            if r.kind == "color_scale" {
+                let default = ["#F8696B", "#FFEB84", "#63BE7B"].map(String::from).to_vec();
+                let cols = r.colors.clone().filter(|c| c.len() >= 2).unwrap_or(default);
+                let steps: Vec<u32> = (0..=24)
+                    .map(|i| {
+                        let t = f64::from(i) / 24.0;
+                        let fill = scale_color(&cols, t);
+                        self.styles.intern(crate::workbook::style::CellStyle {
+                            fill: Some(fill),
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                r.values = Some(steps.iter().map(u32::to_string).collect());
+            }
+        }
         self.transact(
             "Conditional formatting",
             None,
             vec![Op::CondFormats { sheet, rules }],
         )
-    }
-
-    /// Replace the charts of a sheet (opaque JSON specs).
-    pub fn set_charts(
-        &mut self,
-        sheet: SheetId,
-        charts: Vec<serde_json::Value>,
-    ) -> Result<EditOutcome, SheetError> {
-        self.transact("Charts", None, vec![Op::Charts { sheet, charts }])
     }
 
     /// Change calculation settings.
@@ -1046,7 +1367,7 @@ impl Workbook {
         self.transact("Insert", None, vec![Op::Structural(Box::new(op))])
     }
 
-    /// Delete rows or columns. References to deleted cells become `#REF!`.
+    /// Delete rows or columns. References to deleted cells become `#REF!`. Rows a filter hides inside the span stay.
     pub fn delete_span(
         &mut self,
         sheet: SheetId,
@@ -1054,7 +1375,47 @@ impl Workbook {
         at: u32,
         count: u32,
     ) -> Result<EditOutcome, SheetError> {
-        let op = StructOp::new(sheet, axis, at, count, false)?;
+        let mut op = StructOp::new(sheet, axis, at, count, false)?;
+        if axis == Axis::Rows
+            && let Some(s) = self.sheet(sheet)
+        {
+            let hidden = self.hidden_rows(s);
+            if !hidden.is_empty() {
+                let shown = hidden.gaps(at, at + count - 1);
+                if shown.is_empty() {
+                    return self.transact("Delete", None, vec![]);
+                }
+                op = StructOp::delete_runs(sheet, axis, &shown)?;
+            }
+        }
         self.transact("Delete", None, vec![Op::Structural(Box::new(op))])
+    }
+}
+
+/// The colour at `t` (0..1) of a two- or three-colour scale (`#RRGGBB`).
+fn scale_color(cols: &[String], t: f64) -> String {
+    fn rgb(c: &str) -> (f64, f64, f64) {
+        let h = c.trim_start_matches('#');
+        let p = |i: usize| {
+            f64::from(u8::from_str_radix(h.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0))
+        };
+        (p(0), p(2), p(4))
+    }
+    let mix = |a: &str, b: &str, t: f64| {
+        let (a, b) = (rgb(a), rgb(b));
+        let m = |x: f64, y: f64| (x + (y - x) * t).round().clamp(0.0, 255.0) as u8;
+        format!("#{:02X}{:02X}{:02X}", m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+    };
+    match cols {
+        [a, b] => mix(a, b, t),
+        [a, b, c, ..] => {
+            if t <= 0.5 {
+                mix(a, b, t * 2.0)
+            } else {
+                mix(b, c, (t - 0.5) * 2.0)
+            }
+        }
+        [a] => mix(a, a, 0.0),
+        [] => "#FFFFFF".into(),
     }
 }

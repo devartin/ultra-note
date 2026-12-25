@@ -11,7 +11,7 @@ export interface ProgressProps {
   "aria-label"?: string;
 }
 
-/** Linear progress (§5.10): 2/4/8px, track rgba(text,.08), scaleX over 300ms. */
+/** Linear progress (LOOK.md §5): a 6px groove, radius 3 (`size={2}`: a 3px line). `color` is the thing's own colour. */
 export function Progress({ value = 0, size = 4, indeterminate, color, className, ...aria }: ProgressProps) {
   const v = Math.max(0, Math.min(1, value));
   return (
@@ -37,25 +37,22 @@ export interface BudgetProgressProps {
   /** Fraction of the period elapsed; default = day-of-month ÷ days-in-month. Pass null to hide. */
   pace?: number | null;
   size?: 4 | 8;
-  /**
-   * Fraction of the budget at which the fill turns amber (default 0.75). Pass `null` to stay ink until the budget
-   * is exceeded, so only over-budget carries colour (Money HQ).
-   */
+  /** Fraction of the budget at which the fill turns amber (near the limit). `null`: only going over changes the colour. */
   warnAt?: number | null;
+  /** The category's own colour (`var(--c-teal)`, `var(--cat-2)`); the accent without one. */
+  color?: string;
   className?: string;
   "aria-label"?: string;
 }
 
 /**
- * Budget bar (§5.10): ink below `warnAt` (75% by default), warning from `warnAt` to 100%, loss above 100% with the
- * overflow drawn as a second lap at .5. `warnAt={null}` skips the warning band. Pace marker (2×12) at the
- * elapsed-period fraction.
+ * Budget bar (LOOK.md §6): the category's colour, amber near the limit, coral once it is over. The pace marker is a short
+ * ink line at the elapsed-period fraction.
  */
-export function BudgetProgress({ spent, budget, pace, size = 8, warnAt = 0.75, className, ...aria }: BudgetProgressProps) {
+export function BudgetProgress({ spent, budget, pace, size = 8, warnAt = null, color: own, className, ...aria }: BudgetProgressProps) {
   const ratio = budget > 0 ? spent / budget : spent > 0 ? 2 : 0;
-  const color = ratio > 1 ? "var(--loss)" : warnAt !== null && ratio >= warnAt ? "var(--warning)" : "var(--accent-solid)";
+  const color = ratio > 1 ? "var(--late)" : warnAt !== null && ratio >= warnAt ? "var(--warning)" : (own ?? "var(--accent-solid)");
   const first = Math.min(1, ratio);
-  const lap = ratio > 1 ? Math.min(1, ratio - 1) : 0;
   const p = pace === undefined ? monthProgress() : pace;
   return (
     <div
@@ -68,19 +65,18 @@ export function BudgetProgress({ spent, budget, pace, size = 8, warnAt = 0.75, c
     >
       <div className="emp-progress" data-size={size === 4 ? undefined : 8} style={{ ["--progress-color" as string]: color }}>
         <div className="emp-progress-fill" style={{ transform: `scaleX(${first})` }} />
-        {lap > 0 ? <div className="emp-budget-lap" style={{ transform: `scaleX(${lap})`, opacity: 0.5 }} aria-hidden /> : null}
       </div>
       {p !== null ? <span className="emp-progress-pace" style={{ left: `${Math.max(0, Math.min(1, p)) * 100}%` }} aria-hidden /> : null}
     </div>
   );
 }
 
-/** Wizard stepper (§5.10): 4px segments with 4px gap. */
-export function Stepper({ total, current, className }: { total: number; current: number; className?: string }) {
+/** Wizard stepper: 3px segments with a 4px gap. */
+export function Stepper({ total, current, labels, className }: { total: number; current: number; /** A word under each step. */ labels?: readonly string[]; className?: string }) {
   return (
-    <div className={cn("emp-stepper", className)} role="progressbar" aria-valuemin={1} aria-valuemax={total} aria-valuenow={current + 1} aria-label={`Step ${current + 1} of ${total}`}>
+    <div className={cn("emp-stepper", className)} role="progressbar" aria-valuemin={1} aria-valuemax={total} aria-valuenow={current + 1} aria-label={`Step ${Math.min(current + 1, total)} of ${total}${labels ? `, ${labels[Math.min(current, total - 1)]}` : ""}`} data-named={labels ? "" : undefined}>
       {Array.from({ length: total }, (_, i) => (
-        <span key={i} data-done={i < current ? "" : undefined} data-current={i === current ? "" : undefined} />
+        <span key={i} data-done={i < current ? "" : undefined} data-current={i === current ? "" : undefined} data-label={labels?.[i]} />
       ))}
     </div>
   );

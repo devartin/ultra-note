@@ -120,6 +120,8 @@ fn trash_restore_purge_and_expiry() {
     let trash = e.store.trash_list(&ws, None).unwrap();
     assert_eq!(trash.len(), 1);
     assert_eq!(trash[0].id, parent);
+    // Its row says sub-pages went with it (they are not listed on their own).
+    assert!(trash[0].has_children);
     assert_eq!(e.store.trash_list(&ws, Some("par")).unwrap().len(), 1);
     assert!(e.store.trash_list(&ws, Some("zzz")).unwrap().is_empty());
     // Restore brings the child back.
@@ -128,6 +130,10 @@ fn trash_restore_purge_and_expiry() {
     // Restore to root when the parent is gone.
     e.store.page_delete(std::slice::from_ref(&child)).unwrap();
     e.store.page_delete(std::slice::from_ref(&parent)).unwrap();
+    // The child went to Trash on its own first: listed by itself, so the parent's row has no sub-pages.
+    let trash = e.store.trash_list(&ws, None).unwrap();
+    assert_eq!(trash.len(), 2);
+    assert!(trash.iter().all(|m| !m.has_children));
     e.store.page_restore(std::slice::from_ref(&child)).unwrap();
     let tree = e.store.page_tree(&ws).unwrap();
     assert_eq!(tree.len(), 1);
@@ -232,7 +238,9 @@ fn duplicate_turn_into_page_outline_and_blocks() {
     // Templates.
     e.store.page_set_template(&kid, true).unwrap();
     let tpls = e.store.template_list(&ws).unwrap();
-    assert_eq!(tpls.len(), 1);
+    // 1.0: the built-in templates follow the user's own.
+    assert_eq!(tpls.iter().filter(|t| !t.builtin).count(), 1);
+    assert!(!tpls[0].builtin);
     let applied = e.store.template_apply(&kid, &ws, None).unwrap();
     assert_eq!(applied.flags.template, None);
     assert!(e.store.page_get(&applied.id).unwrap().doc.is_some());
@@ -643,4 +651,28 @@ fn export_markdown_with_links_and_assets() {
     assert!(md.contains("[Target page](Target%20page.md)"), "{md}");
     assert!(md.contains("assets/"));
     assert!(out.path().join("Source page").join("Child.md").exists());
+}
+
+/// Reported on 40 nested quotes in an imported page: it saved, and could never be opened again.
+#[test]
+fn a_page_nested_deeper_than_the_reader_goes_still_opens() {
+    let e = env(false);
+    let page = e.page(None, "Deep");
+    let mut inner = emp_store::doc::schema::container(common::para("level 60"), None).unwrap();
+    for n in (1..60).rev() {
+        inner = emp_store::doc::schema::container(
+            common::para(&format!("level {n}")),
+            Some(vec![inner]),
+        )
+        .unwrap();
+    }
+    let doc = emp_store::model::TipTapDoc::from_blocks(vec![inner]);
+    let rev = e.store.page_get(&page).unwrap().doc_rev;
+    e.store
+        .page_save_doc(&page, emp_store::model::DocOwnerKind::Page, doc, rev)
+        .unwrap();
+    let back = serde_json::to_string(&e.store.page_get(&page).unwrap().doc.unwrap()).unwrap();
+    for n in 1..=60 {
+        assert!(back.contains(&format!("level {n}\"")), "level {n} is gone");
+    }
 }

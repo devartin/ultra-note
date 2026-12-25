@@ -1,0 +1,273 @@
+/* Records, one record, and the sheets that choose a value. Rows, facts and sections are the kit's. */
+
+/* ── which view is shown: words that open the others ── */
+.ph-rec-view {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+}
+.ph-rec-view::before {
+  content: "";
+  position: absolute;
+  inset: -11px -14px;
+}
+.ph-rec-view > svg {
+  stroke: var(--icon);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ph-rec-view:active {
+  color: var(--text-primary);
+}
+.ph-rec-foot {
+  margin: 20px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+  text-wrap: pretty;
+}
+.ph-rec-none {
+  color: var(--text-tertiary);
+}
+
+/* ── values ── */
+.ph-rec-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ph-rec-tag {
+  --m: var(--c-slate);
+  --t: var(--c-slate-text);
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--m) 16%, transparent);
+  color: var(--t);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(22 / 15);
+  overflow-wrap: anywhere;
+}
+/* The first row keeps its distance from the view's name. */
+.ph-rec-gap {
+  height: 10px;
+}
+:root[data-theme="light"] .ph-rec-tag {
+  background: color-mix(in srgb, var(--m) 13%, transparent);
+}
+.ph-rec-mark {
+  --m: var(--c-slate);
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-bar);
+  background: var(--m);
+}
+:is(.ph-rec-tag, .ph-rec-mark)[data-color="blue"] { --m: var(--c-blue); --t: var(--c-blue-text); }
+:is(.ph-rec-tag, .ph-rec-mark):is([data-color="purple"], [data-color="teal"]) { --m: var(--c-teal); --t: var(--c-teal-text); }
+:is(.ph-rec-tag, .ph-rec-mark)[data-color="green"] { --m: var(--c-green); --t: var(--c-green-text); }
+:is(.ph-rec-tag, .ph-rec-mark):is([data-color="yellow"], [data-color="orange"], [data-color="brown"], [data-color="amber"]) { --m: var(--c-amber); --t: var(--c-amber-text); }
+:is(.ph-rec-tag, .ph-rec-mark):is([data-color="red"], [data-color="coral"]) { --m: var(--c-coral); --t: var(--c-coral-text); }
+:is(.ph-rec-tag, .ph-rec-mark):is([data-color="pink"], [data-color="rose"]) { --m: var(--c-rose); --t: var(--c-rose-text); }
+.ph-rec-picture {
+  display: block;
+  width: 72px;
+  height: 72px;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+}
+/* At the right end of its row, whatever is in the value. */
+.ph-fact > :is(.ph-rec-go, .ph-rec-sign) {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  min-height: 44px;
+  margin-inline-end: -12px;
+  padding: 0;
+  color: var(--icon);
+}
+.ph-rec-stars {
+  display: flex;
+  margin: -11px 0 -11px -8px;
+}
+.ph-rec-stars > button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--icon);
+}
+.ph-rec-stars > button[data-on] {
+  color: var(--c-amber);
+}
+.ph-rec-stars > button[data-on] > svg {
+  fill: currentColor;
+}
+
+/* ── typing a value where it stands ── */
+.ph-rec-edit > div {
+  align-items: baseline;
+}
+.ph-rec-edit::after {
+  height: 1.5px;
+  background: var(--accent-solid);
+}
+.ph-rec-edit[data-error]::after {
+  background: var(--late);
+}
+.ph-rec-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: max(16px, calc(16px * var(--type-scale)));
+  line-height: calc(22 / 16);
+}
+.ph-rec-input::placeholder {
+  color: var(--text-tertiary);
+}
+.ph-rec-number {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.ph-rec-error {
+  display: block;
+  padding-top: 4px;
+  color: var(--late-text);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(19 / 14);
+}
+.ph-rec-sign {
+  color: var(--text-secondary);
+  font-size: 20px;
+}
+
+/* ── choosing from a list ── */
+.ph-rec-pick {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: calc(100% + 20px);
+  min-height: 50px;
+  margin: 0 -10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: none;
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  text-align: start;
+}
+.ph-rec-pick:active {
+  background: var(--state-selected);
+}
+.ph-rec-pick:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0;
+  height: 1px;
+  background: var(--line);
+}
+.ph-rec-pick-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ph-rec-pick[aria-checked="true"] > .ph-rec-pick-text {
+  font-weight: 600;
+}
+.ph-rec-pick > em {
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  font-style: normal;
+}
+.ph-rec-pick > svg {
+  flex: none;
+  color: var(--icon);
+}
+.ph-rec-pick > svg:last-child {
+  color: var(--accent-text);
+}
+.ph-rec-find {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0 6px;
+}
+.ph-rec-find > label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-field, var(--bg-well));
+  box-shadow: var(--edge-field);
+  color: var(--icon);
+}
+.ph-rec-find > label:focus-within {
+  box-shadow: var(--edge-focus);
+}
+.ph-rec-find input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: max(16px, calc(17px * var(--type-scale)));
+  appearance: none;
+}
+.ph-rec-find input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* ── notes ── */
+.ph-section > .ph-rec-notes {
+  margin-top: 6px;
+}
+.ph-rec-add {
+  min-height: 50px;
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: calc(16px * var(--type-scale));
+  text-align: start;
+}
+.ph-rec-add:active {
+  color: var(--text-primary);
+}
+
+/* A row without details in a list of two lines: its title stands in the middle. */
+.ph-row-meta:has(> .ph-rec-blank) {
+  display: none;
+}

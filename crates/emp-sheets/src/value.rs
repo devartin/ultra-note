@@ -511,10 +511,13 @@ pub fn parse_number_text(s: &str) -> Option<f64> {
         return None;
     }
     // Rust's parser accepts "inf"/"nan"; the byte filter above rules those out.
-    let mut x: f64 = candidate.parse().ok()?;
-    for _ in 0..pct {
-        x /= 100.0;
-    }
+    // "5.45%" is the number nearest to 0.0545 (dividing by 100 can miss it by a hair).
+    let mut x: f64 = if pct > 0 && !candidate.contains(['e', 'E']) {
+        format!("{candidate}e-{}", pct * 2).parse().ok()?
+    } else {
+        let n: f64 = candidate.parse().ok()?;
+        (0..pct).fold(n, |n, _| n / 100.0)
+    };
     if neg {
         x = -x;
     }

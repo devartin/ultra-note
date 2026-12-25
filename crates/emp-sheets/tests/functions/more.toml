@@ -1,0 +1,210 @@
+[setup]
+A1 = 1
+A2 = 2
+A3 = 3
+A4 = 4
+A5 = 10
+B1 = "INV-204 paid"
+B2 = "a"
+B3 = "b"
+B4 = "a"
+C1 = 2
+C2 = 5
+D1 = "=A1+A2"
+
+
+[[case]]
+f = '=STDEVP(A1:A5)'
+v = 3.1622776601683795
+
+[[case]]
+f = '=VARP(A1:A5)'
+v = 10
+
+[[case]]
+f = '=PERCENTRANK(A1:A5,3)'
+v = 0.5
+
+[[case]]
+f = '=PERCENTRANK(A1:A5,7)'
+v = 0.875
+
+[[case]]
+f = '=PERCENTRANK(A1:A5,11)'
+e = "#N/A"
+
+[[case]]
+f = '=SUM(FREQUENCY(A1:A5,C1:C2)*{1;10;100})'
+v = 122
+
+[[case]]
+f = '=ROWS(FREQUENCY(A1:A5,C1:C2))'
+v = 3
+
+[[case]]
+f = '=TRIMMEAN({1,2,3,4,100},0.4)'
+v = 3
+
+[[case]]
+f = '=HARMEAN(1,2,4)'
+v = 1.7142857142857142
+
+[[case]]
+f = '=SKEW(3,4,5,2,3,4,5,6,4,7)'
+v = 0.3595430714067974
+
+[[case]]
+f = '=DEVSQ(4,5,8,7,11,4,3)'
+v = 48
+
+[[case]]
+f = '=AVEDEV(4,5,6,7,5,4,3)'
+v = 1.0204081632653061
+
+[[case]]
+f = '=COUNTUNIQUE(B2:B4,A1:A2)'
+v = 4
+
+[[case]]
+f = '=REGEXMATCH(B1,"^INV-[0-9]+")'
+v = true
+
+[[case]]
+f = '=REGEXTEST(B1,"PAID",1)'
+v = true
+
+[[case]]
+f = '=REGEXTEST(B1,"PAID")'
+v = false
+
+[[case]]
+f = '=REGEXEXTRACT(B1,"[0-9]+")'
+v = "204"
+
+[[case]]
+f = '=REGEXEXTRACT(B1,"INV-([0-9])")'
+v = "2"
+
+[[case]]
+f = '=REGEXEXTRACT(B1,"xyz")'
+e = "#N/A"
+
+[[case]]
+f = '=REGEXREPLACE("2026-12-24","([0-9]+)-([0-9]+)-([0-9]+)","$3.$2a.$1")'
+v = "24.12a.2026"
+
+[[case]]
+f = '=REGEXMATCH(B1,"(")'
+e = "#VALUE!"
+
+[[case]]
+f = '=TEXTJOIN("|",FALSE,SPLIT("a, b,,4",", "))'
+v = "a|b|4"
+
+[[case]]
+f = '=INDEX(SPLIT("a,b,4",","),3)+1'
+v = 5
+
+[[case]]
+f = '=COLUMNS(SPLIT("a, b"," ,",FALSE))'
+v = 1
+
+[[case]]
+f = '=JOIN("-",B2:B4,1)'
+v = "a-b-a-1"
+
+[[case]]
+f = '=ENCODEURL("a b&c/é")'
+v = "a%20b%26c%2F%C3%A9"
+
+[[case]]
+f = '=TEXTJOIN(",",TRUE,TOCOL({1,2;3,4},0,TRUE))'
+v = "1,3,2,4"
+
+[[case]]
+f = '=ROWS(TOCOL(A1:B2))'
+v = 4
+
+[[case]]
+f = '=COLUMNS(TOROW({1,2;3,4}))'
+v = 4
+
+[[case]]
+f = '=INDEX(WRAPROWS({1,2,3,4,5},2,0),3,2)'
+v = 0
+
+[[case]]
+f = '=INDEX(WRAPCOLS({1,2,3,4,5},2),1,3)'
+v = 5
+
+[[case]]
+f = '=SUM(EXPAND({1,2;3,4},3,3,10))'
+v = 60
+
+[[case]]
+f = '=SUM(MMULT({1,2;3,4},{1,0;0,1}))'
+v = 10
+
+[[case]]
+f = '=INDEX(MMULT({1,2;3,4},{5,6;7,8}),2,1)'
+v = 43
+
+[[case]]
+f = '=BASE(255,16,4)'
+v = "00FF"
+
+[[case]]
+f = '=DEC2BIN(9,6)'
+v = "001001"
+
+[[case]]
+f = '=DEC2BIN(-1)'
+v = "1111111111"
+
+[[case]]
+f = '=BIN2DEC("1111111111")'
+v = -1
+
+[[case]]
+f = '=DEC2HEX(255)'
+v = "FF"
+
+[[case]]
+f = '=HEX2DEC("FFFFFFFFFF")'
+v = -1
+
+[[case]]
+f = '=ROMAN(1994)'
+v = "MCMXCIV"
+
+[[case]]
+f = '=CONVERT(1,"mi","km")'
+v = 1.609344
+
+[[case]]
+f = '=CONVERT(212,"F","C")'
+v = 100
+
+[[case]]
+f = '=CONVERT(25,"C","K")'
+v = 298.15
+
+[[case]]
+f = '=CONVERT(1,"m","kg")'
+e = "#N/A"
+
+[[case]]
+f = '=SHEET()'
+v = 1
+
+[[case]]
+f = '=SHEET("Data")'
+v = 2
+
+[[case]]
+f = '=FORMULATEXT(D1)'
+v = "=A1+A2"
+
+[[case]]
+f = '=FORMULATEXT(A1)'
+e = "#N/A"

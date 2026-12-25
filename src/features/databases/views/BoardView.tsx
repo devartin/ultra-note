@@ -6,21 +6,28 @@
  * Layout animations are disabled above 300 visible cards.
  */
 import { animate, AnimatePresence, m, useMotionValue, useReducedMotion } from 'motion/react';
-import { ChevronsLeft, ChevronsRight, EyeOff, MoreHorizontal, Plus } from 'lucide-react';
+import { ChevronsLeft, ChevronsRight, Columns3, EyeOff, MoreHorizontal, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Id, Property, RowDTO } from '@/backend/types';
+import type { CellValue, Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { api } from '@/backend';
+import { notify } from '@/stores/toasts';
+import { Button } from '@/ui/Button';
+import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui/Menu';
-import { Tag } from '@/ui/Tag';
 import { spring } from '@/ui/motion/tokens';
-import { RollingNumber } from '@/ui/motion/RollingNumber';
+import { markUserEdit, RollingNumber } from '@/ui/motion/RollingNumber';
 import { useDbView } from '../context';
-import { NO_VALUE } from '../engine/group';
-import { rt } from '../engine/values';
+import { defaultConfig } from '../engine/schema';
+import { GroupLabel } from '../properties/Mark';
+import { reloadSchema } from '../store';
+import { emptyCell, rowTitle, rt } from '../engine/values';
 import { useController, type GroupState } from '../ViewController';
 import { Card } from './Card';
-import { groupCellValue } from './TableView';
+import { RowContextMenu, RowMoreButton } from './RowMenu';
+import { groupCellValue } from './groupValue';
+import { swallowDragClick } from '@/lib/swallowClick';
 
 interface Drag {
   id: Id;
@@ -59,6 +66,8 @@ export function BoardView() {
   const visibleCards = open.reduce((n, g) => n + g.ids.length, 0);
   const layoutOn = !reduced && !inline && visibleCards <= LAYOUT_LIMIT;
   const canDrag = !readOnly && !!gp && gp.type !== 'multi_select';
+
+  useEffect(() => () => void controller.release(), [controller]);
 
   // ── drag
   const colRects = useRef<{ key: string; rect: DOMRect; cards: { id: Id; mid: number }[] }[]>([]);
@@ -127,7 +136,7 @@ export function BoardView() {
         const d = dragRef.current;
         if (!started || !d) return;
         document.body.classList.remove('edb-dragging');
-        window.addEventListener('click', (ce) => ce.stopPropagation(), { capture: true, once: true });
+        swallowDragClick(); // the click that ends the drag, if one comes (never the person's next one)
         setDropping(true);
         const ph = scrollRef.current?.querySelector<HTMLElement>('[data-placeholder]');
         const dest = cancel || !ph ? d.origin : ph.getBoundingClientRect();
@@ -135,7 +144,10 @@ export function BoardView() {
         void animate(x, dest.left, spring.drag).then(() => {
           if (!cancel && (d.to !== d.from || d.index !== (colRects.current.find((c) => c.key === d.from)?.cards.findIndex((c) => c.id === d.id) ?? -1))) {
             const value = gp ? groupCellValue(gp, d.to) : undefined;
-            void controller.moveCard(d.id, d.from, d.to, d.index, gp && value !== undefined && value !== null ? { prop: gp.id, value } : gp && value === null ? { prop: gp.id, value: { t: gp.type === 'select' ? 'select' : 'status', v: null } as never } : undefined);
+            markUserEdit(); // the person's own move: the column counts roll (brief §4)
+            const empty = gp ? emptyCell(gp) : null;
+            const set = value ?? (value === null ? empty : undefined);
+            void controller.moveCard(d.id, d.from, d.to, d.index, gp && set ? { prop: gp.id, value: set, empty } : undefined);
           }
           dragRef.current = null;
           setDrag(null);
@@ -154,7 +166,9 @@ export function BoardView() {
 
   const newCard = async (g: GroupState) => {
     const value = gp ? groupCellValue(gp, g.key) : undefined;
-    const row = await controller.createRow({ values: value && gp ? { [gp.id]: value } : undefined, group: g.key });
+    markUserEdit(); // a card the person added: its column count rolls
+    // Held while it is named: a sorted board must not move the card from under the field.
+    const row = await controller.createRow({ values: value && gp ? { [gp.id]: value } : undefined, group: g.key, hold: true });
     if (row) setEditTitle(row.id);
   };
 
@@ -170,13 +184,52 @@ export function BoardView() {
   };
 
   if (!gp) {
-    return <div className="edb-empty-view">Group the board by a select, status or checkbox property. Open Group in the toolbar to choose one.</div>;
+    // Offer the properties that can group the board, or add a Status when there is none (never a dead end).
+    const groupable = schema.properties.filter((p) => p.type === 'select' || p.type === 'status' || p.type === 'checkbox');
+    const addStatus = async () => {
+      try {
+        const p = await api.db.propertyCreate({ databaseId: schema.database.id, name: 'Status', type: 'status', config: defaultConfig('status') });
+        patchView({ groupBy: { prop: p.id } });
+        await reloadSchema(schema.database.id);
+      } catch (e) {
+        notify.fromError(e, "Couldn’t add the Status property");
+      }
+    };
+    return (
+      <div className="edb-empty-rows">
+        <EmptyState
+          icon={Columns3}
+          title="Choose how to group the board"
+          body={
+            groupable.length
+              ? 'Each value of the property you pick becomes a column.'
+              : 'A board needs a status, select or checkbox property to make columns. Add a status to start with Not started, In progress and Done.'
+          }
+          actions={
+            readOnly
+              ? undefined
+              : groupable.length
+                ? groupable.slice(0, 4).map((p) => (
+                    <Button key={p.id} size="sm" variant="secondary" onClick={() => patchView({ groupBy: { prop: p.id } })}>
+                      Group by {p.name}
+                    </Button>
+                  ))
+                : (
+                    <Button size="sm" variant="secondary" icon={Plus} onClick={() => void addStatus()}>
+                      Add a status property
+                    </Button>
+                  )
+          }
+        />
+      </div>
+    );
   }
 
   const dragRow = drag ? snap.rows.get(drag.id) : undefined;
 
   return (
     <div className={cn('edb-board-wrap', inline && 'is-inline')}>
+      <RowContextMenu>
       <m.div ref={scrollRef} layoutScroll className="edb-board" data-dragging={drag ? '' : undefined}>
         {open.map((g) => (
           <Column
@@ -184,7 +237,7 @@ export function BoardView() {
             g={g}
             ids={ids(g)}
             rows={snap.rows}
-            gpName={gp.name}
+            gp={gp}
             layoutOn={layoutOn}
             drag={drag}
             titleProp={titleProp}
@@ -194,9 +247,12 @@ export function BoardView() {
             readOnly={readOnly}
             editTitle={editTitle}
             onTitle={(rowId, t) => {
+              if (editTitle !== rowId) return; // Enter closes the field, which then also loses its focus
               setEditTitle(null);
-              if (t.trim()) void controller.updateCells(rowId, { [titleProp.id]: { t: 'text', v: rt(t.trim()) } }, { undo: false });
+              const saved = t.trim() ? controller.updateCells(rowId, { [titleProp.id]: { t: 'text', v: rt(t.trim()) } }, { undo: false }) : Promise.resolve();
+              void saved.then(() => controller.release(rowId));
             }}
+            onToggle={readOnly ? undefined : (rowId, values) => void controller.updateCells(rowId, values)}
             onOpen={(id) => openRow(id)}
             onDragStart={startDrag}
             onNew={() => void newCard(g)}
@@ -207,11 +263,11 @@ export function BoardView() {
         ))}
         {folded.length ? (
           <div className="edb-board-folded">
-            <div className="edb-folded-title">Collapsed</div>
+            <div className="edb-folded-title">Folded</div>
             {folded.map((g) => (
               <button key={g.key} type="button" className="edb-folded" data-col-key={g.key} onClick={() => patchView({ collapsedGroups: view.collapsedGroups.filter((k) => k !== g.key) })}>
                 <ChevronsRight size={14} aria-hidden />
-                {g.color ? <Tag color={g.color}>{g.label}</Tag> : <span>{g.label}</span>}
+                <GroupLabel prop={gp} group={g} />
                 <span className="edb-group-count tabular-nums">{g.count}</span>
               </button>
             ))}
@@ -219,6 +275,7 @@ export function BoardView() {
         ) : null}
         <div className="edb-board-pad" />
       </m.div>
+      </RowContextMenu>
       <AnimatePresence>
         {drag && dragRow ? (
           <m.div
@@ -240,7 +297,7 @@ interface ColumnProps {
   g: GroupState;
   ids: (Id | '__ph')[];
   rows: Map<Id, RowDTO>;
-  gpName: string;
+  gp: Property;
   layoutOn: boolean;
   drag: Drag | null;
   titleProp: Property;
@@ -250,6 +307,7 @@ interface ColumnProps {
   readOnly: boolean;
   editTitle: Id | null;
   onTitle: (id: Id, t: string) => void;
+  onToggle?: (id: Id, values: Record<Id, CellValue>) => void;
   onOpen: (id: Id) => void;
   onDragStart: (e: React.PointerEvent<HTMLDivElement>, row: RowDTO, from: string) => void;
   onNew: () => void;
@@ -258,7 +316,7 @@ interface ColumnProps {
   onHide: () => void;
 }
 
-function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, allProps, card, readOnly, editTitle, onTitle, onOpen, onDragStart, onNew, onMore, onCollapse, onHide }: ColumnProps) {
+function Column({ g, ids, rows, gp, layoutOn, drag, titleProp, cardProps, allProps, card, readOnly, editTitle, onTitle, onToggle, onOpen, onDragStart, onNew, onMore, onCollapse, onHide }: ColumnProps) {
   const sentinel = useRef<HTMLDivElement>(null);
   const hasMore = g.ids.length < g.count;
   useEffect(() => {
@@ -272,21 +330,21 @@ function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, al
   return (
     <section className={cn('edb-col', isTarget && 'is-target')} data-col-key={g.key} aria-label={g.label}>
       <header className="edb-col-head">
-        {g.color ? <Tag color={g.color}>{g.label}</Tag> : <span className={cn('edb-col-label', g.key === NO_VALUE && 'text-tertiary')}>{g.key === NO_VALUE ? `No ${gpName}` : g.label}</span>}
+        <GroupLabel prop={gp} group={g} />
         <span className="edb-group-count tabular-nums">
           <RollingNumber value={g.count} />
         </span>
         <span className="flex-1" />
         <Menu>
           <MenuTrigger asChild>
-            <IconButton size="xs" icon={MoreHorizontal} label="Group options" className="edb-col-action" />
+            <IconButton size="xs" icon={MoreHorizontal} label={`Options for ${g.label}`} className="edb-col-action" />
           </MenuTrigger>
           <MenuContent width={200} align="end">
             <MenuItem icon={ChevronsLeft} onSelect={onCollapse}>
-              Collapse group
+              Fold this column
             </MenuItem>
             <MenuItem icon={EyeOff} onSelect={onHide}>
-              Hide group
+              Hide this column
             </MenuItem>
           </MenuContent>
         </Menu>
@@ -298,7 +356,7 @@ function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, al
           const row = rows.get(id);
           if (!row) return null;
           return (
-            <m.div key={id} layout={layoutOn ? 'position' : false} transition={spring.morph} data-card-id={id}>
+            <m.div key={id} layout={layoutOn ? 'position' : false} transition={spring.morph} data-card-id={id} data-row={id} data-group={g.key}>
               <Card
                 row={row}
                 titleProp={titleProp}
@@ -310,6 +368,8 @@ function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, al
                 onPointerDown={(e) => onDragStart(e, row, g.key)}
                 editTitle={editTitle === id}
                 onTitle={(t) => onTitle(id, t)}
+                menu={readOnly ? undefined : <RowMoreButton title={rowTitle(row, titleProp.id)} />}
+                onToggle={onToggle ? (values) => onToggle(id, values) : undefined}
               />
             </m.div>
           );
@@ -321,7 +381,7 @@ function Column({ g, ids, rows, gpName, layoutOn, drag, titleProp, cardProps, al
         ) : null}
         {!readOnly ? (
           <button type="button" className="edb-col-new" onClick={onNew}>
-            <Plus size={14} aria-hidden /> New
+            <Plus size={14} aria-hidden /> New card
           </button>
         ) : null}
       </div>

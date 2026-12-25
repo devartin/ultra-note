@@ -281,6 +281,10 @@ pub struct RetentionRule {
 pub struct DocumentRule {
     /// Answer tags, `|`-separated alternatives (`event:bought_home|deduction:mortgage`).
     pub when: String,
+    /// Answer tags that make the rule moot: with a brokerage account, its consolidated 1099 holds the 1099-DIV, and
+    /// nobody sends that one on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unless: Option<String>,
     /// Documents to expect.
     pub docs: Vec<String>,
 }
@@ -332,6 +336,25 @@ pub struct PackTest {
     pub expect: PackExpect,
     /// Source of the example.
     pub source: String,
+}
+
+/// Yearly contribution limits of the accounts whose deposits lower AGI, and where a traditional IRA stops being
+/// deductible for someone with a retirement plan at work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContributionLimits {
+    /// IRA limit under age 50.
+    pub ira: Decimal,
+    /// Added from age 50.
+    pub ira_catch_up: Decimal,
+    /// Income range `[from, to]` over which the IRA deduction phases out when covered by a plan at work, per status.
+    pub ira_covered_phaseout: StatusMap<[Decimal; 2]>,
+    /// HSA limit, self-only coverage.
+    pub hsa_self: Decimal,
+    /// HSA limit, family coverage.
+    pub hsa_family: Decimal,
+    /// Added to the HSA limit from age 55.
+    pub hsa_catch_up: Decimal,
 }
 
 /// A tax pack.
@@ -395,6 +418,9 @@ pub struct TaxPack {
     /// Charitable deduction for non-itemisers (added on top of the standard deduction).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub non_itemizer_charity: Option<NonItemizerCharity>,
+    /// Contribution limits (IRA, HSA).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ContributionLimits>,
     /// Estimated payments.
     #[serde(default)]
     pub estimated: Option<Estimated>,
@@ -443,6 +469,12 @@ pub struct PackInfo {
     /// ISO 4217 currency of the pack's figures (additive; absent for the generic pack).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    /// Contribution limits (additive; absent when the pack has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ContributionLimits>,
+    /// Itemised kinds that count only above a share of AGI, with that share (`medical` → 0.075; additive).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub itemized_floors: BTreeMap<String, Decimal>,
 }
 
 impl TaxPack {
@@ -526,6 +558,12 @@ impl TaxPack {
             verified_on: self.verified_on,
             stale: self.is_stale(selected_year, today),
             currency: self.currency_code(),
+            limits: self.limits.clone(),
+            itemized_floors: self
+                .itemized_rules
+                .iter()
+                .filter_map(|r| r.agi_floor_pct.map(|p| (r.kind.clone(), p)))
+                .collect(),
         }
     }
 
@@ -539,12 +577,13 @@ impl TaxPack {
 
     /// The persistent disclaimer.
     pub fn disclaimer(&self) -> String {
-        let date = self
-            .verified_on
-            .map_or_else(|| "unverified".to_string(), |d| d.to_string());
+        let checked = self.verified_on.map_or_else(
+            || ", not checked against official figures".to_string(),
+            |d| format!(", checked on {d}"),
+        );
         format!(
-            "Estimates for planning only, based on {} v{} verified {}. Not tax advice. Verify with official sources or a qualified professional.",
-            self.name, self.version, date
+            "Estimates for planning only, using the {} rules{checked}. Not tax advice: check important figures with official sources or a tax professional.",
+            self.name
         )
     }
 }
@@ -596,12 +635,35 @@ mod tests {
         assert!(us.is_stale(2025, v));
         assert!(us.is_stale(2026, v.checked_add_months(Months::new(14)).unwrap()));
         assert!(
-            us.disclaimer()
-                .starts_with("Estimates for planning only, based on US Federal v")
+            us.disclaimer().starts_with(
+                "Estimates for planning only, using the US Federal rules, checked on "
+            )
         );
         let g = builtin("generic").unwrap();
         assert!(!g.is_stale(2031, v));
         assert!(builtin("nope").is_err());
+    }
+
+    #[test]
+    fn the_listing_carries_contribution_limits_and_itemised_floors() {
+        let us = builtin("us-federal-2026").unwrap();
+        let info = us.info(2026, us.verified_on.unwrap());
+        // IRS IR-2025-111 (IRA) and Rev. Proc. 2025-19 (HSA), as the mock lists them (`taxLimits.mock.test.ts`).
+        assert_eq!(
+            serde_json::to_value(info.limits.unwrap()).unwrap(),
+            serde_json::json!({
+                "ira": "7500", "iraCatchUp": "1100",
+                "iraCoveredPhaseout": { "single": ["81000", "91000"], "hoh": ["81000", "91000"], "mfj": ["129000", "149000"], "qss": ["129000", "149000"], "mfs": ["0", "10000"] },
+                "hsaSelf": "4400", "hsaFamily": "8750", "hsaCatchUp": "1000",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(info.itemized_floors).unwrap(),
+            serde_json::json!({ "charity": "0.005", "medical": "0.075" })
+        );
+        let g = builtin("generic").unwrap();
+        let info = g.info(2026, us.verified_on.unwrap());
+        assert!(info.limits.is_none() && info.itemized_floors.is_empty());
     }
 
     #[test]

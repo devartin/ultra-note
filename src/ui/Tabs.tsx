@@ -19,20 +19,21 @@ export interface TabsProps<V extends string = string> {
   children?: ReactNode;
   className?: string;
   listClassName?: string;
+  /** @deprecated the row draws no line any more; accepted and ignored. */
+  plain?: boolean;
   /** Extra controls at the end of the tab row. */
   trailing?: ReactNode;
   "aria-label"?: string;
 }
 
 /**
- * Tabs (docs/DESIGN.md §5.4): a hairline baseline with a 2px ink underline on the active tab. Switching is instant
- * (register.ts C0): no gliding bar, no panel slide. Counts are tertiary text, never pills.
+ * Tabs (LOOK.md §6): a 32px groove with the current tab as the one raised key in it. The key and the panel switch at
+ * once (register tabSwitch, C0): nothing slides, nothing is measured. Counts are quiet text, never pills.
  */
-export function Tabs<V extends string = string>({ value, onValueChange, items, children, className, listClassName, trailing, ...aria }: TabsProps<V>) {
-  const index = items.findIndex((t) => t.value === value);
+export function Tabs<V extends string = string>({ value, onValueChange, items, children, className, listClassName, plain: _plain, trailing, ...aria }: TabsProps<V>) {
+  void _plain;
   const change = (v: string) => {
     if (v === value) return;
-    void index;
     onValueChange(v as V);
   };
   // Radix focuses the trigger with a plain focus() inside mousedown, which Chrome treats as keyboard-like and paints
@@ -51,13 +52,13 @@ export function Tabs<V extends string = string>({ value, onValueChange, items, c
   return (
     <RT.Root value={value} onValueChange={change} className={className}>
       <div className={cn("emp-tabs-list", listClassName)}>
-        <RT.List className="relative flex items-stretch min-w-0 overflow-x-auto [scrollbar-width:none]" aria-label={aria["aria-label"]}>
+        <RT.List className="emp-tabs-groove overflow-x-auto [scrollbar-width:none]" aria-label={aria["aria-label"]}>
           {items.map((t) => (
             <RT.Trigger
               key={t.value}
               value={t.value}
               disabled={t.disabled}
-              className="emp-tab isolate"
+              className="emp-tab"
               data-tab-value={t.value}
               onMouseDown={(e) => onTriggerMouseDown(e, t.value, t.disabled)}
             >
@@ -74,7 +75,7 @@ export function Tabs<V extends string = string>({ value, onValueChange, items, c
   );
 }
 
-/** A tab panel. Switching is instant (C0): the content is there at frame 1. */
+/** A tab panel. Switching is instant (register tabSwitch, C0): the content is there at frame 1. */
 export function TabPanel({ value, children, className }: { value: string; children: ReactNode; className?: string }) {
   return (
     <RT.Content value={value} className={cn("outline-none", className)}>

@@ -4,7 +4,8 @@
  * composition (ProseMirror doesn't call handleTextInput while composing). Esc closes and leaves the typed text.
  */
 import { Extension } from '@tiptap/core';
-import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
+import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
 export type SuggestKind = 'slash' | 'mention' | 'pagelink' | 'emoji';
@@ -56,9 +57,18 @@ export function closeSuggest(view: EditorView): void {
 export function consumeSuggest(view: EditorView): number {
   const s = getSuggest(view.state);
   if (!s.active) return view.state.selection.from;
-  const tr = view.state.tr.delete(s.from, s.to).setMeta(suggestKey, { close: true } satisfies Meta);
-  view.dispatch(tr);
+  view.dispatch(consumeTr(view.state, s));
   return s.from;
+}
+
+/**
+ * Takes the typed "/table" away. That is no step of its own to undo, so one undo takes back what was inserted and the
+ * slash is not left in the text; what was typed for it is gone from the history too (`undoSeen` steps over it). The
+ * name typed after "@" or "[[" comes back on undo, as it is text the person may want.
+ */
+export function consumeTr(state: EditorState, s: Pick<SuggestState, 'from' | 'to' | 'kind'>): Transaction {
+  const tr = state.tr.delete(s.from, s.to).setMeta(suggestKey, { close: true } satisfies Meta);
+  return s.kind === 'slash' ? closeHistory(tr).setMeta('addToHistory', false) : tr;
 }
 
 function inCodeContext(state: EditorState, pos: number): boolean {

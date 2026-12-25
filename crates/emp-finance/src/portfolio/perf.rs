@@ -8,8 +8,7 @@
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
-use super::{InvTxn, InvTxnType};
-use crate::money::to_f64;
+use super::InvTxn;
 
 /// Newton start.
 pub const XIRR_GUESS: f64 = 0.1;
@@ -88,31 +87,11 @@ pub fn xirr(flows: &[(NaiveDate, f64)]) -> Option<f64> {
     Some((lo + hi) / 2.0)
 }
 
-/// Investor contributions (positive = money in) implied by investment transactions, by date.
+/// Investor contributions (positive = money in) implied by investment transactions, by date: the external flows of
+/// [`super::cash::replay`]. Sale proceeds and income stay in the account as cash (part of its value), so only new
+/// money (deposits, buys beyond the cash on hand, shares transferred in) and withdrawals are flows.
 pub fn contributions(txns: &[InvTxn]) -> Vec<(NaiveDate, f64)> {
-    let mut v = Vec::new();
-    for t in txns {
-        let gross = t
-            .amount
-            .map(|a| a.abs())
-            .unwrap_or(t.qty.unwrap_or_default().abs() * t.price.unwrap_or_default());
-        let fees = t.fees.abs();
-        let x = match t.kind {
-            InvTxnType::Buy => to_f64(gross + fees),
-            InvTxnType::Sell => -to_f64(gross - fees),
-            InvTxnType::Dividend | InvTxnType::Interest | InvTxnType::ReturnOfCapital => {
-                -to_f64(gross)
-            }
-            InvTxnType::TransferIn => to_f64(t.basis.unwrap_or(gross)),
-            InvTxnType::TransferOut => -to_f64(gross),
-            InvTxnType::Reinvest | InvTxnType::Fee | InvTxnType::Split => 0.0,
-        };
-        if x != 0.0 {
-            v.push((t.date, x));
-        }
-    }
-    v.sort_by_key(|x| x.0);
-    v
+    super::cash::replay(txns).daily_flows()
 }
 
 /// XIRR of a portfolio from contributions and a terminal value at `as_of`, optionally only from `since`
@@ -251,6 +230,7 @@ pub fn twr(values: &[(NaiveDate, f64)], flows: &[(NaiveDate, f64)]) -> TwrSeries
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::portfolio::InvTxnType;
 
     fn d(s: &str) -> NaiveDate {
         s.parse().unwrap()
@@ -341,8 +321,9 @@ mod tests {
             mk("2025-01-01", InvTxnType::Buy, "10", "10"),
             mk("2025-06-01", InvTxnType::Sell, "5", "12"),
         ]);
-        assert_eq!(c, vec![(d("2025-01-01"), 100.0), (d("2025-06-01"), -60.0)]);
-        let r = portfolio_xirr(&c, None, 60.0, d("2026-01-01")).unwrap();
+        // The sale's 60 stays in the account as cash: only the buy is new money.
+        assert_eq!(c, vec![(d("2025-01-01"), 100.0)]);
+        let r = portfolio_xirr(&c, None, 60.0 + 60.0, d("2026-01-01")).unwrap();
         assert!(r > 0.0);
     }
 }

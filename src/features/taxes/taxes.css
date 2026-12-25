@@ -1,64 +1,84 @@
-/* Tax Organizer (DESIGN v3: paper and ink, flat at rest, ruled rows; depth only on keys). */
-.tx-disclaimer { margin-bottom: 2px; }
-.tx-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.tx-source { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; margin: -2px 0 2px 2px; font-size: calc(11rem / 14); color: var(--accent-text); }
-/* Sub-blocks inside a section are ruled off with a hairline, never a second frame. */
-.tx-pulled,
-.tx-delta,
-.tx-deduction { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-.tx-delta { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 0; }
-.tx-deduction { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+/* Taxes (LOOK.md §6). Rows, folds and the figure come from Money (money.css, prefix `mo-`). */
+.tx-year { margin-right: 4px; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.tx-year:last-child { margin-right: 0; }
+.tx-newyear { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px 10px 16px; border-radius: var(--radius-lg); background: var(--bg-raised); box-shadow: var(--edge-raised); }
+.tx-left { margin: 6px 0; padding-left: 18px; list-style: disc; font-size: calc(13rem / 14); line-height: 20px; color: var(--text-secondary); }
 
-/* No owe/refund wash behind the figure (DESIGN §4.8): the status line carries the colour. */
-.tx-result { padding-left: 0; padding-right: 0; }
-.tx-status { font-size: calc(12rem / 14); line-height: 16px; font-weight: 500; color: var(--warning-text); transition: color 200ms var(--ease-out); }
-.tx-status[data-refund] { color: var(--gain-text); }
-.tx-reset { color: var(--text-secondary); font-weight: 500; border-radius: 4px; padding: 0 4px; transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out); }
-.tx-reset:hover { color: var(--text-primary); background: var(--ghost-hover); }
-.tx-reset:focus-visible { outline: 2px solid var(--ring); }
-.tx-big { margin-top: 6px; display: flex; align-items: baseline; font-size: calc(40rem / 14); line-height: 48px; font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); }
-.tx-approx { font-size: 0.6em; color: var(--text-tertiary); margin-right: 6px; font-weight: 500; }
+/* The figure */
+.tx-said { margin: 0 0 20px; font-size: calc(15rem / 14); line-height: 20px; color: var(--text-primary); }
+.tx-big { display: flex; align-items: baseline; font-variant-numeric: tabular-nums; }
+.tx-approx { margin-right: 10px; font-size: calc(20rem / 14); font-weight: 400; letter-spacing: 0; color: var(--text-tertiary); }
+.tx-start { max-width: 480px; }
+.tx-start h2 { margin: 0 0 4px; font-size: calc(20rem / 14); line-height: 28px; font-weight: 600; letter-spacing: -0.014em; }
+.tx-start .mo-said { margin-bottom: 20px; }
+
+/* Rows of the lists */
+.tx-when { flex: none; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+[data-late] :is(.tx-when, .mo-who) { color: var(--late-text); }
+.tx-late .t-section { color: var(--late-text); }
+.tx-form { min-height: 40px; }
+.tx-form b { font-weight: 500; }
+.tx-form[data-in] b { font-weight: 400; color: var(--text-secondary); }
+.tx-issuer { margin-left: 6px; color: var(--text-tertiary); }
+.tx-form > .mo-note { margin: 0; }
+.tx-more-words { display: none; }
+.tx-form:is(:hover, :focus-within) .tx-more-words { display: inline; }
+.tx-q { flex: none; width: 32px; font-weight: 500; }
+.tx-quarters > li { min-height: 40px; }
+.tx-amt { width: 104px; text-align: right; }
+.tx-amt:empty { display: block; }
+.tx-day { width: 64px; }
+.tx-kind { flex: none; width: 200px; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.tx-noreceipt { flex: none; font-size: calc(13rem / 14); color: var(--text-secondary); }
+.tx-reason { padding: 6px 0 0; }
+.tx-cat { margin-top: 20px; }
+@container fh-page (max-width: 700px) { .tx-kind { display: none; } }
+.tx-method { max-width: 600px; }
+.tx-lastyear { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+@container fh-page (max-width: 480px) { .tx-lastyear { grid-template-columns: minmax(0, 1fr); } }
+
+/* Estimator: what goes in at the left, the answer at the right, always in sight */
+.tx-est { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px); gap: 32px 64px; align-items: start; }
+.tx-answer { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 20px; }
+.tx-answer .fh-disclaimer { margin-top: -8px; }
+/* One column: the figure, then what goes in, then what follows from it. */
+@container fh-page (max-width: 820px) {
+  .tx-est { display: flex; flex-direction: column; align-items: stretch; gap: 20px; }
+  .tx-answer { display: contents; }
+  .tx-form-col { order: 1; }
+  .tx-answer > * { order: 2; }
+  .tx-answer > :is(.tx-result, .fh-disclaimer, [role="status"], [role="alert"]) { order: 0; }
+}
+.tx-form-col { display: flex; flex-direction: column; gap: 4px; }
+.tx-form-col .fh-fold-body { padding-left: 26px; }
+.tx-lines { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.tx-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tx-source { flex: none; min-width: 70px; font-size: calc(12rem / 14); color: var(--text-tertiary); }
+.tx-limit { flex-basis: 100%; font-size: calc(12rem / 14); color: var(--text-secondary); }
+.tx-ask { display: flex; align-items: center; gap: 12px; }
+.tx-pulled { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+.tx-linked { display: flex; align-items: baseline; gap: 12px; padding-right: 36px; font-size: calc(13rem / 14); }
+.tx-linked .mo-note { margin: 0; }
+.tx-linked[data-off] { color: var(--text-tertiary); }
+.tx-ends { display: flex; justify-content: space-between; margin-top: 6px; font-size: calc(12rem / 14); color: var(--text-tertiary); }
+.tx-more { margin-top: 12px; }
+.tx-ira { display: flex; flex-direction: column; gap: 6px; padding-left: 42px; }
 
 /* Brackets: flat bars; ink deepens with the rate, a 1px rule marks where taxable income stops. */
 .tx-brackets { display: flex; align-items: flex-end; gap: 3px; min-height: 120px; }
-.tx-br { position: relative; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; min-width: 58px; }
+.tx-br { position: relative; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; min-width: 44px; }
 .tx-br-rate { font-size: calc(12rem / 14); font-weight: 600; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .tx-br-rate[data-active] { color: var(--text-primary); }
-.tx-br-bar { position: relative; border-radius: 4px; background: var(--well-bg); overflow: hidden; }
-.tx-br-bar i { position: absolute; inset: 0; transform-origin: left; background: color-mix(in oklab, var(--chart-line) calc(var(--a, 1) * 55%), var(--well-bg)); }
+.tx-br-bar { position: relative; border-radius: var(--radius-bar); background: var(--bg-well); box-shadow: var(--edge-well); overflow: hidden; }
+.tx-br-bar i { position: absolute; inset: 0; transform-origin: left; background: color-mix(in srgb, var(--accent-solid) calc(var(--a, 1) * 100%), var(--bg-well)); }
 .tx-br-bar i:not([data-full])::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 1px; background: var(--text-primary); }
-.tx-br-range { font-size: calc(11rem / 14); color: var(--text-tertiary); }
-.tx-br-taxed { min-height: 14px; font-size: calc(11rem / 14); font-weight: 600; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-br-range { font-size: calc(12rem / 14); color: var(--text-tertiary); }
+.tx-br-taxed { min-height: 14px; font-size: calc(12rem / 14); font-weight: 600; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Next payment: a plain block beside the inputs. */
-.tx-next { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; border-left: 1px solid var(--border); }
 
-/* Overview "Next up": 36px ruled rows (label left, fact right). */
-.tx-rows { display: flex; flex-direction: column; }
-.tx-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: var(--row-list, 36px); padding: 6px 8px; margin: 0 -8px; border-radius: 6px; text-align: left; transition: background-color 120ms var(--ease-out); }
-/* the hairline spans the section's width, not the row's hover inset */
-.tx-row + .tx-row::before { content: ""; position: absolute; left: 8px; right: 8px; top: 0; height: 1px; background: var(--border); }
-.tx-row:hover { background: var(--ghost-hover); }
-.tx-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-
-/* Documents: ruled rows, a plain status glyph (no tile). */
-.tx-doc { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid var(--border); transition: background-color 120ms var(--ease-out); }
-.tx-doc:hover { background: var(--ghost-hover); }
-.tx-doc:first-child { border-top: 0; }
-.tx-doc-icon { flex: none; display: inline-flex; color: var(--text-tertiary); }
-.tx-doc-icon[data-status="received"], .tx-doc-icon[data-status="reviewed"] { color: var(--accent-text); }
-.tx-doc-icon[data-status="sent"] { color: var(--text-primary); }
-.tx-steps { display: flex; align-items: center; gap: 4px; }
-.tx-step { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; transition: background-color 120ms var(--ease-out); }
-.tx-step:hover { background: var(--ghost-hover); }
-/* steps: hollow until reached, then filled with ink; the current step is a touch larger */
-.tx-step span { box-sizing: border-box; width: 10px; height: 10px; border-radius: 9999px; border: 1px solid var(--border-strong); }
-.tx-step.is-done span { background: var(--text-primary); border-color: var(--text-primary); }
-.tx-step.is-current span { width: 12px; height: 12px; }
-.tx-step:focus-visible { outline: 2px solid var(--ring); }
-.tx-step-label { width: 118px; margin-left: 6px; font-size: calc(12rem / 14); color: var(--text-secondary); }
-
-/* Deductions vs standard: 4px bars on one shared scale; ink for what itemising has to beat, a lighter ink for itemised. */
-.tx-ded-meter > i { background: color-mix(in oklab, var(--text-primary) 35%, transparent); }
-.tx-ded-meter[data-tone="accent"] > i { background: var(--text-primary); }
-.tx-ded-meter[data-tone="gain"] > i { background: var(--gain); }
+/* The organizer outside the US (lifeapps/apps/TaxOrganizer.tsx) */
+.tx-doc { display: flex; align-items: center; gap: 12px; width: calc(100% + 24px); min-height: 40px; margin: 0 -12px; padding: 0 12px; border-radius: var(--radius-md); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.tx-doc:hover { background: var(--state-hover); transition-duration: 0ms; }
+button.tx-doc:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.tx-doc-icon { flex: none; display: inline-flex; color: var(--icon); }
+.tx-doc-main { flex: 1 1 0; min-width: 0; }

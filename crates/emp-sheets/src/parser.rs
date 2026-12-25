@@ -6,7 +6,7 @@
 
 use crate::ast::{BinaryOp, Expr, PostfixOp, UnaryOp};
 use crate::lexer::{Op, Tok, Token, tokenize};
-use crate::limits::{MAX_ARGS, MAX_FORMULA_LEN, MAX_PARSE_DEPTH, REJECTED_FUNCTIONS};
+use crate::limits::{MAX_ARGS, MAX_CHAIN, MAX_FORMULA_LEN, MAX_PARSE_DEPTH, REJECTED_FUNCTIONS};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -81,6 +81,7 @@ fn parse_inner(src: &str, dialect: Dialect) -> Result<Expr, ParseError> {
         pos: 0,
         dialect,
         depth: 0,
+        chain: 0,
         src_len: src.len(),
     };
     p.skip_ws();
@@ -109,6 +110,8 @@ struct Parser {
     pos: usize,
     dialect: Dialect,
     depth: usize,
+    /// How many operators wrapped what stands left of them (see [`MAX_CHAIN`]).
+    chain: usize,
     src_len: usize,
 }
 
@@ -172,6 +175,16 @@ impl Parser {
 
     // ---------------------------------------------------------------- Excel dialect
 
+    /// Counts one more operator over what stands left of it. Such chains (`=1+1+1+…`) are built in a loop, so
+    /// [`MAX_PARSE_DEPTH`] does not see them, but evaluating, printing and dropping the tree recurse as deep.
+    fn link(&mut self) -> Result<(), ParseError> {
+        self.chain += 1;
+        if self.chain > MAX_CHAIN {
+            return Err(self.err_here("Formula is too long"));
+        }
+        Ok(())
+    }
+
     fn excel_expr(&mut self, min_bp: u8, allow_union: bool) -> Result<Expr, ParseError> {
         self.skip_ws();
         let mut lhs = self.excel_prefix(allow_union)?;
@@ -191,6 +204,7 @@ impl Parser {
                         break;
                     }
                     let rhs = self.expr(r, allow_union)?;
+                    self.link()?;
                     lhs = Expr::Binary(BinaryOp::Intersect, Box::new(lhs), Box::new(rhs));
                     continue;
                 }
@@ -214,6 +228,7 @@ impl Parser {
                         break;
                     }
                     self.bump();
+                    self.link()?;
                     lhs = Expr::Postfix(PostfixOp::Percent, Box::new(lhs));
                     continue;
                 }
@@ -222,6 +237,7 @@ impl Parser {
                         break;
                     }
                     self.bump();
+                    self.link()?;
                     lhs = Expr::Postfix(PostfixOp::Spill, Box::new(lhs));
                     continue;
                 }
@@ -249,6 +265,7 @@ impl Parser {
             }
             self.bump();
             let rhs = self.expr(r, allow_union)?;
+            self.link()?;
             lhs = Expr::Binary(bop, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -414,6 +431,7 @@ impl Parser {
                     }
                     self.bump();
                     let t = self.bump();
+                    self.link()?;
                     lhs = match t.tok {
                         Tok::Func(name) => {
                             let args = self.row_args()?;
@@ -453,6 +471,7 @@ impl Parser {
                     let a = self.expr(0, false)?;
                     self.expect(Op::Colon, "Expected : in conditional")?;
                     let b = self.expr(2, false)?;
+                    self.link()?;
                     lhs = Expr::Ternary(Box::new(lhs), Box::new(a), Box::new(b));
                     continue;
                 }
@@ -480,6 +499,7 @@ impl Parser {
             }
             self.bump();
             let rhs = self.expr(r, false)?;
+            self.link()?;
             lhs = Expr::Binary(bop, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -580,6 +600,25 @@ mod tests {
             Ok(e) => e,
             Err(e) => panic!("parse {s}: {e}"),
         }
+    }
+
+    /// `=1+1+…` with thousands of terms used to overflow the stack and end the app.
+    #[test]
+    fn long_chains_are_an_error_not_a_crash() {
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                let chain = |n: usize| vec!["1"; n].join("+");
+                assert!(parse(&chain(2_000), Dialect::Excel).is_ok());
+                for d in [Dialect::Excel, Dialect::Row] {
+                    let e = parse(&chain(4_000), d).unwrap_err();
+                    assert_eq!(e.message, "Formula is too long");
+                }
+                assert!(parse(&format!("1{}", "%".repeat(6_000)), Dialect::Excel).is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

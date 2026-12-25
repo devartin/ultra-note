@@ -15,12 +15,17 @@ import type {
   PageMeta,
   Rect,
   SheetCellInfo,
+  SheetChart,
+  SheetChartSpec,
   SheetLintIssue,
+  SheetList,
   SheetMeta,
   SheetRange,
 } from '../../types';
 import { BackendError } from '../../errors';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
+import { mockDayFirst } from '../lib/settings';
+import type { VersionRecord } from '../lib/versions';
 import {
   cellKey,
   cellName,
@@ -30,22 +35,48 @@ import {
   MAX_ROWS,
   quoteSheet,
   rectContains,
+  rectIntersection,
   rectName,
   rectsIntersect,
   splitSheetRef,
   parseRect,
 } from '@/features/sheets/engine/addr';
-import { autoFormatFor, Calc, cleanStyle, type CellRec, type CellView, type Changed, type SheetData, type WorkbookData, evalScalar } from '@/features/sheets/engine/calc';
-import { functionDocs } from '@/features/sheets/engine/functions';
+import { autoFormatFor, Calc, cleanStyle, parseLiteral, type CellRec, type CellView, type Changed, type SheetData, type WorkbookData, evalScalar } from '@/features/sheets/engine/calc';
+import { arityError, functionDocs } from '@/features/sheets/engine/functions';
 import { formatScalar } from '@/features/sheets/engine/numfmt';
-import { applyStructural, fillEdits, mergeRects, parseDelimited, pasteClipEdits, pasteTextEdits, sortEdits, toTSV, type CellEdit, type ClipPayload } from '@/features/sheets/engine/ops';
+import { ColumnRules, editText, extendedTotal, inferredFormat, readTyped } from '@/features/sheets/engine/entry';
+import { applyStructural, fillEdits, mergeRects, moveEdits, parseDelimited, pasteClipEdits, pasteTextEdits, sortEdits, toTSV, type CellEdit, type ClipPayload } from '@/features/sheets/engine/ops';
+import { inRuns, movedRect } from '@/features/sheets/engine/moves';
+import { percentEntry } from '@/features/sheets/engine/percent';
 import { FormulaParseError, parseFormula } from '@/features/sheets/engine/parser';
 import { formulaRefs, isFormula, renameSheetRefs, shiftFormula } from '@/features/sheets/engine/refs';
 import { tokenize, sheetPrefixText } from '@/features/sheets/engine/lexer';
 import { BookBuilder, TEMPLATES } from '@/features/sheets/engine/templates';
-import { isArr, isErr, toPlain } from '@/features/sheets/engine/values';
+import { isArr, isErr, toPlain, type DateRules } from '@/features/sheets/engine/values';
 import { scalar } from '@/features/sheets/engine/functions';
-import { readXlsx, sniffDelimiter, writeXlsx, type XlsxCellStyle, type XlsxWriteSheet } from '@/features/sheets/engine/xlsx';
+import { readXlsx, sniffDelimiter, writeXlsx, type XlsxCellStyle, type XlsxWriteChart, type XlsxWriteSheet } from '@/features/sheets/engine/xlsx';
+import { acceptTyped, clearLists, filledLists, joinLists, listAt, listValues, MAX_LISTS, normalizeList, renameInLists, setLists, structuralLists } from '@/features/sheets/engine/lists';
+import { tableAt } from '@/features/sheets/engine/table';
+import {
+  chartData,
+  chartLayout,
+  columnValues,
+  currentRegion,
+  filterHiddenRows,
+  filterRegion,
+  formatRect,
+  looksLikeHeader,
+  MAX_CHARTS,
+  MAX_TITLE,
+  normalizeFilter,
+  ObjectError,
+  parseChartRange,
+  rectInGrid,
+  resolveFlags,
+  rewriteObjects,
+  sheetCells,
+  suggestChart,
+} from '@/features/sheets/engine/objects';
 
 const WB = 'sheet_workbooks';
 const SH = 'sheet_sheets';
@@ -59,11 +90,13 @@ const engines = new WeakMap<WorkbookData, Calc>();
 const revs = new Map<Id, number>();
 const lastSheetOf = new Map<Id, Id>();
 
-type Snapshot = Pick<SheetData, 'cells' | 'colWidths' | 'rowHeights' | 'merges' | 'cf' | 'frozen'>;
+type Snapshot = Pick<SheetData, 'cells' | 'colWidths' | 'rowHeights' | 'colStyles' | 'rowStyles' | 'merges' | 'cf' | 'frozen' | 'charts' | 'filter' | 'lists'>;
 type UndoEntry =
   | { kind: 'cells'; sheetId: Id; before: [number, CellRec | null][]; after: [number, CellRec | null][] }
   | { kind: 'book'; before: Record<Id, Snapshot>; after: Record<Id, Snapshot>; namesBefore: WorkbookData['namedRanges']; namesAfter: WorkbookData['namedRanges'] }
-  | { kind: 'meta'; sheetId: Id; before: Partial<Snapshot>; after: Partial<Snapshot> };
+  | { kind: 'meta'; sheetId: Id; before: Partial<Snapshot>; after: Partial<Snapshot> }
+  /** A sheet that was added. */
+  | { kind: 'sheet'; sheetId: Id; data: SheetData };
 interface UndoGroup {
   label: string;
   group?: string;
@@ -111,10 +144,10 @@ function requireWorkbook(ctx: MockCtx, id: Id): WorkbookData {
   if (!wb) {
     const page = ctx.pages.get(id);
     if (page && page.kind === 'sheet' && !page.deletedAt) return createWorkbookData(ctx, id, 'blank').wb;
-    throw new BackendError('NOT_FOUND', 'Workbook not found');
+    throw new BackendError('NOT_FOUND', 'workbook not found');
   }
-  const page = ctx.pages.get(id);
-  if (page?.deletedAt) throw new BackendError('NOT_FOUND', 'This workbook is in Trash');
+  // A spreadsheet in Trash still reads and changes, as on desktop (Rust refuses only versions of it, with INVALID "the
+  // workbook is in the trash"); restoring it keeps what was done meanwhile, in another window say (r3-x-trashcode).
   return wb;
 }
 
@@ -130,7 +163,7 @@ function engineFor(ctx: MockCtx, workbookId: Id): Calc {
 
 function requireSheet(ctx: MockCtx, sheetId: Id): { sheet: SheetData; calc: Calc; wb: WorkbookData } {
   const sheet = shTable(ctx).get(sheetId);
-  if (!sheet) throw new BackendError('NOT_FOUND', 'Sheet not found');
+  if (!sheet) throw new BackendError('NOT_FOUND', 'sheet not found');
   const calc = engineFor(ctx, sheet.workbookId);
   return { sheet, calc, wb: calc.wb };
 }
@@ -148,6 +181,8 @@ function sheetMeta(calc: Calc | null, s: SheetData): SheetMeta {
   const ext = calc ? calc.extent(s.id) : { r: -1, c: -1 };
   const meta: SheetMeta = { id: s.id, name: s.name, hidden: s.hidden, frozen: { ...s.frozen }, maxRow: Math.max(0, ext.r), maxCol: Math.max(0, ext.c), sortKey: s.sortKey };
   if (s.color) meta.color = s.color;
+  if (s.charts?.length) meta.charts = structuredClone(s.charts);
+  if (s.filter) meta.filter = { ...structuredClone(s.filter), hiddenRows: calc ? filterHiddenRows(sheetCells(calc, s.id), s.filter) : [] };
   return meta;
 }
 
@@ -234,6 +269,38 @@ function emitChanged(ctx: MockCtx, workbookId: Id, dirty: DirtyRect[], extra?: {
   for (const [sheetId, rects] of bySheet) ctx.emit('sheet:changed', { workbookId, sheetId, rects });
 }
 
+/** How typed dates are read now: the day / month order of the date setting, and this year for "Jan 5". */
+function dateRules(ctx: MockCtx): DateRules {
+  return { dayFirst: mockDayFirst(ctx), thisYear: new Date(ctx.clock.now()).getFullYear() };
+}
+
+/** Default styles inside a window as runs `[first, last, style]`, left out when there are none. */
+function styleRuns(key: 'colStyles' | 'rowStyles', map: Record<string, number> | undefined, lo: number, hi: number): Partial<SheetRange> {
+  const runs: [number, number, number][] = [];
+  const lines = Object.entries(map ?? {})
+    .map(([i, s]) => [Number(i), s] as const)
+    .filter(([i]) => i >= lo && i <= hi)
+    .sort((a, b) => a[0] - b[0]);
+  for (const [i, s] of lines) {
+    const last = runs[runs.length - 1];
+    if (last && last[1] + 1 === i && last[2] === s) last[1] = i;
+    else runs.push([i, i, s]);
+  }
+  return runs.length ? { [key]: runs } : {};
+}
+
+/** The rows a sheet's filter hides (inclusive runs). What a person does to a selection leaves them out. */
+const hiddenRuns = (calc: Calc, sheet: SheetData): [number, number][] => (sheet.filter?.cols.length ? filterHiddenRows(sheetCells(calc, sheet.id), sheet.filter) : []);
+
+/** The style of a cell whose text just changed: the look of what was typed ("$5", a date), or the one a formula takes
+ *  from the cells it reads. A format someone chose stays. */
+function typedStyle(calc: Calc, sheetId: Id, base: number, input: string, asked: string | undefined): number | undefined {
+  const cur = calc.style(base);
+  if (cur.numFmt) return undefined;
+  const fmt = isFormula(input) ? inferredFormat(calc, sheetId, input) : (asked ?? autoFormatFor(input));
+  return fmt ? calc.intern({ ...cur, numFmt: fmt }) : undefined;
+}
+
 // ───────────────────────────────────────────────────────────────────────────── edits with undo
 
 function recOf(sheet: SheetData, key: number): CellRec | null {
@@ -253,8 +320,28 @@ function applyEdits(ctx: MockCtx, calc: Calc, sheet: SheetData, edits: CellEdit[
   return changed;
 }
 
+/** The lists after a paste or fill, in the same undo step as its cells. */
+function withLists(ctx: MockCtx, sheet: SheetData, label: string, lists: SheetList[], hasStep: boolean): void {
+  if (JSON.stringify(lists) === JSON.stringify(sheet.lists ?? [])) return;
+  const entry: UndoEntry = { kind: 'meta', sheetId: sheet.id, before: { lists: structuredClone(sheet.lists) }, after: { lists: structuredClone(lists) } };
+  sheet.lists = lists;
+  const past = stacks(sheet.workbookId).past;
+  if (hasStep) past[past.length - 1].entries.push(entry);
+  else pushUndo(ctx, sheet.workbookId, label, [entry]);
+}
+
 function snapshotSheet(s: SheetData): Snapshot {
-  return structuredClone({ cells: s.cells, colWidths: s.colWidths, rowHeights: s.rowHeights, merges: s.merges, cf: s.cf, frozen: s.frozen });
+  return structuredClone({ cells: s.cells, colWidths: s.colWidths, rowHeights: s.rowHeights, colStyles: s.colStyles, rowStyles: s.rowStyles, merges: s.merges, cf: s.cf, frozen: s.frozen, charts: s.charts, filter: s.filter, lists: s.lists });
+}
+
+/** Runs object maths, turning a broken rule into the `INVALID` error the desktop returns. */
+function objects<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof ObjectError) throw new BackendError('INVALID', e.message);
+    throw e;
+  }
 }
 
 function bookChange(ctx: MockCtx, workbookId: Id, label: string, fn: () => void): void {
@@ -290,6 +377,14 @@ function applyUndo(ctx: MockCtx, workbookId: Id, entries: UndoEntry[], dir: 'bef
       const recs = e[dir];
       calc.setInputs(sheet.id, recs.map(([k, rec]) => ({ r: keyRow(k), c: keyCol(k), input: rec?.i ?? null, style: rec?.s ?? 0 })));
       changedSheets.add(sheet.id);
+    } else if (e.kind === 'sheet') {
+      const now = shTable(ctx).get(e.sheetId);
+      if (dir === 'before' && now) {
+        e.data = structuredClone(now);
+        shTable(ctx).delete(e.sheetId);
+      } else if (dir === 'after' && !now) shTable(ctx).insert(structuredClone(e.data));
+      calc.syncSheets(sheetsOf(ctx, workbookId));
+      changedSheets.add(e.sheetId);
     } else if (e.kind === 'meta') {
       const sheet = shTable(ctx).get(e.sheetId);
       if (!sheet) continue;
@@ -365,7 +460,9 @@ function validateInput(input: string | null): string | null {
   if (input === null) return null;
   if (isFormula(input)) {
     if (input.length > MAX_FORMULA) throw new FormulaParseError('Formulas are limited to 8,192 characters', 0);
-    parseFormula(input);
+    // Like the desktop, a call with the wrong number of arguments is refused as it is typed.
+    const arity = arityError(parseFormula(input));
+    if (arity) throw new FormulaParseError(arity, 0);
     return input;
   }
   return input.length > MAX_TEXT ? input.slice(0, MAX_TEXT) : input;
@@ -510,17 +607,20 @@ export const handlers: MockHandlers = {
       cells: pack(views),
       rowHeights,
       colWidths,
+      ...styleRuns('colStyles', sheet.colStyles, rect.c0, rect.c1),
+      ...styleRuns('rowStyles', sheet.rowStyles, rect.r0, rect.r1),
       merges: sheet.merges.filter((m) => rectsIntersect(m, rect)),
       cf: calc.condFormats(sheet.id, cellsRect),
       // Extension (requested for §11.3): the sheet's conditional-format rules, so the UI can edit them.
       rules: sheet.cf,
+      ...(sheet.lists?.length ? { lists: sheet.lists } : {}),
     } as SheetRange;
   },
 
   sheet_get_cell: (req, ctx): SheetCellInfo => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
     const v = calc.cellView(sheet.id, req.row, req.col);
-    const input = calc.input(sheet.id, req.row, req.col);
+    const input = editText(calc, sheet.id, req.row, req.col);
     const spill = calc.spillInfo(sheet.id, req.row, req.col);
     const info: SheetCellInfo = {
       input,
@@ -539,21 +639,18 @@ export const handlers: MockHandlers = {
     const t0 = performance.now();
     const errors: { row: number; col: number; message: string }[] = [];
     const edits: CellEdit[] = [];
+    const choices = new Map<SheetList, string[]>();
     if (req.edits.length > 200_000) throw new BackendError('TOO_LARGE', 'Too many cells in one edit');
+    const dates = dateRules(ctx);
     for (const e of req.edits) {
       if (!Number.isInteger(e.row) || !Number.isInteger(e.col) || e.row < 0 || e.col < 0 || e.row >= MAX_ROWS || e.col >= MAX_COLS) {
         errors.push({ row: e.row, col: e.col, message: 'Outside the grid' });
         continue;
       }
       try {
-        const input = validateInput(e.input);
-        let style: number | undefined;
-        const fmt = input ? autoFormatFor(input) : undefined;
-        if (fmt) {
-          const cur = calc.style(calc.styleAt(sheet.id, e.row, e.col));
-          if (!cur.numFmt) style = calc.intern({ ...cur, numFmt: fmt });
-        }
-        edits.push({ r: e.row, c: e.col, input: input === '' ? null : input, style });
+        const typed = readTyped(validateInput(e.input === null ? null : acceptTyped(calc, sheet, e.row, e.col, e.input, choices)) ?? '', dates);
+        const style = typed.input ? typedStyle(calc, sheet.id, calc.styleAt(sheet.id, e.row, e.col), typed.input, typed.numFmt) : undefined;
+        edits.push({ r: e.row, c: e.col, input: typed.input || null, style });
       } catch (err) {
         errors.push({ row: e.row, col: e.col, message: err instanceof Error ? err.message : 'Invalid formula' });
       }
@@ -566,7 +663,14 @@ export const handlers: MockHandlers = {
         e.c = m.c0;
       }
     }
-    const changed = applyEdits(ctx, calc, sheet, edits, edits.length === 1 ? 'Typing' : 'Edit cells', req.undoGroup);
+    // A number typed between a list and its total joins the total (one number at a time, as a person adds a line).
+    const label = edits.length === 1 ? 'Typing' : 'Edit cells';
+    const only = req.edits.length === 1 ? edits[0] : undefined;
+    if (only?.input && typeof parseLiteral(only.input) === 'number' && !isFormula(only.input)) {
+      const total = extendedTotal(calc, sheet.id, only.r, only.c);
+      if (total) edits.push(total);
+    }
+    const changed = applyEdits(ctx, calc, sheet, edits, label, req.undoGroup);
     const out = report(calc, changed, sheet.id, req.visible ? checkRect(req.visible, 'visible') : null);
     emitChanged(ctx, sheet.workbookId, out.dirtyRects);
     const res = { rev: revs.get(sheet.id) ?? 1, changed: out.changed, dirtyRects: out.dirtyRects, recalcMs: Math.round((performance.now() - t0) * 10) / 10 };
@@ -578,6 +682,43 @@ export const handlers: MockHandlers = {
     const styleEdits: { r: number; c: number; style: number }[] = [];
     const keys = new Set<number>();
     const memo = new Map<number, number>();
+    const hidden = hiddenRuns(calc, sheet);
+    const patched = (id: number): number => {
+      let next = memo.get(id);
+      if (next === undefined) memo.set(id, (next = calc.intern(mergeStyle(calc.style(id), req.patch))));
+      return next;
+    };
+    // Whole columns and rows also get a default style, so cells filled in later look the same (Rust `set_style`).
+    const axisBefore = { colStyles: sheet.colStyles, rowStyles: sheet.rowStyles };
+    const colStyles = { ...sheet.colStyles };
+    const rowStyles = { ...sheet.rowStyles };
+    const crossing: { r: number; c: number }[] = [];
+    const give = (map: Record<string, number>, i: number) => {
+      const next = patched(map[String(i)] ?? 0);
+      if (next) map[String(i)] = next;
+      else delete map[String(i)];
+    };
+    for (const raw of req.rects) {
+      const wholeCols = raw.r0 === 0 && raw.r1 >= MAX_ROWS - 1;
+      const wholeRows = raw.c0 === 0 && raw.c1 >= MAX_COLS - 1;
+      if (wholeCols) {
+        for (let c = raw.c0; c <= raw.c1; c++) give(colStyles, c);
+        if (wholeRows) for (const r of Object.keys(rowStyles)) give(rowStyles, Number(r));
+        else for (const r of Object.keys(sheet.rowStyles ?? {})) for (let c = raw.c0; c <= raw.c1; c++) crossing.push({ r: Number(r), c });
+      } else if (wholeRows && raw.r1 - raw.r0 < 10_000) {
+        for (let r = raw.r0; r <= raw.r1; r++) {
+          if (inRuns(hidden, r)) continue;
+          give(rowStyles, r);
+          for (const c of Object.keys(sheet.colStyles ?? {})) crossing.push({ r, c: Number(c) });
+        }
+      }
+    }
+    // Where a styled column crosses a styled row, the empty cell gets both looks as its own.
+    for (const { r, c } of crossing.slice(0, 100_000)) {
+      if (sheet.cells[String(cellKey(r, c))] || inRuns(hidden, r) || keys.has(cellKey(r, c))) continue;
+      keys.add(cellKey(r, c));
+      styleEdits.push({ r, c, style: patched(calc.styleAt(sheet.id, r, c)) });
+    }
     for (const raw of req.rects) {
       const rect = clampToUsed(calc, sheet.id, checkRect(raw), 0);
       const full = raw.r1 >= MAX_ROWS - 1 || raw.c1 >= MAX_COLS - 1;
@@ -586,22 +727,23 @@ export const handlers: MockHandlers = {
       for (let r = rect.r0; r <= rect.r1; r++)
         for (let c = rect.c0; c <= rect.c1; c++) {
           const k = cellKey(r, c);
-          if (keys.has(k)) continue;
+          if (keys.has(k) || inRuns(hidden, r)) continue;
           if (full && !sheet.cells[String(k)]) continue;
           keys.add(k);
           const cur = calc.styleAt(sheet.id, r, c);
-          let next = memo.get(cur);
-          if (next === undefined) {
-            next = calc.intern(mergeStyle(calc.style(cur), req.patch));
-            memo.set(cur, next);
-          }
+          const next = patched(cur);
           if (next !== cur) styleEdits.push({ r, c, style: next });
         }
     }
     const before = styleEdits.map((e) => [cellKey(e.r, e.c), recOf(sheet, cellKey(e.r, e.c))] as [number, CellRec | null]);
     const changed = calc.setStyles(sheet.id, styleEdits);
     const after = styleEdits.map((e) => [cellKey(e.r, e.c), recOf(sheet, cellKey(e.r, e.c))] as [number, CellRec | null]);
-    pushUndo(ctx, sheet.workbookId, 'Format cells', [{ kind: 'cells', sheetId: sheet.id, before, after }]);
+    const axisChanged = JSON.stringify([axisBefore.colStyles ?? {}, axisBefore.rowStyles ?? {}]) !== JSON.stringify([colStyles, rowStyles]);
+    if (axisChanged) Object.assign(sheet, { colStyles, rowStyles });
+    pushUndo(ctx, sheet.workbookId, 'Format cells', [
+      { kind: 'cells', sheetId: sheet.id, before, after },
+      ...(axisChanged ? [{ kind: 'meta' as const, sheetId: sheet.id, before: structuredClone(axisBefore), after: structuredClone({ colStyles, rowStyles }) }] : []),
+    ]);
     touch(ctx, sheet);
     const views: ReturnType<typeof viewOrEmpty>[] = [];
     const set = changed.get(sheet.id);
@@ -612,13 +754,14 @@ export const handlers: MockHandlers = {
   sheet_clear: (req, ctx) => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
     const edits: CellEdit[] = [];
+    const hidden = hiddenRuns(calc, sheet);
     for (const raw of req.rects) {
       const rect = checkRect(raw);
       for (const [k, rec] of Object.entries(sheet.cells)) {
         const key = Number(k);
         const r = keyRow(key);
         const c = keyCol(key);
-        if (!rectContains(rect, r, c)) continue;
+        if (!rectContains(rect, r, c) || inRuns(hidden, r)) continue;
         if (req.what === 'contents') {
           if (rec.i) edits.push({ r, c, input: null, style: rec.s ?? 0 });
         } else if (req.what === 'formats') edits.push({ r, c, input: rec.i || null, style: 0 });
@@ -627,6 +770,20 @@ export const handlers: MockHandlers = {
     }
     const changed = applyEdits(ctx, calc, sheet, edits, req.what === 'formats' ? 'Clear formats' : 'Clear');
     if (req.what !== 'contents') {
+      // Whole columns and rows lose the look their empty cells would take, too.
+      const before = { colStyles: sheet.colStyles, rowStyles: sheet.rowStyles };
+      const left = (map: Record<string, number> | undefined, gone: (i: number) => boolean) => map && Object.fromEntries(Object.entries(map).filter(([i]) => !gone(Number(i))));
+      const after = {
+        colStyles: left(before.colStyles, (c) => req.rects.some((r) => r.r0 === 0 && r.r1 >= MAX_ROWS - 1 && c >= r.c0 && c <= r.c1)),
+        rowStyles: left(before.rowStyles, (r) => req.rects.some((x) => x.c0 === 0 && x.c1 >= MAX_COLS - 1 && r >= x.r0 && r <= x.r1)),
+      };
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        Object.assign(sheet, after);
+        const entry: UndoEntry = { kind: 'meta', sheetId: sheet.id, before: structuredClone(before), after: structuredClone(after) };
+        const past = stacks(sheet.workbookId).past;
+        if (edits.length) past[past.length - 1].entries.push(entry);
+        else pushUndo(ctx, sheet.workbookId, 'Clear', [entry]);
+      }
       const mergesLeft = sheet.merges.filter((m) => !req.rects.some((r) => rectsIntersect(r, m)));
       if (req.what === 'all' && mergesLeft.length !== sheet.merges.length) sheet.merges = mergesLeft;
     }
@@ -641,6 +798,10 @@ export const handlers: MockHandlers = {
     bookChange(ctx, sheet.workbookId, req.axis === 'rows' ? 'Insert rows' : 'Insert columns', () => {
       const calc = engineFor(ctx, sheet.workbookId);
       applyStructural(calc.wb, sheetsOf(ctx, sheet.workbookId), sheet, req.axis, req.at, req.count);
+      structuralLists(sheetsOf(ctx, sheet.workbookId), { sheetName: sheet.name, axis: req.axis, at: req.at, count: req.count });
+      const next = rewriteObjects(sheet.name, sheet.charts, sheet.filter, req.axis, req.at, req.count);
+      sheet.charts = next.charts;
+      sheet.filter = next.filter;
     });
     emitChanged(ctx, sheet.workbookId, [], { sheetId: sheet.id, rect: { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } });
     return { rev: revs.get(sheet.id) ?? 1 };
@@ -651,7 +812,25 @@ export const handlers: MockHandlers = {
     if (!Number.isInteger(req.at) || req.at < 0 || !Number.isInteger(req.count) || req.count < 1) throw new BackendError('INVALID', 'Invalid delete');
     bookChange(ctx, sheet.workbookId, req.axis === 'rows' ? 'Delete rows' : 'Delete columns', () => {
       const calc = engineFor(ctx, sheet.workbookId);
-      applyStructural(calc.wb, sheetsOf(ctx, sheet.workbookId), sheet, req.axis, req.at, -req.count);
+      // Rows a filter hides inside the span stay: the runs that show go, from the bottom up.
+      const runs: [number, number][] = [];
+      const hidden = req.axis === 'rows' ? hiddenRuns(calc, sheet) : [];
+      let next = req.at;
+      const end = req.at + req.count - 1;
+      for (const [a, b] of hidden) {
+        if (b < next || a > end) continue;
+        if (a > next) runs.push([next, a - 1]);
+        next = b + 1;
+      }
+      if (next <= end) runs.push([next, end]);
+      for (const [a, b] of runs.reverse()) {
+        const n = b - a + 1;
+        applyStructural(calc.wb, sheetsOf(ctx, sheet.workbookId), sheet, req.axis, a, -n);
+        structuralLists(sheetsOf(ctx, sheet.workbookId), { sheetName: sheet.name, axis: req.axis, at: a, count: -n });
+        const objs = rewriteObjects(sheet.name, sheet.charts, sheet.filter, req.axis, a, -n);
+        sheet.charts = objs.charts;
+        sheet.filter = objs.filter;
+      }
     });
     emitChanged(ctx, sheet.workbookId, [], { sheetId: sheet.id, rect: { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } });
     return { rev: revs.get(sheet.id) ?? 1 };
@@ -678,7 +857,8 @@ export const handlers: MockHandlers = {
           if (max) map[String(i)] = Math.round(Math.min(560, Math.max(40, max)));
           else delete map[String(i)];
         } else {
-          const size = Math.round(Math.max(req.axis === 'rows' ? 12 : 16, Math.min(req.axis === 'rows' ? 400 : 1200, req.size)));
+          // 0 hides the row or column.
+          const size = req.size <= 0 ? 0 : Math.round(Math.max(req.axis === 'rows' ? 12 : 16, Math.min(req.axis === 'rows' ? 400 : 1200, req.size)));
           map[String(i)] = size;
         }
       }
@@ -731,7 +911,11 @@ export const handlers: MockHandlers = {
     const html: string[] = [];
     const cells: ClipPayload['cells'] = [];
     const views = new Map(calc.cellsIn(sheet.id, rect).map((v) => [cellKey(v.r, v.c), v]));
+    // Rows a filter hides aren't copied: the person can't see them.
+    const hidden = hiddenRuns(calc, sheet);
+    let shown = 0;
     for (let r = rect.r0; r <= rect.r1; r++) {
+      if (inRuns(hidden, r)) continue;
       const row: string[] = [];
       const tds: string[] = [];
       for (let c = rect.c0; c <= rect.c1; c++) {
@@ -743,20 +927,52 @@ export const handlers: MockHandlers = {
           .join(';');
         tds.push(`<td${css ? ` style="${css}"` : ''}>${htmlEscape(v?.d ?? '')}</td>`);
         const input = calc.input(sheet.id, r, c);
-        if (input || v?.s) cells.push({ r, c, i: input, s: calc.styleAt(sheet.id, r, c), d: v?.d ?? '' });
+        if (input || v?.s) cells.push({ r: rect.r0 + shown, c, from: r, i: input, s: calc.styleAt(sheet.id, r, c), d: v?.d ?? '' });
       }
       rows.push(row);
       html.push(`<tr>${tds.join('')}</tr>`);
+      shown++;
     }
-    const clip: ClipPayload = { v: 1, workbookId: sheet.workbookId, sheetId: sheet.id, rect: req.rect, cells, merges: sheet.merges.filter((m) => rectsIntersect(m, rect)) };
+    const compact = { from: '', to: '', src: rect, at: { row: rect.r0, col: rect.c0 }, hidden };
+    const clip: ClipPayload = {
+      v: 1,
+      workbookId: sheet.workbookId,
+      sheetId: sheet.id,
+      rect: { ...rect, r1: rect.r0 + Math.max(0, shown - 1) },
+      cells,
+      merges: sheet.merges.map((m) => movedRect(compact, m)).filter((m): m is Rect => m !== null),
+      ...(sheet.lists?.length
+        ? {
+            lists: sheet.lists.flatMap((l) => {
+              const part = rectIntersection(l.rect, rect);
+              const to = part && movedRect(compact, part);
+              return to ? [{ ...l, rect: to }] : [];
+            }),
+          }
+        : {}),
+    };
     return { tsv: toTSV(rows), html: `<meta charset="utf-8"><table>${html.join('')}</table>`, clip: JSON.stringify(clip) };
   },
 
-  sheet_paste: (req, ctx) => {
+  sheet_paste: async (req, ctx: MockCallCtx) => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    if (req.grantId && (req.clip || req.tsv || req.html)) throw new BackendError('INVALID', 'paste either a file or clipboard content', { field: 'grantId' });
+    if (req.grantId) {
+      const file = ctx.grants.read(req.grantId);
+      if (file.size > 20 * 1024 * 1024) throw new BackendError('TOO_LARGE', 'That file is too large to insert');
+      const text = (await file.text()).replace(/^\uFEFF/, '');
+      const delim = file.name.toLowerCase().endsWith('.tsv') ? '\t' : sniffDelimiter(text);
+      const rows = parseDelimited(text, delim);
+      if (rows.every((r) => r.every((f) => !f))) throw new BackendError('INVALID', 'the file has no rows', { field: 'grantId' });
+      req = { ...req, tsv: rows.map((r) => r.map((f) => (/[\t\n\r"]/.test(f) ? `"${f.replace(/"/g, '""')}"` : f)).join('\t')).join('\n') };
+    }
+    if (req.cutFrom && req.mode === 'all') return pasteCut(ctx, calc, sheet, req.cutFrom, req.at, req.visible);
     let edits: CellEdit[] = [];
     let label = 'Paste';
     let clip: ClipPayload | null = null;
+    let pasted: Rect | undefined;
+    let merges = sheet.merges;
+    let lists = sheet.lists ?? [];
     if (req.clip) {
       try {
         const parsed = JSON.parse(req.clip) as ClipPayload;
@@ -775,34 +991,58 @@ export const handlers: MockHandlers = {
           clip = { ...clip, cells: clip.cells.map((x) => ({ ...x, s: 0 })) };
         }
       }
-      edits = pasteClipEdits(clip, req.at, req.mode, calc, sheet.id);
+      const source = clip;
+      const places = pastePlaces(calc, sheet, req.at, source.rect.r1 - source.rect.r0 + 1, source.rect.c1 - source.rect.c0 + 1, req.over);
+      pasted = places.all;
+      edits = places.at.flatMap((at) => pasteClipEdits(source, at, req.mode, calc, sheet.id));
+      if (req.mode === 'all')
+        for (const at of places.at) {
+          const dr = at.row - source.rect.r0;
+          const dc = at.col - source.rect.c0;
+          const land = { r0: at.row, c0: at.col, r1: source.rect.r1 + dr, c1: source.rect.c1 + dc };
+          if (lists.length || source.lists?.length) {
+            const came = (source.lists ?? []).flatMap((l) => {
+              try {
+                return [{ rect: { r0: l.rect.r0 + dr, c0: l.rect.c0 + dc, r1: l.rect.r1 + dr, c1: l.rect.c1 + dc }, ...normalizeList(calc, sheet.name, l) }];
+              } catch {
+                return [];
+              }
+            });
+            lists = [...clearLists(lists, land), ...came];
+          }
+          merges = [...merges.filter((m) => !rectsIntersect(m, land)), ...source.merges.map((m) => ({ r0: m.r0 + dr, c0: m.c0 + dc, r1: m.r1 + dr, c1: m.c1 + dc }))];
+        }
       label = req.mode === 'values' ? 'Paste values' : req.mode === 'formats' ? 'Paste formatting' : 'Paste';
     } else {
       const text = req.tsv ?? '';
       if (text.length > 20_000_000) throw new BackendError('TOO_LARGE', 'The clipboard is too large to paste');
       const delim = text.includes('\t') || !text.includes(',') ? '\t' : sniffDelimiter(text);
       const rows = parseDelimited(text, delim);
-      edits = pasteTextEdits(rows, req.at, calc, sheet.id).map((e) => {
+      const columns = new ColumnRules(rows);
+      const dates = dateRules(ctx);
+      const width = Math.max(1, ...rows.map((r) => r.length));
+      const places = pastePlaces(calc, sheet, req.at, Math.max(1, rows.length), width, req.over);
+      pasted = places.all;
+      edits = places.at.flatMap((at) => pasteTextEdits(rows, at, calc, sheet.id)).map((e) => {
         if (!e.input) return e;
+        const col = (e.c - req.at.col) % width;
+        // ZIP codes and long numbers keep their digits, and a column of dates is read in one order.
+        if (columns.isCode(col, e.input)) return { ...e, input: `'${e.input.trim()}` };
         try {
           validateInput(e.input);
         } catch {
           return { ...e, input: `'${e.input}` };
         }
-        const fmt = autoFormatFor(e.input);
-        if (fmt && !calc.style(e.style ?? 0).numFmt) return { ...e, style: calc.intern({ ...calc.style(e.style ?? 0), numFmt: fmt }) };
-        return e;
+        const typed = readTyped(e.input, columns.dates(col, dates));
+        return { ...e, input: typed.input, style: typedStyle(calc, sheet.id, e.style ?? 0, typed.input, typed.numFmt) ?? e.style };
       });
     }
     const changed = applyEdits(ctx, calc, sheet, edits, label);
-    if (clip && req.mode === 'all' && clip.merges.length) {
-      const dr = req.at.row - clip.rect.r0;
-      const dc = req.at.col - clip.rect.c0;
-      for (const m of clip.merges) sheet.merges = mergeRects(sheet.merges, { r0: m.r0 + dr, c0: m.c0 + dc, r1: m.r1 + dr, c1: m.c1 + dc }, true);
-    }
+    sheet.merges = merges;
+    withLists(ctx, sheet, label, joinLists(lists), edits.length > 0);
     const out = report(calc, changed, sheet.id, req.visible ? checkRect(req.visible, 'visible') : null);
     emitChanged(ctx, sheet.workbookId, out.dirtyRects);
-    return out;
+    return { ...out, pasted };
   },
 
   sheet_fill: (req, ctx) => {
@@ -810,8 +1050,10 @@ export const handlers: MockHandlers = {
     const source = checkRect(req.source, 'source');
     const target = checkRect(req.target, 'target');
     if ((target.r1 - target.r0 + 1) * (target.c1 - target.c0 + 1) > 1_000_000) throw new BackendError('TOO_LARGE', 'Fill a smaller range');
-    const edits = fillEdits(calc, sheet.id, source, target, req.mode);
+    const hidden = hiddenRuns(calc, sheet);
+    const edits = fillEdits(calc, sheet.id, source, target, req.mode, (r) => inRuns(hidden, r));
     const changed = applyEdits(ctx, calc, sheet, edits, 'Fill');
+    withLists(ctx, sheet, 'Fill', filledLists(sheet.lists ?? [], source, target), edits.length > 0);
     const out = report(calc, changed, sheet.id, target);
     emitChanged(ctx, sheet.workbookId, out.dirtyRects);
     return { changed: out.changed };
@@ -819,13 +1061,15 @@ export const handlers: MockHandlers = {
 
   sheet_sort: (req, ctx) => {
     const { sheet, calc } = requireSheet(ctx, req.sheetId);
-    const rect = clampToUsed(calc, sheet.id, checkRect(req.rect));
+    const asked = checkRect(req.rect);
     if (!req.keys.length) throw new BackendError('INVALID', 'Choose a column to sort by', { field: 'keys' });
-    const edits = sortEdits(calc, sheet.id, rect, req.keys, req.hasHeader);
+    const { block, hasHeader } = sortBlock(calc, sheet.id, asked, req.keys[0].col, req.hasHeader);
+    const rect = req.only ? { ...block, c0: asked.c0, c1: Math.min(asked.c1, block.c1) } : block;
+    const edits = sortEdits(calc, sheet.id, rect, req.keys, hasHeader);
     const changed = applyEdits(ctx, calc, sheet, edits, 'Sort');
     const out = report(calc, changed, sheet.id, rect);
     emitChanged(ctx, sheet.workbookId, out.dirtyRects);
-    return { changed: out.changed };
+    return { changed: out.changed, sorted: hasHeader ? { ...rect, r0: Math.min(rect.r1, rect.r0 + 1) } : rect };
   },
 
   sheet_find: (req, ctx) => {
@@ -839,7 +1083,7 @@ export const handlers: MockHandlers = {
       const ext = calc.extent(s.id);
       if (ext.r < 0) continue;
       for (const v of calc.cellsIn(s.id, { r0: 0, c0: 0, r1: ext.r, c1: ext.c })) {
-        const hay0 = req.inFormulas ? calc.input(s.id, v.r, v.c) || v.d : v.d;
+        const hay0 = req.inFormulas ? editText(calc, s.id, v.r, v.c) || v.d : v.d;
         const hay = req.matchCase ? hay0 : hay0.toLowerCase();
         if (req.wholeCell ? hay === needle : hay.includes(needle)) hits.push({ row: v.r, col: v.c });
       }
@@ -860,17 +1104,19 @@ export const handlers: MockHandlers = {
       const edits: CellEdit[] = [];
       for (const c of calc.inputs(s.id)) {
         if (!c.input) continue;
-        const hay = req.matchCase ? c.input : c.input.toLowerCase();
+        const text = editText(calc, s.id, c.r, c.c);
+        const hay = req.matchCase ? text : text.toLowerCase();
         const needle = req.matchCase ? req.query : req.query.toLowerCase();
         if (req.wholeCell ? hay !== needle : !hay.includes(needle)) continue;
-        const next = req.wholeCell ? req.replacement : c.input.replace(re, () => req.replacement);
+        // A percent cell shows and takes percentages: 5% with 5 → 7 is 7%, not 700%.
+        const next = percentEntry(req.wholeCell ? req.replacement : text.replace(re, () => req.replacement), calc.style(c.style).numFmt);
         try {
           validateInput(next);
         } catch {
           continue;
         }
         edits.push({ r: c.r, c: c.c, input: next || null, style: c.style });
-        count += req.wholeCell ? 1 : (c.input.match(re) ?? []).length;
+        count += req.wholeCell ? 1 : (text.match(re) ?? []).length;
       }
       if (edits.length) {
         const changed = applyEdits(ctx, calc, s, edits, 'Replace');
@@ -888,10 +1134,20 @@ export const handlers: MockHandlers = {
     const idx = req.afterId ? sheets.findIndex((s) => s.id === req.afterId) : sheets.length - 1;
     const prev = sheets[idx]?.sortKey ?? null;
     const next = sheets[idx + 1]?.sortKey ?? null;
-    const data: SheetData = { id: ctx.id(), workbookId: req.workbookId, name, hidden: false, frozen: { rows: 0, cols: 0 }, sortKey: ctx.keyBetween(prev, next), cells: {}, colWidths: {}, rowHeights: {}, merges: [], cf: [] };
+    const content = req.content;
+    const [rows, cols] = content?.frozen ?? [0, 0];
+    const cells: SheetData['cells'] = {};
+    for (const c of content?.cells ?? []) {
+      const typed = readTyped(validateInput(c.input) ?? '', dateRules(ctx));
+      const s = calc.intern(c.style ? cleanStyle(c.style) : typed.numFmt ? { numFmt: typed.numFmt } : {});
+      cells[String(cellKey(c.row, c.col))] = s ? { i: typed.input, s } : { i: typed.input };
+    }
+    const colWidths = Object.fromEntries((content?.colWidths ?? []).map(([c, w]) => [String(c), w]));
+    const data: SheetData = { id: ctx.id(), workbookId: req.workbookId, name, hidden: false, frozen: { rows, cols }, sortKey: ctx.keyBetween(prev, next), cells, colWidths, rowHeights: {}, merges: [], cf: [] };
     shTable(ctx).insert(data);
     calc.syncSheets(sheetsOf(ctx, req.workbookId));
     touch(ctx, data);
+    pushUndo(ctx, req.workbookId, 'Add sheet', [{ kind: 'sheet', sheetId: data.id, data: structuredClone(data) }]);
     return sheetMeta(calc, data);
   },
 
@@ -903,6 +1159,7 @@ export const handlers: MockHandlers = {
       if (sheets.some((s) => s.id !== sheet.id && s.name.toLowerCase() === name.toLowerCase())) throw new BackendError('CONFLICT', `There’s already a sheet called “${name}”`, { field: 'name' });
       const old = sheet.name;
       for (const s of sheets) for (const rec of Object.values(s.cells)) if (isFormula(rec.i)) rec.i = renameSheetRefs(rec.i, old, name);
+      renameInLists(sheets, old, name);
       for (const s of sheets) for (const rule of s.cf) if (rule.formula) rule.formula = renameSheetRefs(rule.formula.startsWith('=') ? rule.formula : `=${rule.formula}`, old, name);
       calc.wb.namedRanges = calc.wb.namedRanges.map((n) => ({ ...n, ref: renameSheetRefs(`=${n.ref.replace(/^=/, '')}`, old, name).slice(1) }));
       sheet.name = name;
@@ -999,6 +1256,148 @@ export const handlers: MockHandlers = {
     void calc;
   },
 
+  sheet_list_set: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    if (!req.rects.length || req.rects.length > 64) throw new BackendError('INVALID', 'invalid number of ranges', { field: 'rects' });
+    const rects = req.rects.map((r) => checkRect(r));
+    let list: ReturnType<typeof normalizeList> | null = null;
+    try {
+      if (req.list) list = normalizeList(calc, sheet.name, req.list);
+    } catch (e) {
+      throw new BackendError('INVALID', e instanceof Error ? e.message : 'invalid list');
+    }
+    const next = setLists(sheet.lists ?? [], rects, list);
+    if (next.length > MAX_LISTS) throw new BackendError('TOO_LARGE', 'dropdown lists on one sheet');
+    metaChange(ctx, sheet, 'Dropdown list', ['lists'], () => {
+      sheet.lists = next;
+    });
+  },
+
+  sheet_table_at: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    return objects(() => tableAt(calc, sheet.id, checkRect(req.rect)));
+  },
+
+  sheet_version_preview: (req, ctx) => {
+    const v = ctx.db.table<VersionRecord>('versions').require(req.id, 'Version');
+    if (v.targetKind !== 'workbook') throw new BackendError('INVALID', 'this is not a version of a spreadsheet');
+    const snap = structuredClone(v.snapshot as BookSnapshot);
+    const calc = new Calc(snap.wb, snap.sheets, { now: () => ctx.clock.now(), rand: () => ctx.rng.next() });
+    const shown = snap.sheets.filter((s) => !s.hidden);
+    const at = Math.min(req.sheet ?? 0, shown.length - 1);
+    const ext = calc.extent(shown[at].id);
+    const cells = pack(calc.cellsIn(shown[at].id, { r0: 0, c0: 0, r1: Math.min(199, Math.max(0, ext.r)), c1: Math.min(25, Math.max(0, ext.c)) }));
+    const styles = Object.fromEntries([...new Set(cells.s)].filter((s) => s).map((s) => [s, calc.style(s)]));
+    return { sheets: shown.map((s) => s.name), sheet: at, cells, styles, rows: ext.r + 1, cols: ext.c + 1 };
+  },
+
+  sheet_list_values: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    const list = listAt(sheet.lists, req.row, req.col);
+    return list ? { values: listValues(calc, list), strict: list.strict } : null;
+  },
+
+  sheet_chart_set: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    const input = req.chart;
+    const charts = sheet.charts ?? [];
+    if ('delete' in input && input.delete) {
+      if (!charts.some((c) => c.id === input.id)) throw new BackendError('NOT_FOUND', 'chart not found');
+      metaChange(ctx, sheet, 'Delete chart', ['charts'], () => {
+        const left = charts.filter((c) => c.id !== input.id);
+        sheet.charts = left.length ? left : undefined;
+      });
+      return;
+    }
+    if (!('spec' in input)) throw new BackendError('INVALID', 'invalid chart');
+    // `update`: only a chart that is there changes; one deleted in another window is not brought back (Rust `update_chart`).
+    const update = 'update' in input && input.update === true;
+    if (update && !input.id) throw new BackendError('INVALID', 'a chart to change needs its id');
+    const id = input.id ?? ctx.id();
+    if (!id || id.length > 64) throw new BackendError('INVALID', 'invalid chart id');
+    // As Rust checks it: right after the id, before the chart's cells and settings.
+    if (update && !charts.some((c) => c.id === id)) throw new BackendError('NOT_FOUND', 'chart not found');
+    const anchor = input.anchor;
+    if (!rectInGrid(anchor) || anchor.r1 - anchor.r0 + 1 > 2_000 || anchor.c1 - anchor.c0 + 1 > 500) throw new BackendError('INVALID', 'the chart doesn’t fit on the sheet');
+    const spec: SheetChartSpec = { ...input.spec };
+    if (spec.title !== undefined) {
+      const t = spec.title.trim();
+      if ([...t].length > MAX_TITLE) throw new BackendError('INVALID', 'chart titles are limited to 200 characters');
+      if (t) spec.title = t;
+      else delete spec.title;
+    }
+    if (!spec.stacked) delete spec.stacked;
+    const cells = sheetCells(calc, sheet.id);
+    const at = charts.findIndex((c) => c.id === id);
+    const resolved = objects(() => {
+      const rect = parseChartRange(spec.range, sheet.name);
+      return resolveFlags(cells, sheet.name, { ...spec, range: formatRect(rect) });
+    });
+    const chart: SheetChart = { id, spec: resolved, anchor: { r0: anchor.r0, c0: anchor.c0, r1: anchor.r1, c1: anchor.c1 } };
+    if (at < 0 && charts.length >= MAX_CHARTS) throw new BackendError('TOO_LARGE', 'A sheet holds up to 64 charts');
+    metaChange(ctx, sheet, 'Chart', ['charts'], () => {
+      const next = [...charts];
+      if (at < 0) next.push(chart);
+      else next[at] = chart;
+      sheet.charts = next;
+    });
+  },
+
+  sheet_chart_move: (req, ctx) => {
+    const { sheet } = requireSheet(ctx, req.sheetId);
+    const moves = req.moves ?? [];
+    if (!moves.length) throw new BackendError('INVALID', 'no chart to move', { field: 'moves' });
+    if (moves.length > MAX_CHARTS) throw new BackendError('INVALID', `at most ${MAX_CHARTS} items are allowed`, { field: 'moves' });
+    // As Rust words them: the command checks every anchor first, then the engine each move in turn.
+    for (const m of moves) if (!rectInGrid(m.anchor)) throw new BackendError('INVALID', 'invalid rectangle', { field: 'moves.anchor' });
+    const next = [...(sheet.charts ?? [])];
+    const seen = new Set<string>();
+    for (const m of moves) {
+      if (seen.has(m.id)) throw new BackendError('INVALID', 'A chart is moved twice');
+      seen.add(m.id);
+      const a = m.anchor;
+      if (a.r1 - a.r0 + 1 > 2_000 || a.c1 - a.c0 + 1 > 500) throw new BackendError('INVALID', 'The chart doesn’t fit on the sheet');
+      const at = next.findIndex((c) => c.id === m.id);
+      if (at < 0) throw new BackendError('NOT_FOUND', 'chart not found');
+      next[at] = { ...next[at], anchor: { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } };
+    }
+    metaChange(ctx, sheet, moves.length === 1 ? 'Move chart' : 'Move charts', ['charts'], () => {
+      sheet.charts = next;
+    });
+  },
+
+  sheet_chart_data: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    return objects(() => chartData(sheetCells(calc, sheet.id), sheet.name, req.spec, sheet.filter));
+  },
+
+  sheet_chart_suggest: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    return objects(() => suggestChart(sheetCells(calc, sheet.id), checkRect(req.rect), sheet.filter));
+  },
+
+  sheet_filter_set: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    const f = req.filter;
+    let next: SheetData['filter'];
+    if (f) {
+      const rect = checkRect(f.rect);
+      if (f.cols && f.cols.length > 1_000) throw new BackendError('TOO_LARGE', 'That filter is too large');
+      next = objects(() => normalizeFilter(f.cols ? { rect, cols: f.cols } : { rect: filterRegion(sheetCells(calc, sheet.id), rect), cols: [] }));
+    }
+    metaChange(ctx, sheet, next ? 'Filter' : 'Remove filter', ['filter'], () => {
+      sheet.filter = next;
+    });
+    return sheetMeta(calc, sheet);
+  },
+
+  sheet_filter_values: (req, ctx) => {
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    if (!sheet.filter) throw new BackendError('NOT_FOUND', 'filter not found');
+    const filter = sheet.filter;
+    return objects(() => columnValues(sheetCells(calc, sheet.id), filter, req.col));
+  },
+
   sheet_undo: (req, ctx) => {
     engineFor(ctx, req.workbookId);
     const s = stacks(req.workbookId);
@@ -1039,6 +1438,34 @@ export const handlers: MockHandlers = {
     }
   },
 
+  sheet_selection_stats: (req, ctx) => {
+    if (!req.rects.length || req.rects.length > 64) throw new BackendError('INVALID', 'Invalid number of ranges', { field: 'rects' });
+    const { sheet, calc } = requireSheet(ctx, req.sheetId);
+    const hidden = hiddenRuns(calc, sheet);
+    let sum = 0;
+    let count = 0;
+    let countA = 0;
+    let min: number | null = null;
+    let max: number | null = null;
+    req.rects.forEach((rect, i) => {
+      for (const cv of calc.cellsIn(req.sheetId, rect)) {
+        if (inRuns(hidden, cv.r)) continue;
+        // A cell inside an earlier rectangle was counted there.
+        if (req.rects.slice(0, i).some((p) => cv.r >= p.r0 && cv.r <= p.r1 && cv.c >= p.c0 && cv.c <= p.c1)) continue;
+        const v = cv.value;
+        if (v === null || v === '') continue;
+        countA++;
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          count++;
+          sum += v;
+          min = min === null ? v : Math.min(min, v);
+          max = max === null ? v : Math.max(max, v);
+        }
+      }
+    });
+    return { sum, count, countA, average: count ? sum / count : null, min, max };
+  },
+
   sheet_functions: () => functionDocs(),
 
   sheet_lint: (req, ctx) => lint(ctx, req.workbookId),
@@ -1058,13 +1485,17 @@ export const handlers: MockHandlers = {
       const rows = parseDelimited(text, delim);
       ctx.checkCancelled();
       ctx.progress(1, 3, 'Building sheet');
+      const columns = new ColumnRules(rows);
+      const dates: DateRules = { dayFirst: mockDayFirst(ctx) };
       build = (b) => {
         const sh = b.sheet(name.slice(0, 31));
         rows.forEach((row, r) =>
           row.forEach((v, c) => {
             if (v === '' || c >= MAX_COLS) return;
-            const fmt = autoFormatFor(v);
-            const input = isFormula(v) ? `'${v}` : v;
+            const code = columns.isCode(c, v);
+            const typed = readTyped(v, columns.dates(c, dates));
+            const fmt = code ? undefined : (typed.numFmt ?? autoFormatFor(v));
+            const input = isFormula(v) || code ? `'${v.trim()}` : typed.input;
             sh.at(r, c, input, r === 0 ? { font: { b: true } } : fmt ? { numFmt: fmt } : undefined);
           }),
         );
@@ -1090,6 +1521,7 @@ export const handlers: MockHandlers = {
           sh.data.hidden = xs.hidden;
           sh.data.frozen = xs.frozen;
           sh.data.merges = xs.merges;
+          if (xs.autoFilter) sh.data.filter = { rect: xs.autoFilter, cols: [] };
           for (const [c, w] of xs.colWidths) sh.data.colWidths[String(c)] = w;
           for (const [r, h] of xs.rowHeights) sh.data.rowHeights[String(r)] = h;
           for (const [k, cell] of xs.cells) {
@@ -1114,12 +1546,14 @@ export const handlers: MockHandlers = {
   },
 
   sheet_export: async (req, ctx: MockCallCtx) => {
+    // A plaintext copy out of an encrypted workspace needs the 5-minute re-auth, as on desktop (require_export_reauth).
+    ctx.vault.requireReauth();
     const calc = engineFor(ctx, req.workbookId);
     const sheets = calc.sheetList();
     ctx.progress(0, sheets.length + 1, 'Preparing');
     if (req.format === 'csv') {
       const sheet = (req.sheetId ? sheets.find((s) => s.id === req.sheetId) : undefined) ?? sheets.find((s) => s.id === lastSheetOf.get(req.workbookId)) ?? sheets.find((s) => !s.hidden) ?? sheets[0];
-      if (!sheet) throw new BackendError('NOT_FOUND', 'Sheet not found');
+      if (!sheet) throw new BackendError('NOT_FOUND', 'sheet not found');
       const ext = calc.extent(sheet.id);
       const rows: string[][] = [];
       if (ext.r >= 0) {
@@ -1152,6 +1586,7 @@ export const handlers: MockHandlers = {
         rowHeights: Object.entries(s.rowHeights).map(([k, h]) => [Number(k), h] as [number, number]),
         merges: s.merges,
         frozen: s.frozen,
+        ...xlsxObjects(calc, s),
       });
       ctx.progress(i + 1, sheets.length + 1, `Writing ${s.name}`);
     });
@@ -1162,12 +1597,135 @@ export const handlers: MockHandlers = {
   },
 };
 
+/** The rows a sort moves for the cells `rect`, and whether the first of them is a heading (Rust `sort_block`): whole
+ *  rows of the table, never a column out of its rows. */
+function sortBlock(calc: Calc, sheetId: Id, rect: Rect, key: number, hasHeader: boolean): { block: Rect; hasHeader: boolean } {
+  const cells = sheetCells(calc, sheetId);
+  const heading = (r: Rect) => looksLikeHeader(cells, r, (rr, c) => !!calc.style(calc.styleAt(sheetId, rr, c)).font?.b);
+  if (rect.r0 === rect.r1 && rect.c0 === rect.c1) {
+    const block = currentRegion(cells, rect.r0, rect.c0);
+    return { block, hasHeader: heading(block) };
+  }
+  const used = clampToUsed(calc, sheetId, rect);
+  const filled = (c: number, from: number) => {
+    for (let r = from; r <= used.r1; r++) if (calc.value(sheetId, r, c) !== null) return r;
+    return -1;
+  };
+  const whole = rect.r0 === 0 && rect.r1 === MAX_ROWS - 1;
+  let table: Rect | null = null;
+  if (whole) {
+    // The longest table in the column: a title above it stays put.
+    for (let r = filled(key, 0); r >= 0; ) {
+      const t = currentRegion(cells, r, key);
+      if (!table || t.r1 - t.r0 > table.r1 - table.r0) table = t;
+      r = filled(key, Math.max(t.r1, r) + 1);
+    }
+  } else {
+    let at: { r: number; c: number } | null = null;
+    for (let c = used.c0; c <= used.c1; c++) {
+      const r = filled(c, used.r0);
+      if (r >= 0 && (!at || r < at.r)) at = { r, c };
+    }
+    if (at) table = currentRegion(cells, at.r, at.c);
+  }
+  if (!table) return { block: used, hasHeader };
+  const block = { r0: whole ? table.r0 : used.r0, r1: whole ? table.r1 : used.r1, c0: Math.min(used.c0, table.c0), c1: Math.max(used.c1, table.c1) };
+  return { block, hasHeader: hasHeader || (block.r0 === table.r0 && heading(table)) };
+}
+
+/** Where copies of a pasted block go: once at `at`, or side by side over all of `over` when it is a whole number of
+ *  blocks (Rust `paste_places`). */
+function pastePlaces(calc: Calc, sheet: SheetData, at: { row: number; col: number }, rows: number, cols: number, over: Rect | undefined): { at: { row: number; col: number }[]; all: Rect } {
+  const once = { at: [at], all: { r0: at.row, c0: at.col, r1: Math.min(MAX_ROWS - 1, at.row + rows - 1), c1: Math.min(MAX_COLS - 1, at.col + cols - 1) } };
+  if (!over) return once;
+  const area = checkRect(over, 'over');
+  const [h, w] = [area.r1 - area.r0 + 1, area.c1 - area.c0 + 1];
+  if (area.r0 !== at.row || area.c0 !== at.col || (h <= rows && w <= cols) || h % rows || w % cols || h * w > 100_000) return once;
+  const hidden = hiddenRuns(calc, sheet);
+  if (rows > 1 && hidden.some(([a, b]) => b >= area.r0 && a <= area.r1)) return once;
+  const places: { row: number; col: number }[] = [];
+  for (let r = area.r0; r <= area.r1; r += rows) if (!inRuns(hidden, r)) for (let c = area.c0; c <= area.c1; c += cols) places.push({ row: r, col: c });
+  return { at: places, all: area };
+}
+
+/** Cut and paste: the cells move and what read them follows, as one undo step (Rust `Workbook::move_range`). */
+function pasteCut(ctx: MockCtx, calc: Calc, to: SheetData, cut: { sheetId: Id; rect: Rect }, at: { row: number; col: number }, visible: Rect) {
+  const { sheet: from } = requireSheet(ctx, cut.sheetId);
+  if (from.workbookId !== to.workbookId) throw new BackendError('INVALID', 'the cut cells are in another spreadsheet', { field: 'cutFrom' });
+  const src = checkRect(cut.rect, 'cutFrom');
+  if (from === to && at.row === src.r0 && at.col === src.c0) return { changed: emptyPacked(), dirtyRects: [] };
+  const mv = { from: from.name, to: to.name, src, at, hidden: hiddenRuns(calc, from) };
+  const keys = new Map<Id, Set<number>>();
+  bookChange(ctx, to.workbookId, 'Move cells', () => {
+    let plan: Map<SheetData, CellEdit[]>;
+    try {
+      plan = moveEdits(calc, calc.wb, from, to, mv);
+    } catch (e) {
+      throw new BackendError('INVALID', e instanceof Error ? e.message : 'the cells don’t fit there');
+    }
+    for (const [s, edits] of plan) {
+      const set = new Set<number>();
+      for (const e of edits) {
+        const k = cellKey(e.r, e.c);
+        set.add(k);
+        if (e.input === null && !e.style) delete s.cells[String(k)];
+        else s.cells[String(k)] = e.style ? { i: e.input ?? '', s: e.style } : { i: e.input ?? '' };
+      }
+      keys.set(s.id, set);
+    }
+    if (from === to)
+      from.charts = from.charts?.map((c) => {
+        try {
+          const r = movedRect(mv, parseChartRange(c.spec.range, from.name));
+          return r ? { ...c, spec: { ...c.spec, range: formatRect(r) } } : c;
+        } catch {
+          return c;
+        }
+      });
+  });
+  // Every value that reads the moved cells was worked out again: the grid reads the sheets afresh.
+  const out = report(calc, keys, to.id, checkRect(visible, 'visible'));
+  const all = calc.sheetList().map((s) => ({ sheetId: s.id, rect: { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } }));
+  emitChanged(ctx, to.workbookId, all);
+  return { changed: out.changed, dirtyRects: all };
+}
+
+/** A sheet's autofilter and charts for the xlsx writer (as the desktop's `write_filter` / `write_charts`). */
+function xlsxObjects(calc: Calc, s: SheetData): Pick<XlsxWriteSheet, 'autoFilter' | 'charts'> {
+  const cells = sheetCells(calc, s.id);
+  const out: Pick<XlsxWriteSheet, 'autoFilter' | 'charts'> = {};
+  if (s.filter) {
+    const filter = s.filter;
+    const shown = filter.cols.flatMap((fc) => {
+      let list: { text: string }[];
+      try {
+        list = columnValues(cells, filter, fc.col, false).values;
+      } catch {
+        return [];
+      }
+      const keep = list.filter((v) => !fc.hidden.includes(v.text));
+      return keep.length ? [{ col: fc.col, values: keep.filter((v) => v.text !== '').map((v) => v.text), blanks: keep.some((v) => v.text === '') }] : [];
+    });
+    const hiddenRows: number[] = [];
+    for (const [a, b] of filterHiddenRows(cells, filter)) for (let r = a; r <= b; r++) hiddenRows.push(r);
+    out.autoFilter = { rect: filter.rect, shown, hiddenRows };
+  }
+  const charts: XlsxWriteChart[] = [];
+  for (const c of s.charts ?? []) {
+    const layout = chartLayout(cells, s.name, c);
+    if (!layout) continue;
+    charts.push({ type: c.spec.type, stacked: !!c.spec.stacked, title: c.spec.title || undefined, legend: c.spec.legend ?? 'bottom', anchor: c.anchor, ...layout });
+  }
+  if (charts.length) out.charts = charts;
+  return out;
+}
+
 function errorHelp(code: string): string {
   switch (code) {
     case '#DIV/0!': return 'The formula divides by zero or by an empty cell.';
     case '#VALUE!': return 'A value has the wrong type — for example text where a number is needed.';
     case '#REF!': return 'The formula refers to cells that were deleted.';
-    case '#NAME?': return 'The formula uses a name or function Ultra Note doesn’t recognise.';
+    case '#NAME?': return 'The formula uses a name or function Ultranote doesn’t recognise.';
     case '#NUM!': return 'The result isn’t a valid number.';
     case '#N/A': return 'A lookup didn’t find a match.';
     case '#SPILL!': return 'The result needs more room — clear the cells it would spill into.';
@@ -1179,9 +1737,29 @@ function errorHelp(code: string): string {
 
 // ───────────────────────────────────────────────────────────────────────────── lifecycle hooks
 
+/** A version of a spreadsheet: every sheet and the workbook's own settings. */
+interface BookSnapshot {
+  wb: WorkbookData;
+  sheets: SheetData[];
+}
+
 export function setup(ctx: MockCtx): void {
   undoStacks.clear();
   revs.clear();
+  ctx.services.provide('versions.snapshot:workbook', (id: Id): BookSnapshot => structuredClone({ wb: requireWorkbook(ctx, id), sheets: sheetsOf(ctx, id) }));
+  // As Rust: the state now is kept as `pre_restore`, and undo starts afresh.
+  ctx.versions.onRestore('workbook', (id, snapshot) => {
+    const snap = structuredClone(snapshot as BookSnapshot);
+    const now: BookSnapshot = structuredClone({ wb: requireWorkbook(ctx, id), sheets: sheetsOf(ctx, id) });
+    ctx.versions.create({ targetId: id, targetKind: 'workbook', reason: 'pre_restore', snapshot: now });
+    for (const s of now.sheets) shTable(ctx).delete(s.id);
+    wbTable(ctx).put(snap.wb);
+    for (const s of snap.sheets) shTable(ctx).put(s);
+    undoStacks.delete(id);
+    for (const s of snap.sheets) touch(ctx, s);
+    emitChanged(ctx, id, snap.sheets.map((s) => ({ sheetId: s.id, rect: { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: MAX_COLS - 1 } })));
+    return revs.get(snap.sheets[0]?.id ?? '') ?? 1;
+  });
   // Duplicated pages get their own copy of the workbook.
   ctx.events.on('page:duplicated', ({ map }) => {
     for (const [src, dst] of Object.entries(map)) {

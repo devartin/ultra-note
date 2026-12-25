@@ -310,6 +310,20 @@ impl<'a> DialectEval<'a> {
         }
     }
 
+    /// The currency a one-argument `fmt_money` prints in: a three-letter
+    /// `answers.currency` from the resolver, else USD.
+    fn default_currency(&self) -> String {
+        let parts = ["answers".to_owned(), "currency".to_owned()];
+        match self.r.path(&parts) {
+            Some(RowValue::Text(c))
+                if c.trim().len() == 3 && c.trim().chars().all(|ch| ch.is_ascii_alphabetic()) =>
+            {
+                c.trim().to_ascii_uppercase()
+            }
+            _ => "USD".into(),
+        }
+    }
+
     fn arity(name: &str, args: &[Expr], min: usize, max: usize) -> Result<(), EvalError> {
         if args.len() < min || args.len() > max {
             return err(format!(
@@ -370,7 +384,10 @@ impl<'a> DialectEval<'a> {
                     let cur = if a.len() > 1 {
                         self.t(&a[1])?.to_ascii_uppercase()
                     } else {
-                        "USD".into()
+                        // One argument: the currency the context names as
+                        // `answers.currency` (a life app sets it from the
+                        // person's answer, else the workspace base currency).
+                        self.default_currency()
                     };
                     return text(fmt_money(x, &cur));
                 }
@@ -1281,9 +1298,12 @@ fn currency_symbol(code: &str) -> Option<&'static str> {
     })
 }
 
-/// `fmt_money(x)`: `$1,234` for whole amounts, `$1,234.56` otherwise; negatives as `-$12.00`.
+/// `fmt_money(x)`: `$1,234` for whole amounts, `$1,234.56` otherwise; negatives as `-$12.50`. Whole means whole
+/// once rounded to cents (`12.996` is `$13`), at any size. The browser preview's `fmtMoney` (lifeapps
+/// `engine/expr.ts`) follows the same rule.
 pub fn fmt_money(x: f64, currency: &str) -> String {
-    let code = if x.fract().abs() < 0.005 {
+    let cents = (x.abs() * 100.0).round();
+    let code = if cents % 100.0 == 0.0 {
         "#,##0"
     } else {
         "#,##0.00"

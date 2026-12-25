@@ -3,14 +3,19 @@
  * ⌘Z routes to the focused editor first, then the sheet, then this stack (see app/shortcuts.ts).
  *
  *   await undoable({ label: 'Move page', do: () => api.page.move(…), undo: () => api.page.move(…) }, { toast: 'Moved' });
+ *
+ * Every change a person can see belongs here, with or without a toast: ⌘Z takes back the last thing on this stack, so
+ * a change that is missing from it makes ⌘Z undo something older instead, out of sight.
  */
 import { create } from 'zustand';
-import { notify } from './toasts';
+import { notify, type ToastOptions } from './toasts';
 
 export interface UndoCommand {
   label: string;
   do(): unknown | Promise<unknown>;
   undo(): unknown | Promise<unknown>;
+  /** The "title · Undo" toast showing for this command: it goes when the command is undone some other way (⌘Z). */
+  toastId?: string;
   /** Offer undo only until this time (e.g. life-app install: 10 minutes). */
   expiresAt?: number;
 }
@@ -27,10 +32,23 @@ interface UndoState {
   redo(): Promise<boolean>;
   /** Undo one specific command (from its toast), wherever it sits in the stack. */
   undoCommand(cmd: UndoCommand): Promise<boolean>;
+  /** Forget a command that was taken back some other way (a second click on the same check), with its toast. */
+  drop(cmd: UndoCommand): void;
+  /** What ⌘Z would take back now, in words; null when there is nothing. */
+  last(): string | null;
+  /** What ⇧⌘Z would do again. */
+  next(): string | null;
   clear(): void;
 }
 
 export const UNDO_CAP = 100;
+
+/** What it offered is done: a toast that still said "Moved to Trash · Undo" would be untrue, and its Undo dead. */
+function dropToast(cmd: UndoCommand) {
+  if (cmd.toastId === undefined) return;
+  notify.dismiss(cmd.toastId);
+  cmd.toastId = undefined;
+}
 
 const live = (c: UndoCommand) => !c.expiresAt || c.expiresAt > Date.now();
 
@@ -53,10 +71,11 @@ export const useUndo = create<UndoState>()((set, get) => ({
     set({ busy: true });
     try {
       await cmd.undo();
+      dropToast(cmd);
       set((s) => ({ past: s.past.filter((c) => c !== cmd), future: [...s.future, cmd].slice(-UNDO_CAP) }));
       return true;
     } catch (e) {
-      notify.fromError(e, `Couldn't undo ${cmd.label.toLowerCase()}`);
+      notify.fromError(e, `Couldn’t undo ${cmd.label.toLowerCase()}`);
       set((s) => ({ past: s.past.filter((c) => c !== cmd) }));
       return false;
     } finally {
@@ -73,7 +92,7 @@ export const useUndo = create<UndoState>()((set, get) => ({
       set((s) => ({ future: s.future.filter((c) => c !== cmd), past: [...s.past, cmd].slice(-UNDO_CAP) }));
       return true;
     } catch (e) {
-      notify.fromError(e, `Couldn't redo ${cmd.label.toLowerCase()}`);
+      notify.fromError(e, `Couldn’t redo ${cmd.label.toLowerCase()}`);
       set((s) => ({ future: s.future.filter((c) => c !== cmd) }));
       return false;
     } finally {
@@ -84,15 +103,32 @@ export const useUndo = create<UndoState>()((set, get) => ({
     if (!get().past.includes(cmd) || !live(cmd)) return false;
     try {
       await cmd.undo();
+      dropToast(cmd);
       set((s) => ({ past: s.past.filter((c) => c !== cmd), future: [...s.future, cmd].slice(-UNDO_CAP) }));
       return true;
     } catch (e) {
-      notify.fromError(e, `Couldn't undo ${cmd.label.toLowerCase()}`);
+      notify.fromError(e, `Couldn’t undo ${cmd.label.toLowerCase()}`);
       return false;
     }
   },
+  drop(cmd) {
+    dropToast(cmd);
+    set((s) => ({ past: s.past.filter((c) => c !== cmd), future: s.future.filter((c) => c !== cmd) }));
+  },
+  last: () => get().past.filter(live).at(-1)?.label ?? null,
+  next: () => get().future.at(-1)?.label ?? null,
   clear: () => set({ past: [], future: [] }),
 }));
+
+/**
+ * Record a change that has already been made, and offer its undo in a toast. The toast's Undo and ⌘Z are the same
+ * command, so either one uses it up. Returns the toast's id.
+ */
+export function offerUndo(cmd: UndoCommand, title: string, opts: Partial<ToastOptions> = {}): string {
+  useUndo.getState().push(cmd);
+  cmd.toastId = notify.undo(title, () => useUndo.getState().undoCommand(cmd).then(() => undefined), opts);
+  return cmd.toastId;
+}
 
 /**
  * Run a command, record it, and (optionally) show a "title · Undo" toast for 6 s.
@@ -103,8 +139,7 @@ export async function undoable<T>(
   opts: { toast?: string } = {},
 ): Promise<T> {
   const result = await cmd.do();
-  const recorded: UndoCommand = cmd;
-  useUndo.getState().push(recorded);
-  if (opts.toast) notify.undo(opts.toast, () => useUndo.getState().undoCommand(recorded).then(() => undefined));
+  if (opts.toast) offerUndo(cmd, opts.toast);
+  else useUndo.getState().push(cmd);
   return result;
 }

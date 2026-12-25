@@ -2,7 +2,7 @@
   "id": "habits",
   "version": "1.0.0",
   "title": "Habits",
-  "tagline": "Daily habits and streaks.",
+  "tagline": "Small things to do every day, and how it goes.",
   "icon": "heart-pulse",
   "color": "ruby",
   "category": "health",
@@ -30,55 +30,68 @@
       "options": [
         {
           "value": "Sleep 7–9 h",
-          "label": "Sleep 7–9 h"
+          "label": "Sleep 7–9 h",
+          "description": "8 h · daily"
         },
         {
           "value": "Walk 8k steps",
-          "label": "Walk 8k steps"
+          "label": "Walk 8k steps",
+          "description": "8000 steps · daily"
         },
         {
           "value": "Strength train",
-          "label": "Strength train"
+          "label": "Strength train",
+          "description": "yes/no · 3× week"
         },
         {
           "value": "Water",
-          "label": "Water"
+          "label": "Water",
+          "description": "8 glasses · daily"
         },
         {
           "value": "Read 20 min",
-          "label": "Read 20 min"
+          "label": "Read 20 min",
+          "description": "20 min · daily"
         },
         {
           "value": "Meditate",
-          "label": "Meditate"
+          "label": "Meditate",
+          "description": "10 min · daily"
         },
         {
           "value": "Journal",
-          "label": "Journal"
+          "label": "Journal",
+          "description": "yes/no · daily"
         },
         {
           "value": "No phone first hour",
-          "label": "No phone first hour"
+          "label": "No phone first hour",
+          "description": "avoid · daily"
         },
         {
           "value": "Inbox zero",
-          "label": "Inbox zero"
+          "label": "Inbox zero",
+          "description": "yes/no · weekdays"
         },
         {
           "value": "Language practice",
-          "label": "Language practice"
+          "label": "Language practice",
+          "description": "15 min · daily"
         },
         {
           "value": "Floss",
-          "label": "Floss"
+          "label": "Floss",
+          "description": "yes/no · daily"
         },
         {
           "value": "Budget check-in",
-          "label": "Budget check-in"
+          "label": "Budget check-in",
+          "description": "yes/no · weekly"
         },
         {
           "value": "Stretch",
-          "label": "Stretch"
+          "label": "Stretch",
+          "description": "5 min · daily"
         }
       ],
       "itemSchema": {
@@ -96,18 +109,9 @@
       }
     },
     {
-      "id": "details",
-      "kind": "list_builder",
-      "title": "Make each habit easy",
-      "quick": false,
-      "skippable": true,
-      "help": "Type, schedule, target, a two-minute version and a cue: “After I ___, I will ___”.",
-      "default": []
-    },
-    {
       "id": "identity",
       "kind": "text",
-      "title": "I'm becoming someone who…",
+      "title": "I’m becoming someone who…",
       "quick": false,
       "skippable": true,
       "default": ""
@@ -124,17 +128,17 @@
         {
           "value": "strict",
           "label": "Strict",
-          "description": "Any miss resets the streak."
+          "description": "Any missed day starts a streak over."
         },
         {
           "value": "never_miss_twice",
           "label": "Never miss twice",
-          "description": "One miss is forgiven (recommended)."
+          "description": "One missed day is forgiven; two in a row start over."
         },
         {
           "value": "skip_days",
           "label": "Skip days",
-          "description": "Mark rest days as frozen."
+          "description": "Rest days you skip don’t break the streak."
         }
       ]
     },
@@ -145,6 +149,13 @@
       "quick": false,
       "skippable": true,
       "default": true
+    },
+    {
+      "id": "finish",
+      "kind": "review",
+      "title": "Review and create",
+      "quick": true,
+      "skippable": false
     }
   ],
   "templates": [
@@ -199,7 +210,7 @@
             "t": "callout",
             "icon": "lucide:sprout",
             "color": "green",
-            "md": "I'm becoming someone who {{if(answers.identity == \"\", \"shows up a little every day\", answers.identity)}}."
+            "md": "I’m becoming someone who {{if(answers.identity == \"\", \"shows up a little every day\", answers.identity)}}."
           },
           {
             "t": "md",
@@ -283,12 +294,14 @@
           {
             "key": "name",
             "name": "Name",
-            "type": "title"
+            "type": "title",
+            "role": "habit.name"
           },
           {
             "key": "type",
             "name": "Type",
             "type": "select",
+            "role": "habit.type",
             "options": [
               {
                 "key": "yes_no",
@@ -316,6 +329,7 @@
             "key": "schedule",
             "name": "Schedule",
             "type": "select",
+            "role": "habit.schedule",
             "options": [
               {
                 "key": "daily",
@@ -338,37 +352,44 @@
           {
             "key": "per_week",
             "name": "Times per week",
-            "type": "number"
+            "type": "number",
+            "role": "habit.per_week"
           },
           {
             "key": "every_n",
             "name": "Every N days",
-            "type": "number"
+            "type": "number",
+            "role": "habit.every_n"
           },
           {
             "key": "target",
             "name": "Target",
-            "type": "number"
+            "type": "number",
+            "role": "habit.target"
           },
           {
             "key": "unit",
             "name": "Unit",
-            "type": "text"
+            "type": "text",
+            "role": "habit.unit"
           },
           {
             "key": "two_minute",
             "name": "Two-minute version",
-            "type": "text"
+            "type": "text",
+            "role": "habit.two_min"
           },
           {
             "key": "cue",
             "name": "Cue",
-            "type": "text"
+            "type": "text",
+            "role": "habit.cue"
           },
           {
             "key": "time_of_day",
             "name": "Time of day",
             "type": "select",
+            "role": "habit.time",
             "options": [
               {
                 "key": "morning",
@@ -391,32 +412,38 @@
           {
             "key": "area",
             "name": "Area",
-            "type": "text"
+            "type": "text",
+            "role": "habit.area"
           },
           {
             "key": "active",
             "name": "Active",
-            "type": "checkbox"
+            "type": "checkbox",
+            "role": "habit.active"
           },
           {
             "key": "started",
             "name": "Started",
-            "type": "date"
+            "type": "date",
+            "role": "habit.started"
           },
           {
             "key": "current_streak",
             "name": "Current streak",
-            "type": "computed"
+            "type": "computed",
+            "role": "habit.streak"
           },
           {
             "key": "best_streak",
             "name": "Best streak",
-            "type": "computed"
+            "type": "computed",
+            "role": "habit.best"
           },
           {
             "key": "rate_30d",
             "name": "30-day rate",
-            "type": "computed"
+            "type": "computed",
+            "role": "habit.rate30"
           }
         ],
         "views": [
@@ -473,17 +500,20 @@
           {
             "key": "name",
             "name": "Entry",
-            "type": "title"
+            "type": "title",
+            "role": "log.name"
           },
           {
             "key": "date",
             "name": "Date",
-            "type": "date"
+            "type": "date",
+            "role": "log.date"
           },
           {
             "key": "habit",
             "name": "Habit",
             "type": "relation",
+            "role": "log.habit",
             "relation": {
               "db": "habits",
               "limit": "one",
@@ -496,12 +526,14 @@
           {
             "key": "value",
             "name": "Value",
-            "type": "number"
+            "type": "number",
+            "role": "log.value"
           },
           {
             "key": "status",
             "name": "Status",
             "type": "select",
+            "role": "log.status",
             "options": [
               {
                 "key": "done",
@@ -533,12 +565,14 @@
           {
             "key": "note",
             "name": "Note",
-            "type": "text"
+            "type": "text",
+            "role": "log.note"
           },
           {
             "key": "mood",
             "name": "Mood",
             "type": "rating",
+            "role": "log.mood",
             "max": 5
           }
         ],
@@ -705,8 +739,8 @@
       ],
       "actions": [
         {
-          "label": "Check in",
-          "route": "app:checkin"
+          "label": "Check in for yesterday",
+          "route": "app:yesterday"
         }
       ]
     },
@@ -722,7 +756,7 @@
       "actions": [
         {
           "label": "Edit habit",
-          "route": "db:habits:all"
+          "route": "app:habits"
         }
       ]
     },
@@ -738,7 +772,7 @@
       "actions": [
         {
           "label": "Raise the target",
-          "route": "db:habits:all"
+          "route": "app:habits"
         }
       ]
     },
@@ -754,7 +788,7 @@
       "actions": [
         {
           "label": "Habits",
-          "route": "db:habits:all"
+          "route": "app:habits"
         }
       ]
     }

@@ -611,13 +611,13 @@ fn conversions_templates_options_and_secrets() {
         )
         .unwrap();
     assert_eq!(n, 2);
-    // Unsupported conversion.
+    // A conversion the "Change type" menu doesn't offer is refused in plain words (fix round 5).
     assert_eq!(
         e.store
             .db_property_convert(&when, PropType::Checkbox, None, &NoProgress)
             .unwrap_err()
             .code(),
-        "UNSUPPORTED"
+        "INVALID"
     );
     // Option delete clears values.
     let opt_id = options[0]["id"].as_str().unwrap().to_owned();
@@ -697,15 +697,17 @@ fn conversions_templates_options_and_secrets() {
         "1234-5678"
     );
     assert!(e.store.secret_list().unwrap().is_empty());
-    assert!(
-        e.store
-            .db_rows_update(vec![RowUpdate::one(
-                &row.id,
-                &pin,
-                Some(CellValue::Secret { v: None })
-            )])
-            .is_err()
-    );
+    // 1.0: secret cells are written through db_rows_update too; an empty value clears the stored secret.
+    let cleared = e
+        .store
+        .db_rows_update(vec![RowUpdate::one(
+            &row.id,
+            &pin,
+            Some(CellValue::Secret { v: None }),
+        )])
+        .unwrap();
+    assert!(!cleared[0].values.contains_key(&pin));
+    assert!(e.store.row_secret_reveal(&row.id, &pin).is_err());
 }
 
 #[test]

@@ -22,9 +22,8 @@ export interface SegmentedProps<V extends string = string> {
 }
 
 /**
- * Segmented control (docs/DESIGN.md §5.4): a flat bed with a paper thumb on the selected option. Selection is instant
- * (register.ts C0): the thumb is simply on the new option, no glide and no squash. Arrow keys move selection (Radix
- * roving focus).
+ * Segmented control (LOOK.md §6): the same groove as Tabs, with the chosen option as the raised key in it (32px, sm 28px).
+ * Selection is instant (register.ts C0). Arrow keys move selection (Radix roving focus).
  */
 export function Segmented<V extends string = string>({ value, onValueChange, options, size = "md", block, className, ...aria }: SegmentedProps<V>) {
   return (

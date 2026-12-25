@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the generated Info.plist by the Tauri CLI (iOS only). Not here on purpose:
+     ITSAppUsesNonExemptEncryption (an export declaration only the publisher can make), UIBackgroundModes (nothing runs
+     in the background) and UIFileSharingEnabled (the workspace is not in Documents). -->
+<plist version="1.0">
+<dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID opens your encrypted workspace without typing the password.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo to put it in a note. It stays on this iPhone.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Ultranote adds the photos you choose to your notes. It sees no others.</string>
+
+	<!-- The scene life cycle, one window. Apps built with the iOS 27 SDK need it. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+
+	<!-- Portrait iPhone app (docs/design/IPHONE.md §3). The device family is a build setting: ios/after-init.sh. -->
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+
+	<!-- Backups: a type of our own, so AirDrop, Files and Mail offer Ultranote. iOS copies the file in
+	     (Documents/Inbox) instead of lending the original. -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.devartin.ultranote.backup</string>
+			<key>UTTypeDescription</key>
+			<string>Ultranote backup</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>empbackup</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Ultranote backup</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.devartin.ultranote.backup</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+</dict>
+</plist>

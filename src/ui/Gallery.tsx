@@ -26,7 +26,7 @@ import { IconPicker } from "./IconPicker";
 import { Glyph } from "./icons/Icon";
 import { EmptyState } from "./EmptyState";
 import { FileDropZone } from "./FileDropZone";
-import { IconsSection, KeycapExtras, MaterialsSection, MoneySection, MotionLab, StateMatrix, TypeSection } from "./GalleryV2";
+import { CalmSection, IconsSection, KeycapExtras, MaterialsSection, MoneySection, MotionLab, StateMatrix, TypeSection } from "./GalleryV2";
 import { IconButton } from "./IconButton";
 import { Input } from "./Input";
 import { Kbd } from "./Kbd";
@@ -66,8 +66,9 @@ const ChartGallery = lazy(() => import("@/charts/ChartGallery"));
 
 const SECTIONS = [
   ["foundations", "Foundations"],
-  ["materials", "Paper, ink and keys"],
+  ["materials", "Light and colour"],
   ["type", "Type"],
+  ["calm", "A calm screen"],
   ["money", "Money"],
   ["icons", "Icons"],
   ["buttons", "Keys"],
@@ -108,8 +109,8 @@ export function Gallery() {
     <div className="min-h-screen bg-canvas text-primary">
       <header className="sticky top-0 z-30 flex items-center gap-3 px-6 h-14 bg-canvas border-b border-default">
         <img src="/emp.svg" width={24} height={24} alt="" className="rounded-sm" />
-        <span className="text-title">Ultra Note UI</span>
-        <Badge tone="solid">v3 Paper, ink and keys</Badge>
+        <span className="text-title">Ultranote UI</span>
+        <Badge tone="outline">docs/design/LOOK.md</Badge>
         <div className="ml-auto flex items-center gap-2">
           <Segmented
             size="sm"
@@ -188,6 +189,7 @@ export function Gallery() {
           <Foundations />
           <MaterialsSection />
           <TypeSection />
+          <CalmSection />
           <MoneySection />
           <IconsSection />
           <Buttons />
@@ -201,7 +203,7 @@ export function Gallery() {
           <Status />
           <Misc />
           <MotionLab />
-          <Section id="charts" title="Charts" lead="One ink line on nothing: no gridlines, no gradient fill, a dotted reference line, a quiet axis on the right. Colour only for multi-series. Lines draw in once, on the first data load, in 250ms.">
+          <Section id="charts" title="Charts" lead="A 2.25px accent line over a flat fill, at most three gridlines, labels at the line ends.">
             <Suspense fallback={<Skeleton height={320} radius={14} />}>
               <ChartGallery />
             </Suspense>
@@ -237,10 +239,10 @@ function Row({ label, children, className }: { label?: string; children: ReactNo
 function Foundations() {
   const neutrals = ["--bg-window", "--bg-canvas", "--bg-surface-1", "--bg-surface-2", "--bg-surface-3", "--bg-overlay", "--bg-inverse"];
   const texts = ["--text-primary", "--text-secondary", "--text-tertiary", "--text-disabled"];
-  const semantic = ["--accent-solid", "--accent-soft", "--gain", "--loss", "--warning", "--info"];
+  const semantic = ["--accent-solid", "--accent-soft", "--gain", "--late", "--warning", "--info"];
   const blocks = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
   return (
-    <Section id="foundations" title="Foundations" lead="Warm paper and graphite ink. Colour is reserved for meaning: gain and loss on deltas, destructive, warning, tags and multi-series data.">
+    <Section id="foundations" title="Foundations" lead="One ink at fixed strengths on neutral greys, one accent for what you press. Colour belongs to the person’s own things.">
       <div className="grid grid-cols-2 gap-4">
         <Card title="Surfaces">
           <div className="grid grid-cols-7 gap-2">
@@ -282,15 +284,15 @@ function Foundations() {
         </Card>
         <Card title="Type scale">
           <div className="flex flex-col gap-2">
-            <Text v="title" as="span">Title 30 / 600</Text>
-            <Text v="h1" as="span">Heading 1 24 / 600</Text>
+            <Text v="title" as="span">Title 20 / 600</Text>
+            <Text v="h1" as="span">Heading 1 20 / 600</Text>
             <Text v="h2" as="span">Heading 2 20 / 600</Text>
-            <Text v="h3" as="span">Heading 3 16 / 600</Text>
+            <Text v="h3" as="span">Heading 3 15 / 600</Text>
             <Text v="doc" as="span">Document 16 / 400. The quick brown fox jumps over the lazy dog.</Text>
             <Text v="body" as="span">Body 14 / 400. The quick brown fox jumps over the lazy dog.</Text>
             <Text v="ui" as="span" tone="secondary">UI 13, secondary</Text>
             <Text v="small" as="span" tone="tertiary">Small 12, tertiary</Text>
-            <Text v="micro" as="span" tone="tertiary">Micro 11, sentence case</Text>
+            <Text v="micro" as="span" tone="tertiary">Micro 12 / 500, sentence case</Text>
             <Text v="mono">mono 13 · 0x1F4A9 · €1,204.50</Text>
           </div>
         </Card>
@@ -321,7 +323,7 @@ function Buttons() {
   const variants = ["primary", "secondary", "ghost", "soft", "destructive", "destructive-ghost", "link"] as const;
   const [ok, setOk] = useState(false);
   return (
-    <Section id="buttons" title="Buttons" lead="Keys answer your hands. The ink key is the one primary action in a view; secondary actions are paper keys; ghosts are an ink wash. Press travels 0.5px in 60ms, release is 100ms with no overshoot. Focus is a 2px ink ring, 1px out.">
+    <Section id="buttons" title="Buttons" lead="One accent key per screen. Everything else is a raised neutral key, plain text with a wash on hover, or a text action.">
       <StateMatrix />
       <Card>
         <div className="flex flex-col gap-5">
@@ -382,12 +384,12 @@ function Inputs() {
   const [amt, setAmt] = useState<string | null>("2450.00");
   const [text, setText] = useState("Quarterly review");
   return (
-    <Section id="inputs" title="Inputs" lead="Flat 1px fields. Hover darkens the hairline; focus draws a 2px ink ring. Number fields carry small steppers that repeat on hold and evaluate =expressions on blur.">
+    <Section id="inputs" title="Inputs" lead="Fields are cut in. Focus is a 1.5px accent ring with a soft wash; an error is a coral ring and a sentence.">
       <Card>
         <div className="grid grid-cols-3 gap-x-6 gap-y-5">
           <Input label="Page title" value={text} onChange={(e) => setText(e.currentTarget.value)} clearable helper="Shown in the sidebar and breadcrumbs" />
           <Input label="Email" placeholder="you@example.com" required icon={Inbox} />
-          <Input label="Invalid" defaultValue="not-an-iban" error="That doesn't look like a valid IBAN" />
+          <Input label="Invalid" defaultValue="not-an-iban" error="That doesn’t look like a valid IBAN" />
           <SearchField aria-label="Search" />
           <Input label="Disabled" disabled defaultValue="Locked value" />
           <Input label="Read-only" readOnly defaultValue="acct_9f2c1e" className="slashed font-mono" />
@@ -424,7 +426,7 @@ function SelectionSection() {
   const [bg, setBg] = useState<BlockColorValue>("yellow");
   const currencies = ["USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CHF", "SEK", "NOK", "SGD", "BTC"].map((c) => ({ value: c, label: c, description: formatCurrency(1234.5, c === "BTC" ? "USD" : c) }));
   return (
-    <Section id="selection" title="Select, combobox, date" lead="Triggers are fields. Lists are opaque paper with a warm ring; the highlight follows the pointer and the arrow keys instantly.">
+    <Section id="selection" title="Select, combobox, date" lead="You press a trigger, so it stands proud; the list floats.">
       <Card>
         <div className="grid grid-cols-3 gap-x-6 gap-y-5">
           <Select label="Base currency" value={cur} onValueChange={setCur} options={currencies} />
@@ -480,7 +482,7 @@ function Controls() {
   const [vol, setVol] = useState([62]);
   const [range, setRange] = useState([20, 75]);
   return (
-    <Section id="controls" title="Checkbox, radio, switch, slider" lead="A checked box fills with ink and draws its tick in 120ms; a switch thumb is a paper key that travels in 140ms; slider fills are ink.">
+    <Section id="controls" title="Checkbox, radio, switch, slider" lead="Circles for tasks and habits, squares for settings and tables. Ticking fills with the accent, then draws the mark.">
       <Card>
         <div className="grid grid-cols-4 gap-6">
           <div className="flex flex-col gap-3">
@@ -522,7 +524,7 @@ function Navigation() {
   const [view, setView] = useState("table");
   const [tab, setTab] = useState("overview");
   return (
-    <Section id="navigation" title="Tabs & segmented" lead="Selection is instant. Tabs are a hairline with a 2px ink underline; the segmented thumb is a paper key on a flat bed.">
+    <Section id="navigation" title="Tabs & segmented" lead="A groove with one raised key in it. Choosing is instant.">
       <Card>
         <div className="flex flex-col gap-6">
           <div className="flex flex-wrap items-center gap-4">
@@ -578,7 +580,7 @@ function Overlays() {
   const [showHidden, setShowHidden] = useState(true);
   const [sort, setSort] = useState("updated");
   return (
-    <Section id="overlays" title="Menus, popovers, dialogs, sheets" lead="Things you summon float: opaque paper, a 1px warm ring and a soft layer. Mouse-opened menus grow from their trigger in 120ms; keyboard-opened ones appear at once. Dialogs settle in 160ms.">
+    <Section id="overlays" title="Menus, popovers, dialogs, sheets" lead="What you summon floats: opaque, one edge, no blur.">
       <Card>
         <div className="flex flex-wrap gap-3">
           <Menu>
@@ -756,7 +758,7 @@ function Overlays() {
 function Feedback() {
   const [loading, setLoading] = useState(false);
   return (
-    <Section id="feedback" title="Toasts, banners, empty states, skeletons" lead="Toasts are opaque paper, in 150ms and out 100ms. Banners are flat tinted bands. Empty states are a line glyph, a sentence and at most one key.">
+    <Section id="feedback" title="Toasts, banners, empty states, skeletons" lead="Toasts are opaque paper. Banners are flat bands with the tone in the icon. An empty state is an invitation: what goes here, one sentence, one key.">
       <Card>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => toast.success("Imported 248 transactions", { description: "6 duplicates skipped · 12 rules applied" })}>
@@ -768,7 +770,7 @@ function Feedback() {
           <Button variant="secondary" onClick={() => toast.warning("Market data is delayed", { description: "Showing prices cached 14 minutes ago." })}>
             Warning toast
           </Button>
-          <Button variant="secondary" onClick={() => toast.error("Couldn't reach stooq.com", { description: "You're offline. We'll retry when you reconnect." })}>
+          <Button variant="secondary" onClick={() => toast.error("Couldn’t reach stooq.com", { description: "You’re offline. We’ll retry when you reconnect." })}>
             Error toast
           </Button>
           <Button variant="secondary" onClick={() => toast({ title: "Page moved to trash", action: { label: "Undo", onClick: () => toast.success("Restored") } })}>
@@ -846,7 +848,7 @@ function DataSection() {
     return () => window.clearInterval(iv);
   }, []);
   return (
-    <Section id="data" title="Cards, KPI tiles, money" lead="Ruled, not boxed: a card is a section with a 14/600 head over a hairline, framed only when it is the one container in view. KPI figures are labelled numbers, final from the first frame.">
+    <Section id="data" title="Cards, KPI tiles, money" lead="A card is a section, not a box: a head, a quiet summary, content.">
       <div className="grid grid-cols-4 gap-4">
         <KpiTile label="Net worth" value={{ amount: nw.toFixed(2), currency: "USD" }} delta={{ value: 0.042 }} spark={spark} info="Assets minus liabilities, in USD" onClick={() => toast("Net worth")} />
         <KpiTile label="Spent this month" value={{ amount: "3412.18", currency: "USD" }} noCents delta={{ value: 0.083, invert: true }} spark={spark.map((v, i) => v + Math.sin(i) * 3)} sparkColor="accent" />
@@ -856,7 +858,7 @@ function DataSection() {
       <div className="grid grid-cols-4 gap-4">
         <KpiTile label="Loading" value={null} loading delta={{ value: 0 }} spark={[]} />
         <KpiTile label="Big number" size="xl" value={{ amount: "1204500.00", currency: "USD" }} noCents />
-        <Card interactive light tilt onClick={() => toast("Card clicked")} title="Interactive card" subtitle="Lifts 2px · edge light · presses to .99">
+        <Card interactive light tilt onClick={() => toast("Card clicked")} title="Interactive card" subtitle="Washes on hover, presses to .98">
           <span className="text-body text-secondary">Opens the account detail in a side peek.</span>
         </Card>
         <Card title="Live price" subtitle="Flash ≤ 1/s per symbol">
@@ -910,7 +912,7 @@ function DataSection() {
 function Status() {
   const [p, setP] = useState(0.42);
   return (
-    <Section id="status" title="Progress, rings, budgets, spinners" lead="Flat 4px tracks with ink fills. Rings are for small progress only; Money, Portfolio and Tax use 4px bars. Budget bars turn loss past 100%.">
+    <Section id="status" title="Progress, rings, budgets, spinners" lead="Bars are 6px grooves filled with the accent or the category’s colour; amber near the limit, coral over it.">
       <Card>
         <div className="grid gap-8" style={{ gridTemplateColumns: "1fr 1.2fr 1.3fr" }}>
           <div className="flex flex-col gap-4">

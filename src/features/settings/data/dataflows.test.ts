@@ -107,6 +107,8 @@ describe('import & export (mock)', () => {
     const g2 = backend.ctx.grants.saveGrant('export', 'All.zip');
     const res = await (await api.export.everything({ grantId: g2.grantId })).result;
     expect(res.bytes).toBeGreaterThan(1000);
+    expect(res.counts.rows).toBeGreaterThan(res.counts.databases);
+    expect(res.counts.events).toBeGreaterThan(0);
     const blob = writes[writes.length - 1].data as Blob;
     const text = new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()));
     expect(text).toContain('manifest.json');

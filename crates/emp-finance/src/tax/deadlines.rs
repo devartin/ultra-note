@@ -79,8 +79,14 @@ mod tests {
         let items = deadlines(&us, &irs_calendar(2026));
         let find = |n: &str| items.iter().find(|d| d.name == n).unwrap().date.to_string();
         // 2027-01-31 is a Sunday → Monday Feb 1; 2027-02-15 is Presidents Day → Feb 16.
-        assert_eq!(find("Employers furnish Form W-2"), "2027-02-01");
-        assert_eq!(find("Brokers furnish Form 1099-B"), "2027-02-16");
+        assert_eq!(
+            find("Your wage statement (W-2) from your employer is due"),
+            "2027-02-01"
+        );
+        assert_eq!(
+            find("Your sales statement (1099-B) from your broker is due"),
+            "2027-02-16"
+        );
         assert_eq!(find("Federal return due"), "2027-04-15");
         assert_eq!(find("Q1 estimated payment"), "2026-04-15");
         assert_eq!(find("Q4 estimated payment"), "2027-01-15");

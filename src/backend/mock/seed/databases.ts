@@ -134,7 +134,7 @@ function seedCrm(ctx: MockCtx, ws: Id, now: number) {
     { name: 'Company', type: 'title' },
     { name: 'Stage', type: 'status', config: { options: stage } },
     { name: 'Deal value', type: 'money', config: { currency: 'USD', decimals: 0 } },
-    { name: 'Probability', type: 'number', config: { format: 'percent', decimals: 0, display: 'ring' } },
+    { name: 'Probability', type: 'number', config: { format: 'percent', decimals: 0 } },
     { name: 'Weighted', type: 'formula', config: { expression: 'prop("Deal value") * prop("Probability")' } },
     { name: 'Industry', type: 'select', config: { options: industry } },
     { name: 'Owner', type: 'select', config: { options: opts(PEOPLE.map((p, i) => [p, ['blue', 'purple', 'green', 'orange', 'pink'][i]] as [string, string])) } },
@@ -276,8 +276,8 @@ function seedProjects(ctx: MockCtx, ws: Id, now: number, parentId: Id | null, cr
     views: [
       { name: 'Board', layout: 'board' },
       { name: 'All projects', layout: 'table' },
-      { name: 'Timeline', layout: 'calendar' },
-      { name: 'Effort by status', layout: 'chart' },
+      { name: 'Calendar', layout: 'calendar' },
+      { name: 'Effort by owner', layout: 'chart' },
       { name: 'My list', layout: 'list' },
     ],
   });
@@ -642,7 +642,7 @@ export function seed(ctx: MockCtx): void {
   const C2 = schemaIds(ctx, crm.db.id);
   const cv = viewIds(ctx, crm.db.id);
   patchView(ctx, cv.Pipeline, {
-    visibleProps: [C2.Company, C2.Stage, C2['Deal value'], C2.Probability, C2.Weighted, C2.Owner, C2.Industry, C2['Last contacted'], C2['Next step'], C2.Projects, C2['Project budget'], C2.Account, C2.Contact, C2.Email, C2.Website, C2.Ticker].filter(Boolean),
+    visibleProps: [C2.Company, C2.Stage, C2.Owner, C2['Deal value'], C2.Probability, C2['Last contacted'], C2['Next step']].filter(Boolean),
     footerAggs: { [C2.Company]: 'count', [C2['Deal value']]: 'sum', [C2.Weighted]: 'sum', [C2.Probability]: 'avg' },
     propWidths: { [C2.Company]: 220, [C2['Next step']]: 260, [C2.Stage]: 130 },
     sorts: [{ prop: C2['Deal value'], dir: 'desc' }],
@@ -653,24 +653,24 @@ export function seed(ctx: MockCtx): void {
   // Projects views
   const pv = viewIds(ctx, projects.db.id);
   const PP = projects.P;
-  patchView(ctx, pv.Board, { visibleProps: [PP.Priority, PP.Owner, PP.Tags, PP.Timeline, PP.Progress, PP['Days left']], groupBy: { prop: PP.Status }, card: { preview: 'none', size: 'm', fit: false } });
+  patchView(ctx, pv.Board, { visibleProps: [PP.Owner, PP.Timeline], groupBy: { prop: PP.Status }, card: { preview: 'none', size: 'm', fit: false } });
   patchView(ctx, pv['All projects'], {
-    visibleProps: [PP.Project, PP.Status, PP.Priority, PP.Owner, PP.Tags, PP.Timeline, PP['Days left'], PP.Progress, PP.Effort, PP.Budget, PP.Client, PP.ID, PP.Done, PP.Repeats, PP.Created],
+    visibleProps: [PP.Project, PP.Status, PP.Priority, PP.Owner, PP.Timeline, PP.Progress, PP.Budget, PP.Tags],
     footerAggs: { [PP.Project]: 'count', [PP.Effort]: 'sum', [PP.Budget]: 'sum', [PP.Progress]: 'avg', [PP.Done]: 'pct_checked' },
     propWidths: { [PP.Project]: 240, [PP.Tags]: 190, [PP.Timeline]: 200 },
     sorts: [{ prop: PP.Status, dir: 'asc' }, { prop: PP.Priority, dir: 'asc' }],
   });
-  patchView(ctx, pv.Timeline, { calendar: { dateProp: PP.Timeline, showWeekends: true }, visibleProps: [PP.Status, PP.Owner] });
-  patchView(ctx, pv['Effort by status'], { chart: { type: 'bar', x: { prop: PP.Owner }, y: [{ agg: 'sum', prop: PP.Effort }], series: { prop: PP.Status }, stacked: true } });
-  patchView(ctx, pv['My list'], { visibleProps: [PP.Status, PP.Owner, PP.Timeline, PP.Progress], groupBy: { prop: PP.Priority }, filter: { prop: PP.Owner, op: 'any_of', value: ['o_maya_chen', 'o_jonah_reyes'] } });
+  patchView(ctx, pv.Calendar, { calendar: { dateProp: PP.Timeline, showWeekends: true }, visibleProps: [PP.Status, PP.Owner] });
+  patchView(ctx, pv['Effort by owner'], { chart: { type: 'bar', x: { prop: PP.Owner }, y: [{ agg: 'sum', prop: PP.Effort }], series: { prop: PP.Status }, stacked: true } });
+  patchView(ctx, pv['My list'], { visibleProps: [PP.Status, PP.Timeline], groupBy: { prop: PP.Priority }, filter: { prop: PP.Owner, op: 'any_of', value: ['o_maya_chen', 'o_jonah_reyes'] } });
 
   // Reading views
   const rv = viewIds(ctx, reading.db.id);
   const RP = reading.P;
-  patchView(ctx, rv.Shelf, { card: { preview: RP.Cover, size: 'm', fit: true }, visibleProps: [RP.Author, RP.Rating, RP.Status], sorts: [{ prop: RP.Status, dir: 'asc' }] });
+  patchView(ctx, rv.Shelf, { card: { preview: RP.Cover, size: 'm', fit: true }, visibleProps: [RP.Author, RP.Rating], sorts: [{ prop: RP.Status, dir: 'asc' }] });
   patchView(ctx, rv['By status'], { card: { preview: RP.Cover, size: 's', fit: true }, visibleProps: [RP.Author, RP.Read], groupBy: { prop: RP.Status } });
   patchView(ctx, rv['All books'], {
-    visibleProps: [RP.Title, RP.Author, RP.Status, RP.Genre, RP.Rating, RP.Pages, RP.Read, RP['Pages left'], RP.Finished, RP.Link, RP.Cover],
+    visibleProps: [RP.Title, RP.Author, RP.Status, RP.Genre, RP.Rating, RP.Pages, RP.Read, RP.Finished],
     footerAggs: { [RP.Title]: 'count', [RP.Pages]: 'sum', [RP.Rating]: 'avg' },
     propWidths: { [RP.Title]: 260 },
   });

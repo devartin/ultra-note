@@ -1,5 +1,7 @@
 //! Workspaces (SPEC §10.3 `WorkspacePayload`, §11.3 Workspaces).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Icon, Id, PageFont, PageMeta, double_option};
@@ -33,9 +35,16 @@ pub struct WorkspacePayload {
     /// Recently opened page ids, most recent first (≤ 50).
     #[serde(default)]
     pub recents: Vec<Id>,
+    /// When each page in `recents` was last opened (ms since the epoch). Older payloads have none; a page opened
+    /// before this was recorded has no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recent_at: BTreeMap<Id, i64>,
     /// Page defaults.
     #[serde(default)]
     pub defaults: WorkspaceDefaults,
+    /// The person's own template a new daily note starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_template_id: Option<Id>,
 }
 
 /// `Workspace` IPC DTO.
@@ -53,6 +62,9 @@ pub struct Workspace {
     pub favorites: Vec<Id>,
     /// Defaults.
     pub defaults: WorkspaceDefaults,
+    /// The template a new daily note starts from (the built-in layout without one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_template_id: Option<Id>,
 }
 
 /// `workspace_update.patch`.
@@ -71,6 +83,9 @@ pub struct WorkspacePatch {
     /// Replaces the defaults.
     #[serde(default)]
     pub defaults: Option<WorkspaceDefaults>,
+    /// The template of the daily note (`null`: the built-in layout).
+    #[serde(default, deserialize_with = "double_option")]
+    pub daily_template_id: Option<Option<Id>>,
 }
 
 /// `workspace_open` result (without `lastRoute`, which the app layer adds from kv).
@@ -83,6 +98,8 @@ pub struct WorkspaceOpen {
     pub pages: Vec<PageMeta>,
     /// Recent page ids.
     pub recents: Vec<Id>,
+    /// When each recent page was last opened (ms), for those whose time is known.
+    pub recent_at: BTreeMap<Id, i64>,
     /// Life apps installed in the workspace (`lifeapp_instances`).
     pub lifeapps: Vec<crate::repo::lifeapps::LifeAppInstance>,
 }

@@ -1,0 +1,59 @@
+#!/bin/sh
+# `cargo` for iPhone builds; `ios/tauri` puts this folder first in PATH.
+#
+# Tauri's Xcode project links `libemp_lib.a`, a staticlib, and its CLI expects `crate-type` in Cargo.toml to name one.
+# That list applies to every target, so each desktop build would also write a ~1.2 GB archive (and run fat LTO twice).
+# Cargo can add the type for one build instead: `cargo rustc --crate-type staticlib` is `cargo build` plus that. So the
+# one command that matters, the library build for an iOS target, becomes that; everything else goes to cargo as it is.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+
+# The real cargo: the first one in PATH that is not this file.
+real=
+IFS=:
+for dir in $PATH; do
+  if [ "$dir" != "$here" ] && [ -x "$dir/cargo" ]; then
+    real="$dir/cargo"
+    break
+  fi
+done
+unset IFS
+if [ -z "$real" ]; then
+  # Xcode started from the Dock has a short PATH.
+  real="${CARGO_HOME:-$HOME/.cargo}/bin/cargo"
+fi
+
+is_build=no
+is_ios=no
+for arg in "$@"; do
+  case "$arg" in
+    build | b) is_build=yes ;;
+    *-apple-ios | *-apple-ios-sim) is_ios=yes ;;
+  esac
+done
+if [ "$is_build" = no ] || [ "$is_ios" = no ]; then
+  exec "$real" "$@"
+fi
+
+# Rewrite in place, keeping every argument whole: `build` -> `rustc`, and drop a `--lib` (added back below).
+n=$#
+done_build=no
+while [ "$n" -gt 0 ]; do
+  arg=$1
+  shift
+  n=$((n - 1))
+  if [ "$done_build" = no ] && { [ "$arg" = build ] || [ "$arg" = b ]; }; then
+    done_build=yes
+    set -- "$@" rustc
+  elif [ "$arg" = --lib ]; then
+    :
+  elif [ "$arg" = -- ]; then
+    # Nothing Tauri sends; compiler arguments would have to come after our own flags.
+    echo "ios/cargo: unexpected '--' in a cargo build command" >&2
+    exit 1
+  else
+    set -- "$@" "$arg"
+  fi
+done
+exec "$real" "$@" --lib --crate-type staticlib

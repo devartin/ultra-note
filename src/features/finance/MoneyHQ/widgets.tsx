@@ -1,124 +1,59 @@
-/** Money HQ widgets: budget envelope, metric card, hero money, transaction row. */
-import { Split } from "lucide-react";
-import type { ReactNode } from "react";
+/** Money widgets: the month switch, the hero figure, a transaction in a short list. */
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import type { CSSProperties } from "react";
+import { hue } from "@/charts/hue";
 import { cn } from "@/lib/cn";
+import { dayText } from "@/lib/dates";
 import { Amount } from "@/ui/Amount";
-import { Sensitive } from "@/ui/Sensitive";
-import { Tooltip } from "@/ui/Tooltip";
-import { dayLabel, toMoney, fmtWhole } from "../shared/format";
+import { IconButton } from "@/ui/IconButton";
+import { addMonths, todayIso, toMoney } from "../shared/format";
 import { baseCurrency } from "../shared/currency";
-import { Glyph } from "../shared/ui";
 import type { Category, Txn } from "./ledger";
 
-/** Budget colour by ratio (§5.10): accent < 75%, warning 75–100%, loss over. */
-export function budgetTone(ratio: number): string {
-  return ratio > 1 ? "var(--loss)" : ratio >= 0.75 ? "var(--warning)" : "var(--accent-solid)";
+/** "November"; "November 2025" in another year (or always, `withYear`). */
+export function longMonth(month: string, withYear = false): string {
+  const [y, m] = month.split("-").map(Number);
+  const name = dayText(new Date(y, m - 1, 1), { month: "long" });
+  return withYear || y !== new Date().getFullYear() ? `${name} ${y}` : name;
 }
 
-
-export interface EnvelopeData {
-  category: Category;
-  assigned: number;
-  spent: number;
-  available: number;
-  pace: number;
-}
-
-/** A budget envelope as a ruled row: glyph, name, "left · of", and a 4px ink bar (v3: no rings on Money). */
-export function Envelope({ e, onClick }: { e: EnvelopeData; onClick?: () => void; index?: number }) {
-  const ratio = e.assigned > 0 ? e.spent / e.assigned : e.spent > 0 ? 2 : 0;
-  const over = e.available < -0.005;
+/** The month a screen is about, with the one before and after it. Pressing its name goes back to this month. */
+export function MonthSwitch({ month, last, onChange }: { month: string; last: string; onChange: (m: string) => void }) {
+  const now = todayIso().slice(0, 7);
   return (
-    <button type="button" className="fh-envelope" onClick={onClick} data-over={over ? "" : undefined} aria-label={`${e.category.name}: ${Math.round(ratio * 100)}% used`}>
-      <Glyph name={e.category.icon} size={20} />
-      <span className="min-w-0 flex-1 text-left">
-        <span className="flex items-baseline gap-2">
-          <span className="truncate text-body-sm text-primary flex-1">{e.category.name}</span>
-          <span className={cn("text-caption tabular flex-none", over ? "text-loss-text" : "text-secondary")}>
-            <Sensitive>{over ? `${fmtWhole(-e.available)} over` : `${fmtWhole(e.available)} left`}</Sensitive>
-            <span className="text-tertiary"> of <Sensitive>{fmtWhole(e.assigned)}</Sensitive></span>
-          </span>
-        </span>
-        <span className="fh-env-bar" aria-hidden>
-          <i data-tone={over ? "over" : undefined} style={{ transform: `scaleX(${Math.max(0, Math.min(1, ratio))})` }} />
-        </span>
-      </span>
-    </button>
+    <div className="mo-month" role="group" aria-label="Month">
+      <IconButton icon={ChevronLeft} size="sm" label="Previous month" onClick={() => onChange(addMonths(month, -1))} />
+      <button type="button" className="mo-month-name" onClick={() => onChange(now)} title={month === now ? undefined : "Back to this month"} aria-label={month === now ? longMonth(month) : `${longMonth(month)}. Back to this month`}>
+        {longMonth(month)}
+      </button>
+      <IconButton icon={ChevronRight} size="sm" label="Next month" disabled={month >= last} onClick={() => onChange(addMonths(month, 1))} />
+    </div>
   );
 }
 
 /**
- * The view's hero figure: kit `<Amount role="hero">` (32/38 600, symbol at full size). `cents` = an exact balance
- * (superscript cents); without it the figure rounds to whole units. Final from the first frame; scrubbing rewrites it
- * in place (no roll).
+ * The one figure of a screen (LOOK.md §4: 40/44 600), in whole units everywhere; the figure's own explanation has the
+ * cents. Under ten units the cents are the amount ("$0.52 to assign" is not "$1"), so there they show, at full size.
  */
-export function HeroMoney({ value, currency = baseCurrency(), cents = true, className }: { value: number; currency?: string; cents?: boolean; className?: string; scrubbing?: boolean }) {
-  return <Amount value={toMoney(value, currency)} role="hero" exact={cents} noCents={cents ? undefined : true} className={cn("fh-hero-amount", className)} />;
+export function HeroMoney({ value, currency = baseCurrency(), className }: { value: number; currency?: string; className?: string }) {
+  const small = Math.abs(value) < 10 && Math.abs(value - Math.round(value)) > 0.004;
+  return <Amount value={toMoney(value, currency)} role="hero" dimCents={false} noCents={!small} className={cn("fh-hero-amount", className)} />;
 }
 
-/** A labelled secondary figure (v3: label 12/16 secondary, value 20/26 500, no plate). Ruled when stacked in `.fh-metrics`. */
-export function MetricCard({ label, value, sub, visual, onClick, tone, className }: { label: ReactNode; value: ReactNode; sub?: ReactNode; visual?: ReactNode; onClick?: () => void; tone?: "warn" | "good"; className?: string }) {
-  const El = onClick ? "button" : "div";
-  return (
-    <El
-      type={onClick ? "button" : undefined}
-      className={cn("fh-metric", className)}
-      onClick={onClick}
-      data-tone={tone}
-    >
-      <span className="min-w-0 flex-1 text-left">
-        <span className="block text-caption text-secondary">
-          {label}
-        </span>
-        <span className="block fh-metric-value tabular">{value}</span>
-        {sub ? <span className="block text-caption text-tertiary truncate">{sub}</span> : null}
-      </span>
-      {visual ? <span className="flex-none">{visual}</span> : null}
-    </El>
-  );
-}
-
-/** One transaction line (dashboard lists). */
-export function TxnLine({ t, category, accountName, onClick }: { t: Txn; category?: Category; accountName?: string; onClick?: () => void }) {
-  const transfer = !!t.transferId;
+/** One transaction in a short list: when, who, its category's mark, how much. */
+export function TxnLine({ t, when, category, hue: color, currency, onClick }: { t: Txn; when: string; category?: Category; hue?: string; currency?: string; onClick?: () => void }) {
   const split = t.splits.length > 0;
+  const words = t.transferId ? "Transfer" : split ? `Split in ${t.splits.length}` : (category?.name ?? "No category yet");
   return (
-    <button type="button" className="fh-row w-full text-left" onClick={onClick}>
-      {transfer ? (
-        <Glyph name="arrow-left-right" size={24} />
-      ) : split ? (
-        <span className="fh-glyph text-secondary" style={{ width: 24, height: 24 }} aria-hidden>
-          <Split size={16} strokeWidth={1.25} absoluteStrokeWidth />
-        </span>
-      ) : category ? (
-        <Glyph name={category.icon} size={24} />
-      ) : (
-        /* Uncategorised: a neutral tag glyph in tertiary ink (never a "?" placeholder). */
-        <Glyph name="tag" size={24} className="fh-glyph-unknown" />
-      )}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-body-sm text-primary">{t.payee || "Unknown payee"}</span>
-        <span className="block truncate text-caption text-tertiary">
-          {transfer ? "Transfer" : split ? `Split · ${t.splits.length} categories` : (category?.name ?? <span className="text-warning-text">Uncategorised</span>)}
-          {accountName ? ` · ${accountName}` : ""}
-        </span>
+    <button type="button" className="mo-txn" onClick={onClick}>
+      <span className="mo-when">{when}</span>
+      <span className="mo-who">{t.payee || "Unknown payee"}</span>
+      <span className="mo-cat">
+        <i className="mo-dot" style={category ? ({ "--c": hue(color) } as CSSProperties) : undefined} data-none={category ? undefined : ""} aria-hidden />
+        <span className="truncate">{words}</span>
       </span>
-      <span className="flex flex-col items-end flex-none">
-        <Amount value={toMoney(t.amount)} role="row" className="text-body-sm" align="end" signed={t.amount > 0} />
-        <span className="text-caption text-tertiary">
-          {dayLabel(t.date)}
-        </span>
-      </span>
+      <Amount value={toMoney(t.amount, currency)} signed={t.amount > 0} className={cn("mo-amt", t.amount > 0 && !t.transferId && "emp-gain")} align="end" />
     </button>
   );
 }
 
-export function InfoTip({ children, content }: { children: ReactNode; content: ReactNode }) {
-  return (
-    <Tooltip content={content}>
-      <span tabIndex={0} className="underline decoration-dotted underline-offset-4 decoration-[color:var(--border-strong)]">
-        {children}
-      </span>
-    </Tooltip>
-  );
-}

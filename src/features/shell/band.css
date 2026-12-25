@@ -1,0 +1,72 @@
+/* The page band (PageBand.tsx, LOOK.md §5): one 60px line on the page's own margin and width, nothing drawn under it. */
+.emp-band {
+  flex: none !important;
+  width: 100%;
+  max-width: calc(var(--page-wide) + 2 * var(--page-gutter));
+  padding: 0 var(--page-gutter);
+}
+.emp-band-row {
+  display: flex;
+  align-items: center;
+  gap: 0 20px;
+  min-height: var(--page-band);
+}
+.emp-band-title {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+.emp-band-title h1 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--page-title-size);
+  line-height: var(--page-title-leading);
+  font-weight: var(--page-title-weight);
+  letter-spacing: var(--page-title-tracking);
+  color: var(--text-primary);
+}
+.emp-band-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.emp-band-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.emp-band-now {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(13rem / 14);
+  line-height: calc(20 / 13);
+  color: var(--text-tertiary);
+}
+/* a last action without a ground of its own ends on the margin, as the rows under it do */
+.emp-band-actions > .emp-btn[data-variant="ghost"]:last-child {
+  margin-right: -12px;
+}
+/* Not enough room for the three: title and actions keep the line, the tabs go under them. */
+.emp-band-row[data-folded] {
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+}
+.emp-band-row[data-folded] > :is(.emp-band-title, .emp-band-actions) {
+  height: 52px;
+}
+.emp-band-row[data-folded] > .emp-band-title {
+  flex: 0 1 auto;
+}
+.emp-band-row[data-folded] > .emp-band-tabs {
+  order: 3;
+  flex: 1 0 100%;
+}
+.emp-band-row[data-folded] > .emp-band-tabs .emp-tab {
+  padding-inline: 9px;
+}

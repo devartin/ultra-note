@@ -2,13 +2,13 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Result alias used throughout the crate.
 pub type Result<T, E = IntegrationError> = std::result::Result<T, E>;
 
 /// The subset of IPC error codes (SPEC §11.2) that integrations can produce.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     /// Offline mode is on; nothing was sent.

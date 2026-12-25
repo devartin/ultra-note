@@ -1,0 +1,4 @@
+"Datum";"Naam / Omschrijving";"Rekening";"Tegenrekening";"Code";"Af Bij";"Bedrag (EUR)";"Mutatiesoort";"Mededelingen"
+"20261103";"Albert Heijn 1521";"NL01INGB0001234567";"";"BA";"Af";"23,45";"Betaalautomaat";"Pasvolgnr: 003"
+"20261125";"Werkgever BV";"NL01INGB0001234567";"NL02RABO0123456789";"OV";"Bij";"2.850,00";"Overschrijving";"Salaris november"
+"20261126";"Vattenfall";"NL01INGB0001234567";"NL05";"IC";"Af";"1.104,10";"Incasso";"Termijn"

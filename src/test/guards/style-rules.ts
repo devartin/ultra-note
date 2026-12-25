@@ -15,9 +15,9 @@ export const STYLE_METRICS = {
   infinite_animation: "animation …infinite, repeat: Infinity, animate-spin/pulse/ping/bounce",
   transition_all: "'transition: all' / transition-all",
   font_weight_off_scale: 'font weight outside {400, 500, 600, 700}',
-  radius_off_scale: 'border radius outside {0, 4, 6, 10, 12, 999px, 50%} (literal, var(--radius-*) token or rounded-* utility)',
+  radius_off_scale: 'border radius off LOOK.md §5’s scale {3, 5, 6, 8, 10, 12, 14, 15, round} (literal, var(--radius-*) token or rounded-* utility)',
   uppercase: 'text-transform: uppercase / the uppercase class',
-  inline_style: 'inline style object (style={{ … }}) in TSX',
+  inline_style: 'inline style object (style={{ … }}) in TSX, unless it only sets custom properties',
   usd_literal: 'hard-coded "USD" literal in UI code',
   sparkles_import: 'Sparkles / Sparkle icon import',
   deltapill_import: 'DeltaPill import',
@@ -38,13 +38,17 @@ const COLOR_DATA_FILES = [
   /^src\/ui\/ColorPicker\.tsx$/,
   /^src\/backend\//,
 ];
+/** Lists of the world's currencies are data, not a currency chosen for the person. */
+const CURRENCY_DATA_FILES = /^src\/(lib|features\/databases\/engine)\/currencies\.ts$/;
 const FINANCE_FEATURES = /^src\/features\/(finance|portfolio|taxes|markets)\//;
 
 const HEX = /(?<![\w&#/-])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])/gi;
 const COLOR_FN = /\b(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch)\(\s*[-+.\d]/gi;
 const GRADIENT = /\b(?:repeating-)?(?:linear|radial|conic)-gradient\(/gi;
 const WEIGHTS = new Set(['400', '500', '600', '700', 'normal', 'bold', 'inherit', 'initial', 'unset', 'revert']);
-const RADII = new Set(['0', '0px', '4px', '6px', '10px', '12px', '999px', '9999px', '50%', '100%', 'inherit', 'initial', 'unset', 'revert']);
+/** ALMANAC §9: 4 keys, fields and chips · 6 menus, cards and callouts · 8 dialogs · full for checks and avatars. */
+/** docs/design/LOOK.md §5: progress 3, event and tag 5, small button and row 6, button and field 8, sheet 10, menu 12, dialog 14, phone key 15. */
+const RADII = new Set(['0', '0px', '3px', '5px', '6px', '8px', '10px', '12px', '14px', '15px', '999px', '9999px', '50%', '100%', 'inherit', 'initial', 'unset', 'revert']);
 
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
 const add = (c: Counts, k: StyleMetric, n = 1) => {
@@ -196,7 +200,7 @@ export function tsStyleCounts(file: string, f: TsFacts, tokens: Map<string, stri
     add(c, 'gradient', gradientHits(s.text));
     if (s.kind !== 'jsxText' && /\banimation\s*:[^;]*\binfinite\b/i.test(s.text)) add(c, 'infinite_animation');
     if (s.kind !== 'jsxText' && /transition\s*:\s*all\b/i.test(s.text)) add(c, 'transition_all');
-    if (ui && s.text === 'USD') add(c, 'usd_literal');
+    if (ui && s.text === 'USD' && !CURRENCY_DATA_FILES.test(file)) add(c, 'usd_literal');
     if (s.inClass) {
       add(c, 'uppercase', count(s.text, /(?<![\w-:])uppercase(?![\w-])/g));
       add(c, 'transition_all', count(s.text, /(?<![\w-])transition-all(?![\w-])/g));

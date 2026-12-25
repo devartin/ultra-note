@@ -4,6 +4,7 @@
  */
 import Decimal from "decimal.js-light";
 import { currencySymbol, fixMinus, formatCompact, getFormatLocale, MINUS, numberFormat } from "./format";
+import { readTypedNumber } from "./numberInput";
 
 export interface Money {
   amount: string;
@@ -125,28 +126,16 @@ export function moneyParts(m: Money, opts: MoneyFormatOptions = {}): MoneyParts 
   };
 }
 
-/** Parse user input ("1,234.5", "$12", "(40)") into a decimal string, or null. */
+/**
+ * Parse user input ("1,234.5", "$12", "(40)", "90k", "1.5M") into a decimal string, or null when it is not an amount.
+ * Read in the workspace's region, and never by dropping a mark: "12,50" is 12.50 everywhere (numberInput.ts).
+ */
 export function parseMoneyInput(input: string): string | null {
-  let s = input.trim();
-  if (!s) return null;
-  let negative = false;
-  if (/^\(.*\)$/.test(s)) {
-    negative = true;
-    s = s.slice(1, -1);
-  }
-  s = s.replace(/[−‒–]/g, "-");
-  if (s.startsWith("-")) {
-    negative = !negative;
-    s = s.slice(1);
-  }
-  const decimalSep = numberFormat({}).formatToParts(1.5).find((p) => p.type === "decimal")?.value ?? ".";
-  s = s.replace(/[^\d.,]/g, "");
-  if (decimalSep === ",") s = s.replace(/\./g, "").replace(",", ".");
-  else s = s.replace(/,/g, "");
-  if (!/^\d*\.?\d*$/.test(s) || s === "" || s === ".") return null;
+  const t = readTypedNumber(input);
+  if (!t) return null;
   try {
-    const d = new Decimal(s);
-    return (negative ? d.negated() : d).toString();
+    const times = t.unit === "k" ? 1_000 : t.unit === "m" ? 1_000_000 : 1;
+    return new Decimal(t.plain).times(times).toString();
   } catch {
     return null;
   }

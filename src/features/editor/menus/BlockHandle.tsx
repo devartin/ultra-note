@@ -11,11 +11,14 @@ import { Tooltip } from '@/ui/Tooltip';
 import { isMac } from '@/lib/platform';
 import { blockLabel } from '../lib/blockTypes';
 import { findBlockById, makeContainer, topLevelOnly, type BlockInfo } from '../lib/blocks';
-import { selectedBlockIds, selectedBlocks, setBlockSelection } from '../extensions/blockSelection';
+import { blockSelectionKey, selectedBlockIds, selectedBlocks, setBlockSelection } from '../extensions/blockSelection';
 import { suggestKey } from '../extensions/suggest';
 import { BlockDrag } from './dnd';
 import { BlockMenu } from './BlockMenu';
+import { PagePicker } from './PagePicker';
 import { useOverlay } from './overlay';
+import { editorContext } from '../lib/context';
+import { moveBlocksToPage } from '../lib/editorCommands';
 
 interface Hover {
   id: string;
@@ -48,6 +51,9 @@ export function BlockHandle({ editor, root }: { editor: Editor; root: HTMLElemen
   const [hover, setHover] = useState<Hover | null>(null);
   const [visible, setVisible] = useState(false);
   const [menu, setMenu] = useState<{ ids: string[]; anchor: { x: number; y: number; width: number; height: number } } | null>(null);
+  // "Move to…" outlives the block menu: the menu closes (and unmounts) as the item is chosen, then the picker opens at
+  // the same anchor (ED-29).
+  const [moving, setMoving] = useState<{ ids: string[]; anchor: { x: number; y: number; width: number; height: number } } | null>(null);
   const dragging = useRef<BlockDrag | null>(null);
   const raf = useRef(0);
   const last = useRef<{ x: number; y: number } | null>(null);
@@ -191,11 +197,14 @@ export function BlockHandle({ editor, root }: { editor: Editor; root: HTMLElemen
     const tr = editor.state.tr.insert(at, makeContainer(schema, schema.nodes.paragraph.create(null, schema.text('/'))));
     tr.setSelection(TextSelection.create(tr.doc, at + 3));
     tr.setMeta(suggestKey, { open: { kind: 'slash', from: at + 2, triggerLen: 1 } });
+    // The new block is where typing goes: a block selection left from the block menu (Duplicate selects the copies)
+    // would otherwise survive and the next keystroke would replace the selected blocks.
+    tr.setMeta(blockSelectionKey, { clear: true });
     editor.view.dispatch(tr.scrollIntoView());
     editor.view.focus();
   };
 
-  if (!editor.isEditable && !menu) return null;
+  if (!editor.isEditable && !menu && !moving) return null;
   return (
     <>
       {hover ? (
@@ -231,8 +240,28 @@ export function BlockHandle({ editor, root }: { editor: Editor; root: HTMLElemen
           onOpenChange={(o) => {
             if (!o) setMenu(null);
           }}
+          onMoveTo={(ids) => {
+            setMoving({ ids, anchor: menu.anchor });
+            setMenu(null);
+          }}
         />
       ) : null}
+      <PagePicker
+        open={!!moving}
+        anchor={moving?.anchor ?? null}
+        title="Move to"
+        excludeId={editorContext(editor).ownerId}
+        onClose={() => {
+          setMoving(null);
+          requestAnimationFrame(() => editor.view.focus());
+        }}
+        onPick={(id) => {
+          const ids = moving?.ids ?? [];
+          setMoving(null);
+          const blocks = ids.map((b) => findBlockById(editor.state.doc, b)).filter((b): b is BlockInfo => !!b);
+          void moveBlocksToPage(editor, topLevelOnly(blocks), id);
+        }}
+      />
     </>
   );
 }

@@ -1,31 +1,38 @@
 /**
- * Slash menu (§5.6, §7.5): 320 wide, 44px items with a 32px icon tile, title + description, groups in order, fuzzy
- * matching with matched characters at weight 600, recently used first, animated highlight, keyboard navigation
+ * Slash menu (§5.6, §7.5, calm plan C10): one 30px line per choice with its glyph and name, the sentence and the key of
+ * the highlighted one at the foot, groups in order, fuzzy matching with matched characters at weight 600, recently used
+ * first, animated highlight, keyboard navigation
  * (↑/↓, Enter, Tab cycles groups, Esc leaves the text), closes after 3 keystrokes with no match or a space after them.
- * Second-level lists: Turn into…, Color…, Linked view (database picker), Move to… (page picker).
+ * Second-level lists: Turn into…, Color…, Linked view (database picker), Move to… (page picker), Spreadsheet (a new
+ * one, or one you already have, SH-31).
  */
 import type { Editor } from '@tiptap/core';
 import { PageGlyphWith } from '@/ui/icons/glyphCore';
 import { GLYPHS } from '@/ui/icons/glyphs';
-import { ArrowLeft, CornerDownLeft, Database, FileText, Search } from 'lucide-react';
+import { ArrowLeft, Database, FileText, Plus, Search, Sheet as SheetIcon } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api } from '@/backend';
-import type { Icon as PageIconT, SearchHit } from '@/backend/types';
+import type { Icon as PageIconT, SearchHit, TemplateInfo } from '@/backend/types';
+import { useTree } from '@/stores/tree';
+import { editorContext } from '../lib/context';
 import { cn } from '@/lib/cn';
 import { GlideHighlight } from '@/ui/GlideHighlight';
 import { Kbd } from '@/ui/Kbd';
 import { TURN_INTO, currentTarget } from '../lib/blockTypes';
 import { currentBlock, turnInto } from '../lib/blocks';
-import { insertLinkedDatabase, moveBlocksToPage } from '../lib/editorCommands';
+import { insertExistingSpreadsheet, insertLinkedDatabase, insertSpreadsheet, insertTemplate, moveBlocksToPage } from '../lib/editorCommands';
 import { fuzzyItem } from '../lib/fuzzy';
 import { closeSuggest, consumeSuggest, registerSuggestKeys, type SuggestState } from '../extensions/suggest';
 import { Floating } from './Floating';
-import { pushSlashRecent, SLASH_GROUPS, SLASH_ITEMS, slashRecent, type SlashItem } from './slashItems';
+import { useMenuA11y } from './menuA11y';
+import { pushSlashRecent, SLASH_GROUPS, SLASH_ITEMS, slashRecent, takeSlashSub, type SlashItem } from './slashItems';
 
 interface Row {
   key: string;
   title: string;
   description?: string;
+  /** A word at the right for names that look alike ("Simple table", "Table"). */
+  hint?: string;
   icon: ReactNode;
   group: string;
   indices: number[];
@@ -77,17 +84,24 @@ function Tile({ children, swatch }: { children?: ReactNode; swatch?: SlashItem['
   return <span className="emp-slash-tile">{children}</span>;
 }
 
-function pageGlyph(icon: PageIconT | undefined, kind: 'page' | 'database' = 'page') {
+function pageGlyph(icon: PageIconT | undefined, kind: 'page' | 'database' | 'sheet' = 'page') {
   // The kit's glyph language: lucide icons and mapped legacy emoji render as glyphs; an emoji is never drawn.
-  return <PageGlyphWith icon={icon} size={18} fallback="file" kindFallback={kind === 'database' ? Database : FileText} lookup={(n) => GLYPHS[n]} />;
+  return <PageGlyphWith icon={icon} size={16} fallback="file" kindFallback={kind === 'database' ? Database : kind === 'sheet' ? SheetIcon : FileText} lookup={(n) => GLYPHS[n]} />;
 }
 
-type Sub = null | 'turnInto' | 'color' | 'linkedDb' | 'moveTo';
+type Sub = null | NonNullable<SlashItem['submenu']>;
+/** Second-level lists filled by a search as the person types. */
+const REMOTE: Sub[] = ['linkedDb', 'moveTo', 'sheet', 'template'];
 
 export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestState }) {
   const view = editor.view;
   const query = state.query;
-  const [sub, setSub] = useState<Sub>(null);
+  const [sub, setSub] = useState<Sub>(takeSlashSub);
+  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  useEffect(() => {
+    if (sub !== 'template') return;
+    void api.template.list({ workspaceId: editorContext(editor).workspaceId }).then(setTemplates).catch(() => setTemplates([]));
+  }, [sub, editor]);
   // first 320ms after opening (or entering a sub-list): rows rise in with a 16ms stagger (S22)
   const [opening, setOpening] = useState(true);
   useEffect(() => {
@@ -98,17 +112,19 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [active, setActive] = useState(0);
   const lastInput = useRef<'key' | 'mouse'>('key');
+  // Which list the assistive tech reads while the caret stays in the text (a11y #8).
+  useMenuA11y(view.dom, 'emp-slash-options', active);
   const listRef = useRef<HTMLDivElement>(null);
   const lastMatchLen = useRef(0);
   const reqId = useRef(0);
 
-  // Remote lists (linked database / move to).
+  // Remote lists (linked database / move to / an existing spreadsheet).
   useEffect(() => {
-    if (sub !== 'linkedDb' && sub !== 'moveTo') return;
+    if (!REMOTE.includes(sub) || sub === 'template') return;
     const id = ++reqId.current;
     const t = setTimeout(() => {
       void api.search
-        .query({ q: query, filters: { type: sub === 'linkedDb' ? ['database'] : ['page'] }, limit: 12, reqId: id })
+        .query({ q: query, filters: { type: sub === 'linkedDb' ? ['database'] : sub === 'sheet' ? ['sheet'] : ['page'] }, limit: 12, reqId: id })
         .then((res) => {
           if (res.reqId === reqId.current) setHits(res.hits);
         })
@@ -137,7 +153,7 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
         .map(({ t, r }) => ({
           key: t.key,
           title: t.label,
-          icon: <t.icon size={18} strokeWidth={1.75} />,
+          icon: <t.icon size={16} strokeWidth={1.75} />,
           group: 'Turn into',
           indices: r!.indices,
           shortcut: t.shortcut,
@@ -157,13 +173,47 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
           key: i.id,
           title: i.title,
           icon: <Tile swatch={i.swatch} />,
-          group: i.swatch?.kind === 'text' ? 'Text colour' : 'Background',
+          group: i.swatch?.kind === 'text' ? 'Text color' : 'Background',
           indices: r!.indices,
           run: () => run(() => i.run?.(editor)),
         }));
     }
+    if (sub === 'template') {
+      const own = new Set(templates.filter((t) => !t.builtin).map((t) => t.title.trim().toLowerCase()));
+      return templates
+        .filter((t) => (t.kind === 'doc' || t.kind === 'dashboard') && (!t.builtin || !own.has(t.title.trim().toLowerCase())))
+        .map((t) => ({ t, r: fuzzyItem(q, t.title) }))
+        .filter((x) => x.r)
+        .map(({ t, r }) => ({ key: t.id, title: t.title, icon: pageGlyph(t.icon), group: t.builtin ? 'Built in' : 'Your templates', indices: r!.indices, run: () => run(() => insertTemplate(editor, t.id), 'template') }));
+    }
+    if (sub === 'sheet') {
+      // A new spreadsheet first, then the ones the person already has (SH-31).
+      const made = fuzzyItem(q, 'New spreadsheet', ['create', 'blank']);
+      const fresh: Row[] =
+        !q || made
+          ? [{ key: 'sheet:new', title: 'New spreadsheet', description: 'A new spreadsheet, shown in this page.', icon: <Plus size={16} strokeWidth={1.75} />, group: 'Create', indices: made?.indices ?? [], run: () => run(() => insertSpreadsheet(editor), 'sheet') }]
+          : [];
+      const byId = useTree.getState().byId;
+      const have = hits.filter((h) => h.kind === 'sheet' && !byId.get(h.id)?.flags.template);
+      return [
+        ...fresh,
+        ...have.map((h) => ({
+          key: h.id,
+          title: h.title || 'Untitled spreadsheet',
+          description: h.path.length ? h.path.join(' / ') : undefined,
+          icon: pageGlyph(h.icon, 'sheet'),
+          group: 'Your spreadsheets',
+          indices: [],
+          run: () => run(() => insertExistingSpreadsheet(editor, h.id), 'sheet'),
+        })),
+      ];
+    }
     if (sub === 'linkedDb' || sub === 'moveTo') {
-      return hits.map((h) => ({
+      // "Move to" never offers this page or a template (ED-29).
+      const here = editorContext(editor).ownerId;
+      const byId = useTree.getState().byId;
+      const list = sub === 'moveTo' ? hits.filter((h) => h.id !== here && !byId.get(h.id)?.flags.template) : hits;
+      return list.map((h) => ({
         key: h.id,
         title: h.title || 'Untitled',
         description: h.path.length ? h.path.join(' / ') : undefined,
@@ -182,7 +232,7 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
     }
     const recent = slashRecent();
     const scored = SLASH_ITEMS.map((item) => {
-      if (!q && item.searchOnly) return null;
+      if ((!q && item.searchOnly) || (item.when && !item.when(editor))) return null;
       const r = fuzzyItem(q, item.title, [...(item.aliases ?? []), ...(item.keywords ?? [])]);
       return r ? { item, r } : null;
     }).filter((x): x is { item: SlashItem; r: NonNullable<ReturnType<typeof fuzzyItem>> } => !!x);
@@ -190,7 +240,8 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
       key: `${group}:${item.id}`,
       title: item.title,
       description: item.description,
-      icon: item.swatch ? <Tile swatch={item.swatch} /> : <item.icon size={18} strokeWidth={1.75} />,
+      hint: item.hint,
+      icon: item.swatch ? <Tile swatch={item.swatch} /> : <item.icon size={16} strokeWidth={1.75} />,
       group,
       indices,
       shortcut: item.shortcut,
@@ -213,8 +264,23 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
       return out;
     }
     const recentBoost = (id: string) => (recent.includes(id) ? 12 - recent.indexOf(id) * 2 : 0);
+    // An exact name beats a prefix, a prefix beats a fuzzy match; recent use only orders within a tier
+    // ("/table" is Table, not a recently used Table of contents).
+    const ql = q.toLowerCase();
+    const tier = (item: SlashItem) => {
+      const names = [item.title, ...(item.aliases ?? [])].map((n) => n.toLowerCase());
+      if (names.some((n) => n === ql)) return 0;
+      if (names.some((n) => n.startsWith(ql) || n.split(/\s+/).some((w) => w.startsWith(ql)))) return 1;
+      return 2;
+    };
     return scored
-      .sort((a, b) => b.r.score + recentBoost(b.item.id) - (a.r.score + recentBoost(a.item.id)))
+      // Search-only items (colours, layout variants, block actions) need a word that starts with the query: "/db"
+      // must not list "Default background" next to the databases.
+      .filter((x) => !x.item.searchOnly || tier(x.item) < 2)
+      // Letters scattered over a word ("ta" in Quote) help with a typo, not next to names that really match.
+      .filter((x, _i, all) => tier(x.item) < 2 || x.item.title.toLowerCase().includes(ql) || !all.some((y) => tier(y.item) < 2))
+      // What fits this very line ("/task") leads its tier; then the everyday blocks come first ("/col" is Columns before Color).
+      .sort((a, b) => tier(a.item) - tier(b.item) || Number(!!b.item.when) - Number(!!a.item.when) || Number(!!a.item.searchOnly) - Number(!!b.item.searchOnly) || b.r.score + recentBoost(b.item.id) - (a.r.score + recentBoost(a.item.id)))
       .slice(0, 24)
       .map(({ item, r }) => toRow(item, r.indices, 'Best matches'));
   }, [query, sub, hits, editor, run, state, view]);
@@ -225,7 +291,7 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
       lastMatchLen.current = query.length;
       return;
     }
-    if (sub === 'linkedDb' || sub === 'moveTo') return;
+    if (REMOTE.includes(sub)) return;
     if (query.length - lastMatchLen.current >= 3 || (query.endsWith(' ') && query.length > lastMatchLen.current)) closeSuggest(view);
   }, [rows.length, query, view, sub]);
 
@@ -289,26 +355,26 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
   }, [view, state.from]);
 
   let lastGroup = '';
-  const title = sub === 'turnInto' ? 'Turn into' : sub === 'color' ? 'Color' : sub === 'linkedDb' ? 'Link a database' : sub === 'moveTo' ? 'Move to' : null;
+  const title = sub === 'turnInto' ? 'Turn into' : sub === 'color' ? 'Color' : sub === 'linkedDb' ? 'Link a database' : sub === 'moveTo' ? 'Move to' : sub === 'sheet' ? 'Spreadsheet' : sub === 'template' ? 'Template' : null;
   return (
-    <Floating open anchor={anchor} context={view.dom} passive className="emp-slash" role="listbox" ariaLabel="Insert block" maxHeight={420}>
+    <Floating open anchor={anchor} context={view.dom} passive className="emp-slash" role="presentation" ariaLabel="Insert block" maxHeight={490}>
       {title ? (
         <div className="emp-slash-sub">
           <button type="button" className="emp-slash-back" onMouseDown={(e) => e.preventDefault()} onClick={() => setSub(null)} aria-label="Back">
             <ArrowLeft size={14} />
           </button>
           <span>{title}</span>
-          {sub === 'linkedDb' || sub === 'moveTo' ? (
+          {REMOTE.includes(sub) ? (
             <span className="emp-slash-sub-hint">
               <Search size={12} /> {query ? `“${query}”` : 'Type to search'}
             </span>
           ) : null}
         </div>
       ) : null}
-      <div className="emp-slash-list" ref={listRef} data-opening={opening ? '' : undefined} data-sub={sub ?? undefined} key={sub ?? 'root'} onMouseMove={() => (lastInput.current = 'mouse')}>
+      <div id="emp-slash-options" className="emp-slash-list" role="listbox" aria-label="Insert" ref={listRef} data-opening={opening ? '' : undefined} data-sub={sub ?? undefined} key={sub ?? 'root'} onMouseMove={() => (lastInput.current = 'mouse')}>
         <GlideHighlight selector='[aria-selected="true"]' tone="ghost" attributes={['aria-selected']} />
         {rows.length === 0 ? (
-          <div className="emp-slash-empty">{sub === 'linkedDb' ? 'No databases found' : sub === 'moveTo' ? 'No pages found' : 'No results'}</div>
+          <div className="emp-slash-empty">{sub === 'linkedDb' ? 'No databases found' : sub === 'moveTo' ? 'No pages found' : sub === 'sheet' ? 'No spreadsheets found' : sub === 'template' ? 'No templates found' : 'No results'}</div>
         ) : (
           rows.map((r, i) => {
             const header = r.group !== lastGroup ? r.group : null;
@@ -317,6 +383,7 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
               <Fragment key={r.key}>
                 {header ? <div className="emp-menu-header emp-slash-header" style={{ '--i': Math.min(i, 12) } as CSSProperties}>{header}</div> : null}
                 <div
+                  id={`emp-slash-options-${i}`}
                   role="option"
                   aria-selected={i === active}
                   data-index={i}
@@ -326,37 +393,24 @@ export function SlashMenu({ editor, state }: { editor: Editor; state: SuggestSta
                   onMouseEnter={() => lastInput.current === 'mouse' && setActive(i)}
                   onClick={() => r.run()}
                 >
-                  {r.icon && (r.icon as { type?: unknown }).type === Tile ? r.icon : <Tile>{r.icon}</Tile>}
-                  <span className="emp-slash-text">
-                    <span className="emp-slash-title">
-                      <Highlighted text={r.title} indices={r.indices} />
-                    </span>
-                    {r.description ? <span className="emp-slash-desc">{r.description}</span> : null}
+                  {r.icon && (r.icon as { type?: unknown }).type === Tile ? r.icon : <span className="emp-slash-glyph">{r.icon}</span>}
+                  <span className="emp-slash-title">
+                    <Highlighted text={r.title} indices={r.indices} />
                   </span>
-                  {r.active ? <span className="emp-slash-check">Current</span> : null}
-                  {i === active ? (
-                    <CornerDownLeft className="emp-slash-enter" size={13} />
-                  ) : r.shortcut ? (
-                    <Kbd keys={r.shortcut} size="xs" className="emp-slash-kbd" />
-                  ) : null}
+                  {r.active ? <span className="emp-slash-hint">Current</span> : r.hint ? <span className="emp-slash-hint">{r.hint}</span> : null}
                 </div>
               </Fragment>
             );
           })
         )}
       </div>
-      <div className="emp-slash-foot">
-        <span>
-          <Kbd keys="arrowup" size="xs" />
-          <Kbd keys="arrowdown" size="xs" /> navigate
-        </span>
-        <span>
-          <Kbd keys="enter" size="xs" /> insert
-        </span>
-        <span>
-          <Kbd keys="esc" size="xs" /> close
-        </span>
-      </div>
+      {/* What the highlighted choice is, and its key: one sentence instead of one under every row. */}
+      {rows[active]?.description || rows[active]?.shortcut ? (
+        <div className="emp-slash-foot">
+          <span className="emp-slash-desc">{rows[active].description}</span>
+          {rows[active].shortcut ? <Kbd keys={rows[active].shortcut} size="xs" className="emp-slash-kbd" /> : null}
+        </div>
+      ) : null}
     </Floating>
   );
 }

@@ -333,6 +333,21 @@ pub struct PlanRow {
     pub balances: BTreeMap<String, Decimal>,
     /// Payments by name.
     pub payments: BTreeMap<String, Decimal>,
+    /// Every balance together (the planner's comparison chart, summed exactly here rather than in floats on screen).
+    #[serde(default)]
+    pub total: Decimal,
+}
+
+impl PlanRow {
+    fn of(r: ScheduleRow) -> Self {
+        let total = r.balances.values().copied().sum();
+        Self {
+            month: r.month,
+            balances: r.balances,
+            payments: r.payments,
+            total,
+        }
+    }
 }
 
 /// `finance_debt_plan` response.
@@ -387,15 +402,7 @@ pub fn plan(req: &DebtPlanRequest) -> Result<DebtPlanResponse> {
                 .max(Decimal::ZERO),
         });
         if s == req.strategy {
-            schedule = sim
-                .schedule
-                .into_iter()
-                .map(|r| PlanRow {
-                    month: r.month,
-                    balances: r.balances,
-                    payments: r.payments,
-                })
-                .collect();
+            schedule = sim.schedule.into_iter().map(PlanRow::of).collect();
         }
     }
     strategies.push(StrategySummary {
@@ -406,15 +413,7 @@ pub fn plan(req: &DebtPlanRequest) -> Result<DebtPlanResponse> {
         interest_saved_vs_min: Decimal::ZERO,
     });
     if req.strategy == Strategy::MinimumsOnly {
-        schedule = baseline
-            .schedule
-            .into_iter()
-            .map(|r| PlanRow {
-                month: r.month,
-                balances: r.balances,
-                payments: r.payments,
-            })
-            .collect();
+        schedule = baseline.schedule.into_iter().map(PlanRow::of).collect();
     }
     Ok(DebtPlanResponse {
         strategies,

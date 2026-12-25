@@ -1,6 +1,6 @@
 /**
- * Doc page route entry (§6.1, §7): cover, icon, title, backlinks, the block editor, find & replace, page history and
- * conflict handling. Keeps the doc in sync with `page:changed` and flushes autosave on route change.
+ * Doc page route entry (§6.1, §7): cover, icon, title, the block editor, the pages that link here, find & replace, page
+ * history and conflict handling. Keeps the doc in sync with `page:changed` and flushes autosave on route change.
  *
  *   <PageView pageId="…" blockId?="…" />     // blockId scrolls to and flashes that block
  */
@@ -12,30 +12,37 @@ import { FileWarning, RotateCcw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasCode, listen } from '@/backend';
 import type { Cover, Id, PageFlags, PageGetResult, PageMeta, TipTapDoc } from '@/backend/types';
+import { countPage, countSentence, editorOpened } from './lib/wordCount';
 import { registerCommands } from '@/app/commands';
 import { navigate } from '@/app/router';
 import { cn } from '@/lib/cn';
 import { isMac, shortcutLabel } from '@/lib/platform';
 import { notify } from '@/stores/toasts';
+import { useWorkspace } from '@/stores/workspace';
+import { useDesktopDrop } from '@/features/shell/ImportDialog';
 import { useTree } from '@/stores/tree';
+import { useNav } from '@/stores/nav';
 import { useUi } from '@/stores/ui';
 import { Banner } from '@/ui/Banner';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { Skeleton, useSkeletonDelay } from '@/ui/Skeleton';
-import { spring } from '@/ui/motion/tokens';
 import '@/styles/editor.css';
 import { Editor } from './Editor';
 import { existingSaver } from './useDocSave';
-import { REMOTE_META, type ConflictInfo, type DocSaver, type SaverSnapshot } from './useDocSave';
+import { registerFlush } from '@/app/boot';
+import { claimFocus } from './lib/claimFocus';
+import { REMOTE_META, type DocSaver, type SaverSnapshot } from './useDocSave';
 import { findBlockById, makeContainer, revealPos, toggleAll } from './lib/blocks';
 import { insertBlocksSlice, insertImageFiles } from './extensions/clipboard';
 import { internalHref } from './lib/links';
 import { normaliseDocJson } from './lib/normalize';
 import { rememberPage } from './lib/pageInfo';
 import { scrollToBlock } from './nodeviews/dom';
-import { ConflictSheet } from './page/ConflictSheet';
+import { Backlinks } from './page/Backlinks';
 import { FindBar } from './page/FindBar';
+import { addToTasks, currentLine, hasTasks } from './lib/blockTasks';
+import { insertCommands } from './menus/insertCommands';
 import { HistoryDrawer } from './page/HistoryDrawer';
 import { PageHeader } from './page/PageHeader';
 
@@ -72,6 +79,33 @@ function textOf(editor: TEditor, blockId: string): string {
   return b ? b.content.textContent.trim().slice(0, 200) : '';
 }
 
+/**
+ * Ticks the to-do `blockId` in the editor's own document, as the app just did in the saved one (Getting Started): not
+ * an undo step and not an edit to save. Does nothing when the block is gone, is not a to-do or is ticked already.
+ */
+function tickTodo(editor: TEditor, blockId: string): void {
+  const b = findBlockById(editor.state.doc, blockId);
+  if (!b || b.content.type.name !== 'todoItem' || b.content.attrs.checked === true) return;
+  const tr = editor.state.tr.setNodeMarkup(b.contentPos, undefined, { ...b.content.attrs, checked: true });
+  editor.view.dispatch(tr.setMeta(REMOTE_META, true).setMeta('addToHistory', false));
+}
+
+/** At most one block, no text and nothing but paragraphs: what a new page holds before anything is written. */
+function isBlankDoc(doc: TipTapDoc | null | undefined): boolean {
+  if (!doc) return true;
+  let blocks = 0;
+  let blank = true;
+  const walk = (n: { type?: string; text?: string; content?: unknown[] }) => {
+    if (!blank) return;
+    if (n.type === 'blockContainer') blocks++;
+    if (n.type === 'text' && (n.text ?? '').trim()) blank = false;
+    if (n.type && !['doc', 'blockGroup', 'blockContainer', 'paragraph', 'text', 'hardBreak'].includes(n.type)) blank = false;
+    for (const c of (n.content ?? []) as (typeof n)[]) walk(c);
+  };
+  walk(doc as unknown as { type?: string; content?: unknown[] });
+  return blank && blocks <= 1;
+}
+
 export default function PageView({ pageId, blockId }: PageViewProps) {
   const { data, error, loading, reload } = usePage(pageId);
   const treeMeta = useTree((s) => s.byId.get(pageId));
@@ -85,12 +119,9 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
   const [status, setStatus] = useState<SaverSnapshot | null>(null);
   const [find, setFindOpen] = useState<{ replace: boolean; token: number } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  // Keyed by page so navigating resets it without an effect.
-  const [backlinks, setBacklinks] = useState<{ id: Id; open: boolean }>({ id: pageId, open: false });
-  const backlinksOpen = backlinks.id === pageId && backlinks.open;
-  const [conflict, setConflict] = useState<ConflictInfo | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const wsDefaults = useWorkspace((s) => s.workspace?.defaults);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const showSkeleton = useSkeletonDelay(loading && !data);
 
@@ -113,17 +144,77 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     },
     [pageId],
   );
-  const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The title saves 300 ms after the last key; leaving the page, the window closing or a lock saves it at once.
+  const titlePending = useRef<{ timer: ReturnType<typeof setTimeout>; run: () => void } | null>(null);
   const onTitle = useCallback(
     (title: string) => {
-      if (titleTimer.current) clearTimeout(titleTimer.current);
-      titleTimer.current = setTimeout(() => patchMeta({ title }), 300);
+      if (titlePending.current) clearTimeout(titlePending.current.timer);
+      const run = () => {
+        titlePending.current = null;
+        patchMeta({ title });
+      };
+      titlePending.current = { timer: setTimeout(run, 300), run };
     },
     [patchMeta],
   );
-  useEffect(() => () => {
-    if (titleTimer.current) clearTimeout(titleTimer.current);
+  const flushTitle = useCallback(() => {
+    const p = titlePending.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    p.run();
   }, []);
+  useEffect(() => {
+    const off = registerFlush(flushTitle);
+    return () => {
+      off();
+      flushTitle();
+    };
+  }, [pageId, flushTitle]);
+
+  // ── a page left blank goes away (ED-29): a document made moments ago (Ctrl+N, New) and left with no title, text,
+  // icon, cover or sub-pages, and that no other document links to, is removed when you go elsewhere, so the sidebar
+  // doesn't fill up with "Untitled".
+  const latest = useRef<{ meta: PageMeta | null; editor: TEditor | null; readOnly: boolean }>({ meta: null, editor: null, readOnly: true });
+  latest.current = { meta, editor, readOnly };
+  useEffect(() => {
+    const id = pageId;
+    return () => {
+      const { meta: m, editor: ed, readOnly: ro } = latest.current;
+      const pendingTitle = titlePending.current !== null;
+      setTimeout(() => {
+        if (!m || m.id !== id || ro || pendingTitle) return;
+        const fresh = useTree.getState().byId.get(id) ?? m;
+        const blankMeta =
+          fresh.kind === 'doc' &&
+          !fresh.title &&
+          !fresh.icon &&
+          !fresh.cover &&
+          !fresh.hasChildren &&
+          !fresh.appInstanceId &&
+          !fresh.deletedAt &&
+          !fresh.flags.project &&
+          !fresh.flags.template &&
+          Date.now() - fresh.createdAt < 30 * 60_000;
+        if (!blankMeta) return;
+        // Still on screen (the same page reopened, or in the side peek): keep it.
+        const shown = (r: { t: string; id?: string } | null) => !!r && r.t === 'page' && r.id === id;
+        if (shown(useNav.getState().route) || shown(useUi.getState().peek)) return;
+        // The editor's own document when it is still alive; the saved one when the page was left before it loaded.
+        const docNow = ed && !ed.isDestroyed ? Promise.resolve(ed.getJSON() as TipTapDoc) : api.page.get({ id }).then((r) => r.doc);
+        void docNow
+          .then(async (doc) => {
+            if (!isBlankDoc(doc)) return;
+            // A page another document points at (a `/page` sub-page block, a mention) stays: removing it would leave
+            // that link opening "This page doesn't exist".
+            const links = await api.page.backlinks({ id });
+            if (links.length) return;
+            await api.page.delete({ ids: [id] });
+            await api.page.purge({ ids: [id] });
+          })
+          .catch(() => undefined);
+      }, 0);
+    };
+  }, [pageId]);
 
   // ── remote changes
   useEffect(() => {
@@ -131,6 +222,16 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
       if (e.id !== pageId || e.docRev === undefined) return;
       const saver = saverRef.current;
       if (!editor || !saver) return;
+      // The app ticked a Getting Started to-do (r4-sh-gsconflict): tick it here too, at once and outside undo history,
+      // so typing on the page never meets a conflict. At the tick's base this copy is now the tick's rev plus any
+      // unsaved typing; otherwise the backend saves the next version on top of the tick.
+      if (e.byApp && !editor.isDestroyed) {
+        tickTodo(editor, e.byApp.tickedBlockId);
+        if (!saver.saving && saver.rev === e.byApp.baseRev) {
+          saver.setRev(e.docRev);
+          return;
+        }
+      }
       if (saver.saving || e.docRev <= saver.rev) return;
       if (saver.isDirty) return; // the next save will surface a conflict
       void api.page.get({ id: pageId }).then((res) => {
@@ -148,26 +249,27 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     });
   }, [pageId, editor]);
 
-  // ── files dropped from the OS in the desktop app (file:dropped → ui.droppedFiles)
-  const dropped = useUi((s) => s.droppedFiles);
-  useEffect(() => {
-    if (!dropped || !editor || readOnly || !meta) return;
-    useUi.getState().setDroppedFiles(null);
-    void (async () => {
-      try {
-        const job = await api.asset.importGrants({ grantIds: dropped.grants.map((g) => g.grantId), workspaceId: meta.workspaceId });
-        const assets = await job.result;
-        const at = editor.view.posAtCoords({ left: dropped.x, top: dropped.y })?.pos;
-        if (at != null) editor.commands.setTextSelection(at);
-        const nodes = assets.map((a) =>
-          makeContainer(editor.schema, a.mime.startsWith('image/') ? editor.schema.nodes.image.create({ assetId: a.id, width: null, align: 'center', caption: '', pendingUrl: null }) : editor.schema.nodes.file.create({ assetId: a.id })),
-        );
-        insertBlocksSlice(editor.view, new Slice(Fragment.from(nodes), 0, 0));
-      } catch (e) {
-        notify.fromError(e, "Couldn't add those files");
-      }
-    })();
-  }, [dropped, editor, readOnly, meta]);
+  // ── files dropped from the OS onto the page in the desktop app (file:dropped, routed by the Import dialog)
+  useDesktopDrop(
+    rootRef,
+    editor && !readOnly && meta
+      ? (grants, at) =>
+          void (async () => {
+            try {
+              const job = await api.asset.importGrants({ grantIds: grants.map((g) => g.grantId), workspaceId: meta.workspaceId });
+              const assets = await job.result;
+              const pos = editor.view.posAtCoords({ left: at.x, top: at.y })?.pos;
+              if (pos != null) editor.commands.setTextSelection(pos);
+              const nodes = assets.map((a) =>
+                makeContainer(editor.schema, a.mime.startsWith('image/') ? editor.schema.nodes.image.create({ assetId: a.id, width: null, align: 'center', caption: '', pendingUrl: null }) : editor.schema.nodes.file.create({ assetId: a.id })),
+              );
+              insertBlocksSlice(editor.view, new Slice(Fragment.from(nodes), 0, 0));
+            } catch (e) {
+              notify.fromError(e, "Couldn’t add those files");
+            }
+          })()
+      : null,
+  );
 
   // ── very large documents (§7.11): suggest splitting
   const large = useMemo(() => (data?.doc ? JSON.stringify(data.doc).length > 2 * 1024 * 1024 : false), [data?.doc]);
@@ -186,9 +288,13 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
   }, [editor, blockId]);
 
   // ── focus: empty pages focus the title, otherwise nothing steals focus
+  // A page made a moment ago holds on to the focus briefly: the sidebar's New menu hands it back to its button once
+  // its exit animation ends, which can be after this (DB-20).
   useEffect(() => {
     if (!data || !editor || readOnly) return;
-    if (!data.meta.title && (data.doc?.content?.[0]?.content?.length ?? 0) <= 1 && !blockId) titleRef.current?.focus();
+    if (data.meta.title || (data.doc?.content?.[0]?.content?.length ?? 0) > 1 || blockId || !titleRef.current) return;
+    if (Date.now() - data.meta.createdAt < 15_000) return claimFocus(titleRef.current);
+    titleRef.current.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, data?.meta.id]);
 
@@ -219,7 +325,7 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
         saverRef.current?.setRev(res.newSourceRev);
         notify.success(`Moved to “${res.meta.title || 'Untitled'}”`, { action: { label: 'Open', onClick: () => navigate({ t: 'page', id: res.meta.id }) } });
       } catch (e) {
-        notify.fromError(e, "Couldn't turn that into a page");
+        notify.fromError(e, "Couldn’t turn that into a page");
       }
     },
     [editor, pageId],
@@ -247,25 +353,51 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [hooks]);
 
-  // Palette commands while a page is open.
+  // Palette commands while a page is open. Registered once per page: what they need is read when they run.
+  const now = useRef({ hooks, patchMeta, flags: meta?.flags, defaults: wsDefaults, editor });
+  now.current = { hooks, patchMeta, flags: meta?.flags, defaults: wsDefaults, editor };
   useEffect(() => {
+    const page = { section: 'Page', scope: 'doc' as const, searchOnly: true };
+    const open = () => !now.current.flags?.locked;
+    const click = (sel: string) => rootRef.current?.querySelector<HTMLElement>(sel)?.click();
     return registerCommands([
-      { id: 'page.find', title: 'Find in page', section: 'Page', icon: 'search', shortcut: 'mod+f', run: () => hooks.find(false) },
-      { id: 'page.findReplace', title: 'Find and replace', section: 'Page', icon: 'replace', shortcut: 'mod+alt+f', run: () => hooks.find(true) },
-      { id: 'page.history', title: 'Page history', section: 'Page', icon: 'history', keywords: ['versions', 'restore', 'undo'], run: () => setHistoryOpen(true) },
-      { id: 'page.saveVersion', title: 'Save a version of this page', section: 'Page', icon: 'save', keywords: ['snapshot', 'version'], run: () => setHistoryOpen(true) },
-      { id: 'page.font.sans', title: 'Page font: Default', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'sans' } }) },
-      { id: 'page.font.serif', title: 'Page font: Serif', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'serif' } }) },
-      { id: 'page.font.mono', title: 'Page font: Mono', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'mono' } }) },
-      { id: 'page.fullWidth', title: 'Toggle full width', section: 'Page', icon: 'move-horizontal', run: () => patchMeta({ flags: { fullWidth: !meta?.flags.fullWidth } }) },
-      { id: 'page.smallText', title: 'Toggle small text', section: 'Page', icon: 'a-large-small', run: () => patchMeta({ flags: { smallText: !meta?.flags.smallText } }) },
-      { id: 'page.lock', title: meta?.flags.locked ? 'Unlock page' : 'Lock page', section: 'Page', icon: 'lock', run: () => patchMeta({ flags: { locked: !meta?.flags.locked } }) },
-      { id: 'page.toggleAll', title: 'Expand or collapse all toggles', section: 'Page', icon: 'chevrons-up-down', shortcut: 'mod+alt+t', run: () => void (editor && toggleAll(editor.state, (tr) => editor.view.dispatch(tr))) },
+      { ...page, id: 'page.find', title: 'Find in page', icon: 'search', shortcut: 'mod+f', searchOnly: false, run: () => now.current.hooks.find(false) },
+      { ...page, id: 'page.findReplace', title: 'Find and replace', icon: 'replace', shortcut: 'mod+alt+f', keywords: ['change', 'substitute'], run: () => now.current.hooks.find(true) },
+      { ...page, id: 'page.wordCount', title: 'Word count', icon: 'sigma', scope: ['doc', 'row'], keywords: ['count words', 'characters', 'length', 'reading time', 'how long'], run: () => void countPage(pageId).then((c) => notify.info(countSentence(c), { id: 'word-count' })).catch((e) => notify.fromError(e, 'Couldn’t count the words')) },
+      { ...page, id: 'page.history', title: 'Page history', icon: 'history', keywords: ['versions', 'restore', 'undo'], searchOnly: false, run: () => setHistoryOpen(true) },
+      { ...page, id: 'page.saveVersion', title: 'Save a version of this page', icon: 'save', keywords: ['snapshot', 'version'], run: () => setHistoryOpen(true) },
+      { ...page, id: 'page.rename', title: 'Rename this page', icon: 'pencil', keywords: ['title', 'name'], when: open, run: () => (titleRef.current?.focus(), titleRef.current?.select()) },
+      { ...page, id: 'page.icon', title: 'Page icon', icon: 'shapes', keywords: ['add icon', 'change icon', 'remove icon', 'emoji'], when: open, run: () => click('.emp-page-head button.emp-page-icon, [data-add-icon]') },
+      { ...page, id: 'page.cover', title: 'Page cover', icon: 'image', keywords: ['add cover', 'header image', 'banner', 'picture'], when: open, run: () => click('.emp-cover-actions button, [data-add-cover]') },
+      { ...page, id: 'page.font.sans', title: 'Page font: Default', icon: 'type', run: () => now.current.patchMeta({ flags: { font: 'sans' } }) },
+      { ...page, id: 'page.font.serif', title: 'Page font: Serif', icon: 'type', run: () => now.current.patchMeta({ flags: { font: 'serif' } }) },
+      { ...page, id: 'page.font.mono', title: 'Page font: Mono', icon: 'type', run: () => now.current.patchMeta({ flags: { font: 'mono' } }) },
+      // These two stand in front of the general ones: a page without a setting of its own follows the workspace's.
+      { ...page, id: 'page.fullWidth', title: 'Full width on or off', icon: 'move-horizontal', keywords: ['wide', 'wider', 'page width', 'margins'], run: () => now.current.patchMeta({ flags: { fullWidth: !(now.current.flags?.fullWidth ?? now.current.defaults?.fullWidth) } }) },
+      { ...page, id: 'page.smallText', title: 'Small text on or off', icon: 'a-large-small', keywords: ['smaller text', 'font size'], run: () => now.current.patchMeta({ flags: { smallText: !(now.current.flags?.smallText ?? now.current.defaults?.smallText) } }) },
+      { ...page, id: 'page.toggleAll', title: 'Expand or collapse all toggles', icon: 'chevrons-up-down', shortcut: 'mod+alt+t', keywords: ['fold', 'unfold'], run: () => now.current.editor && toggleAll(now.current.editor.state, (tr) => now.current.editor?.view.dispatch(tr)) },
+      {
+        ...page,
+        id: 'page.addToTasks',
+        title: 'Add this line to Tasks',
+        icon: 'list-todo',
+        keywords: ['task', 'todo', 'to-do', 'make a task', 'action point'],
+        when: () => open() && hasTasks(),
+        run: () => {
+          const e = now.current.editor;
+          const line = e && currentLine(e);
+          if (e && line) void addToTasks(e, [line]);
+          else notify.info('Click in the line first', { description: 'The line the cursor is in becomes the task.' });
+        },
+      },
+      ...insertCommands(() => (open() ? now.current.editor : null)),
     ]);
-  }, [hooks, patchMeta, meta?.flags.fullWidth, meta?.flags.smallText, meta?.flags.locked, editor]);
+  }, [pageId]);
 
   // Flush when leaving the page.
   useEffect(() => () => void saverRef.current?.flush(), [pageId]);
+
+  useEffect(() => (editor ? editorOpened(pageId, editor) : undefined), [pageId, editor]);
 
   const onReady = useCallback((ed: TEditor, saver: DocSaver | null) => {
     setEditor(ed);
@@ -323,18 +455,24 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     );
   }
 
-  const font = meta.flags.font ?? 'sans';
+  // A page's own style wins; otherwise the workspace's defaults for new pages (Settings) apply.
+  const font = meta.flags.font ?? wsDefaults?.font ?? 'sans';
+  const fullWidth = meta.flags.fullWidth ?? wsDefaults?.fullWidth ?? false;
+  const smallText = meta.flags.smallText ?? wsDefaults?.smallText ?? false;
   return (
     <div
       ref={rootRef}
-      className={cn('emp-page', meta.flags.fullWidth && 'is-full-width', meta.cover && 'has-cover')}
+      className={cn('emp-page', fullWidth && 'is-full-width', meta.cover && 'has-cover')}
       data-font={font}
-      data-small-text={meta.flags.smallText ? '' : undefined}
+      data-small-text={smallText ? '' : undefined}
       onMouseDown={(e) => {
         // Clicks in the page margins place the caret on that line (and below the last block, at the end).
         if (!editor || readOnly || e.button !== 0) return;
+        // React bubbles events out of portals (slash, mention and block menus, popovers): only real clicks on the page
+        // itself count, otherwise the menu would lose its click.
+        if (!(e.currentTarget as HTMLElement).contains(e.target as Node)) return;
         const t = e.target as HTMLElement;
-        if (t.closest('.ProseMirror, .emp-page-head, .emp-cover, .emp-find, button, input, textarea, a, [role="dialog"], .emp-editor-tail')) return;
+        if (t.closest('.ProseMirror, .emp-page-head, .emp-cover, .emp-find, button, input, textarea, a, [role="dialog"], [role="menu"], [role="listbox"], .emp-editor-tail')) return;
         const r = editor.view.dom.getBoundingClientRect();
         if (e.clientY < r.top) return;
         e.preventDefault();
@@ -388,7 +526,7 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
                   useTree.getState().upsert(restored);
                   await reload();
                 } catch (e) {
-                  notify.fromError(e, "Couldn't restore the page");
+                  notify.fromError(e, "Couldn’t restore the page");
                 }
               }}
             >
@@ -413,14 +551,10 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
         onTitleExit={focusEditorStart}
         onIcon={(emoji) => patchMeta({ icon: emoji ? { t: 'emoji', v: emoji } : null })}
         onCover={(cover) => patchMeta({ cover })}
-        onFlags={(flags) => patchMeta({ flags })}
-        onHistory={() => setHistoryOpen(true)}
-        backlinksOpen={backlinksOpen}
-        onBacklinksOpen={(open) => setBacklinks({ id: pageId, open })}
+        onUnlock={meta.flags.locked && !meta.deletedAt ? () => patchMeta({ flags: { locked: false } }) : undefined}
+        onConflict={() => saverRef.current?.askAgain()}
       />
-      {/* FLIPs (transform only) when the backlinks list above opens/closes; layoutDependency keeps every other render
-          measurement-free. */}
-      <m.div className="emp-page-column emp-page-body" layout="position" layoutDependency={backlinksOpen} transition={spring.morph}>
+      <div className="emp-page-column emp-page-body">
         <Editor
           key={pageId}
           ownerId={pageId}
@@ -430,15 +564,15 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
           docRev={data.docRev}
           readOnly={readOnly}
           font={font}
-          smallText={!!meta.flags.smallText}
-          fullWidth={!!meta.flags.fullWidth}
+          smallText={smallText}
+          fullWidth={fullWidth}
           hooks={hooks}
           hoverRoot={rootRef.current}
           onReady={onReady}
           onStatus={setStatus}
-          onConflict={setConflict}
         />
-      </m.div>
+      </div>
+      <Backlinks pageId={pageId} />
       <AnimatePresence>
         {dragOver ? (
           <m.div className="emp-drop-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
@@ -458,19 +592,6 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
           saverRef.current?.setRev(rev);
           editor.chain().setMeta(REMOTE_META, true).setContent(doc, { emitUpdate: true }).run();
           cache.delete(pageId);
-        }}
-      />
-      <ConflictSheet
-        open={!!conflict}
-        pageId={pageId}
-        draft={conflict?.draft ?? null}
-        onOpenChange={(o) => !o && setConflict(null)}
-        onResolved={({ doc, rev }) => {
-          setConflict(null);
-          const saver = saverRef.current;
-          saver?.setRev(rev);
-          saver?.discard();
-          if (doc && editor) editor.chain().setMeta(REMOTE_META, true).setMeta('addToHistory', false).setContent(doc, { emitUpdate: true }).run();
         }}
       />
     </div>

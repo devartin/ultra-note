@@ -1,11 +1,12 @@
 /**
- * Page header (§6.1): a 40px ink glyph (docs/DESIGN.md §8; legacy emoji icons render through the emoji map, unmapped
- * ones show nothing), hover controls (Add icon · Add cover · Style · History), the title in `display` style with an
- * "Untitled" placeholder, and the backlinks pill. Icons are picked from the curated Lucide set (IconPicker).
+ * Page header (§6.1, calm plan C9): the page's icon (a glyph, or its picture; legacy emoji icons render through the emoji
+ * map, unmapped ones show nothing), "Add icon" and "Add cover" on hover or focus, and the title with an "Untitled"
+ * placeholder. Everything else about the page is in its "…" menu. Icons are picked from the curated Lucide set.
  */
-import { AlertCircle, Check, CloudOff, History, ImagePlus, Loader2, Shapes, Type, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Cover as CoverT, PageFlags, PageMeta } from '@/backend/types';
+import { AlertCircle, CloudOff, ImagePlus, Loader2, Lock, Shapes } from 'lucide-react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { Cover as CoverT, PageMeta } from '@/backend/types';
+import { BarSlot } from '@/features/shell/barSlot';
 import { PageIcon } from '@/features/shell/PageIcon';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
@@ -13,12 +14,9 @@ import { useTree } from '@/stores/tree';
 import { glyphName, PageGlyph } from '@/ui/icons/Icon';
 import { IconPicker } from '@/ui/IconPicker';
 import { vt, vtStyle } from '@/ui/motion/viewTransition';
-import { Tooltip } from '@/ui/Tooltip';
 import type { SaverSnapshot } from '../useDocSave';
-import { Backlinks } from './Backlinks';
 import { pickFiles, uploadBlob } from '../lib/assets';
 import { Cover } from './Cover';
-import { PageStyle } from './PageStyle';
 
 export interface PageHeaderProps {
   meta: PageMeta;
@@ -29,23 +27,15 @@ export interface PageHeaderProps {
   /** Removing the icon (null). Picking one writes `{ t: 'lucide' }` through the tree store. */
   onIcon: (emoji: string | null) => void;
   onCover: (c: CoverT | null) => void;
-  onFlags: (patch: Partial<PageFlags>) => void;
-  onHistory: () => void;
-  /** Backlinks list expanded — owned by PageView so the body below can FLIP when it changes. */
-  backlinksOpen: boolean;
-  onBacklinksOpen: (open: boolean) => void;
+  /** Set for a page that is locked, and only locked: lets the person edit it again. */
+  onUnlock?: () => void;
+  /** Choose between two versions of the page (the save indicator says it changed somewhere else). */
+  onConflict: () => void;
   titleRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
-function SaveIndicator({ status }: { status: SaverSnapshot | null }) {
-  const [flash, setFlash] = useState(false);
-  const savedAt = status?.savedAt ?? null;
-  useEffect(() => {
-    if (!savedAt) return;
-    setFlash(true);
-    const t = setTimeout(() => setFlash(false), 1800);
-    return () => clearTimeout(t);
-  }, [savedAt]);
+/** Speaks up only when something needs saying: saved work is what "Edited just now" in the top bar already says. */
+function SaveIndicator({ status, onConflict }: { status: SaverSnapshot | null; onConflict: () => void }) {
   const [slow, setSlow] = useState(false);
   const saving = status?.state === 'saving';
   useEffect(() => {
@@ -73,12 +63,10 @@ function SaveIndicator({ status }: { status: SaverSnapshot | null }) {
   );
   else if (s === 'conflict') content = (
     <>
-      <AlertCircle size={12} /> Changed elsewhere
-    </>
-  );
-  else if (flash) content = (
-    <>
-      <Check size={12} /> Saved
+      <AlertCircle size={12} />
+      <button type="button" className="emp-save-ind-ask" onClick={onConflict}>
+        Changed somewhere else. Choose a version
+      </button>
     </>
   );
   return (
@@ -88,12 +76,13 @@ function SaveIndicator({ status }: { status: SaverSnapshot | null }) {
   );
 }
 
-export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIcon, onCover, onFlags, onHistory, backlinksOpen, onBacklinksOpen, titleRef }: PageHeaderProps) {
+export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIcon, onCover, onUnlock, onConflict, titleRef }: PageHeaderProps) {
   const [title, setTitle] = useState(meta.title);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const ref = titleRef ?? localRef;
   const editingRef = useRef(false);
   const [iconOpen, setIconOpen] = useState(false);
+  const main = !!useContext(BarSlot);
 
   useEffect(() => {
     if (!editingRef.current) setTitle(meta.title);
@@ -107,9 +96,17 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
   };
   useLayoutEffect(resize, [title, meta.flags.font, meta.flags.fullWidth]);
   useEffect(() => {
-    const ro = new ResizeObserver(resize);
+    // Next frame: resizing the title inside the callback would re-trigger the observer ("ResizeObserver loop").
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(resize);
+    });
     if (ref.current) ro.observe(ref.current.parentElement ?? ref.current);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -127,7 +124,7 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
       const a = await uploadBlob(meta.workspaceId, f, f.name);
       onCover({ t: 'asset', assetId: a.id, posY: 0.5 });
     } catch (e) {
-      notify.fromError(e, "Couldn't upload that image");
+      notify.fromError(e, "Couldn’t upload that image");
     }
   };
   return (
@@ -143,42 +140,38 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
         ) : null}
         {!readOnly ? (
           <div className="emp-page-controls">
-            {showIcon ? (
-              <button type="button" className="emp-page-ctl" onClick={() => onIcon(null)}>
-                <X size={14} /> Remove icon
-              </button>
-            ) : (
+            {showIcon ? null : (
               <IconPicker onSelect={pickIcon}>
-                <button type="button" className="emp-page-ctl">
+                <button type="button" className="emp-page-ctl" data-add-icon="">
                   <Shapes size={14} /> Add icon
                 </button>
               </IconPicker>
             )}
             {!hasCover ? (
-              <button type="button" className="emp-page-ctl" onClick={() => void addCover()}>
+              <button type="button" className="emp-page-ctl" data-add-cover="" onClick={() => void addCover()}>
                 <ImagePlus size={14} /> Add cover
               </button>
             ) : null}
-            <PageStyle flags={meta.flags} onChange={onFlags}>
-              <button type="button" className="emp-page-ctl">
-                <Type size={14} /> Style
-              </button>
-            </PageStyle>
-            <Tooltip content="Versions and restore">
-              <button type="button" className="emp-page-ctl" onClick={onHistory}>
-                <History size={14} /> History
-              </button>
-            </Tooltip>
             <span className="flex-1" />
-            <SaveIndicator status={status} />
+            <SaveIndicator status={status} onConflict={onConflict} />
           </div>
         ) : (
           <div className="emp-page-controls is-readonly">
-            {meta.flags.locked ? <span className="emp-page-ctl is-static">Locked page</span> : null}
+            {meta.flags.locked ? (
+              <span className="emp-page-ctl is-static">
+                <Lock size={14} aria-hidden /> Locked
+              </span>
+            ) : null}
+            {onUnlock ? (
+              <button type="button" className="emp-page-ctl" onClick={onUnlock}>
+                Unlock
+              </button>
+            ) : null}
             <span className="flex-1" />
-            <SaveIndicator status={status} />
+            <SaveIndicator status={status} onConflict={onConflict} />
           </div>
         )}
+        {main ? <h1 className="sr-only">{title || 'Untitled'}</h1> : null}
         <textarea
           ref={ref}
           className="emp-title"
@@ -213,7 +206,6 @@ export function PageHeader({ meta, readOnly, status, onTitle, onTitleExit, onIco
             }
           }}
         />
-        <Backlinks pageId={meta.id} open={backlinksOpen} onOpenChange={onBacklinksOpen} />
       </div>
     </>
   );

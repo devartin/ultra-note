@@ -1,10 +1,10 @@
 /**
- * Live plan preview (§6.5 right column, a recessed bay): a miniature of the hub — a raised panel that reacts to
+ * What a setup makes, behind "What gets made" on its summary: a miniature of the hub — a raised panel that reacts to
  * answers — then "What gets created": every generated item as a small skeleton slab (the plates the S6 build stage
  * drops in), grouped by kind, with a switch on each optional one so the user can opt out (an opted-out slab sinks into
  * the bay).
  */
-import { AlertTriangle, Bell, Database, Eye, FileText, LayoutDashboard, ListChecks, Repeat, Sheet as SheetIcon, Target, Wand2 } from "lucide-react";
+import { Bell, Database, Eye, FileText, LayoutDashboard, ListChecks, Repeat, Sheet as SheetIcon, Target, Wand2 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 import type { GenerationPlan, GenerationPlanItem, LifeAppManifest } from "@/backend/types";
@@ -22,7 +22,7 @@ const KIND: Record<GenerationPlanItem["kind"], { label: string; icon: typeof Fil
   dashboard: { label: "Dashboards", icon: LayoutDashboard },
   page: { label: "Pages", icon: FileText },
   database: { label: "Databases", icon: Database },
-  sheet: { label: "Workbooks", icon: SheetIcon },
+  sheet: { label: "Spreadsheets", icon: SheetIcon },
   view: { label: "Views", icon: Eye },
   reminder: { label: "Reminders", icon: Bell },
   recurring: { label: "Recurring", icon: Repeat },
@@ -41,9 +41,8 @@ export function PlanPreview({ manifest, plan, answers, disabled, onToggle, curre
   const counts = plan ? describeCounts(plan.counts) : "";
   return (
     <div className="la-preview">
-      <MiniHub manifest={manifest} answers={answers} currency={currency} />
+      <MiniHub manifest={manifest} answers={answers} currency={currency} plan={plan} />
       <div className="la-preview-head">
-        <span className="text-caption text-tertiary">What gets created</span>
         <AnimatePresence mode="wait" initial={false}>
           <m.span key={counts} className="la-preview-counts" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
             {counts || " "}
@@ -84,16 +83,6 @@ export function PlanPreview({ manifest, plan, answers, disabled, onToggle, curre
               </section>
             );
           })}
-          {plan.warnings.length ? (
-            <ul className="flex flex-col gap-1.5 pt-1">
-              {plan.warnings.map((w) => (
-                <li key={w} className="flex items-start gap-2 text-caption text-secondary">
-                  <AlertTriangle size={13} className="mt-px flex-none text-warning-text" aria-hidden />
-                  {w}
-                </li>
-              ))}
-            </ul>
-          ) : null}
         </div>
       )}
     </div>
@@ -101,8 +90,8 @@ export function PlanPreview({ manifest, plan, answers, disabled, onToggle, curre
 }
 
 /** A miniature of the hub that reacts to answers (crossfades over 160 ms). */
-function MiniHub({ manifest, answers, currency }: { manifest: LifeAppManifest; answers: Record<string, unknown>; currency: string }) {
-  const content = miniContent(manifest.id, answers, currency);
+function MiniHub({ manifest, answers, currency, plan }: { manifest: LifeAppManifest; answers: Record<string, unknown>; currency: string; plan: GenerationPlan | null }) {
+  const content = miniContent(manifest, answers, currency, plan);
   return (
     <div className="la-mini panel" style={appVars(manifest.id)}>
       <div className="la-mini-banner" />
@@ -128,7 +117,13 @@ function Kpi({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-function miniContent(appId: string, a: Record<string, unknown>, currency: string): { key: string; node: ReactNode; title?: string } {
+/** The label a step gives an option value ("work" → "Work"), so the preview never shows a raw key. */
+function optionLabel(manifest: LifeAppManifest, stepId: string, value: string): string {
+  return manifest.steps.find((s) => s.id === stepId)?.options?.find((o) => o.value === value)?.label ?? humanValue(value);
+}
+
+function miniContent(manifest: LifeAppManifest, a: Record<string, unknown>, currency: string, plan: GenerationPlan | null): { key: string; node: ReactNode; title?: string } {
+  const appId = manifest.id;
   switch (appId) {
     case "money-hq": {
       const method = String(a.method ?? "fifty_thirty_twenty");
@@ -156,11 +151,19 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
       };
     }
     case "portfolio": {
-      const t = String(a.targets ?? "three_fund");
-      const mix: Record<string, [string, number][]> = { three_fund: [["US", 60], ["Intl", 30], ["Bonds", 10]], sixty_forty: [["Stocks", 60], ["Bonds", 40]], age_based: [["Stocks", 77], ["Bonds", 23]], all_equity: [["US", 70], ["Intl", 20], ["EM", 10]], custom: [] };
-      const rows = mix[t] ?? [];
+      // The targets answer is { preset, age, custom } (the preset is the card picked; age drives "110 − age").
+      const targets = isObj(a.targets) ? a.targets : {};
+      const t = typeof targets.preset === "string" ? targets.preset : typeof a.targets === "string" ? a.targets : "three_fund";
+      const age = typeof targets.age === "number" && targets.age > 0 ? Math.round(targets.age) : 40;
+      const stocks = Math.max(0, Math.min(100, 110 - age));
+      const custom = (Array.isArray(targets.custom) ? targets.custom : [])
+        .filter(isObj)
+        .map((r): [string, number] => [humanValue(String(r.class ?? "other")), Number(r.target) || 0])
+        .filter(([, v]) => v > 0);
+      const mix: Record<string, [string, number][]> = { three_fund: [["US", 60], ["Intl", 30], ["Bonds", 10]], sixty_forty: [["Stocks", 60], ["Bonds", 40]], age_based: [["Stocks", stocks], ["Bonds", 100 - stocks]], all_equity: [["US", 70], ["Intl", 20], ["EM", 10]], custom };
+      const rows = (mix[t] ?? []).filter(([, v]) => v > 0);
       return {
-        key: t,
+        key: `${t}-${rows.map(([k, v]) => `${k}${v}`).join()}`,
         node: (
           <>
             <div className="la-mini-alloc" aria-hidden>
@@ -180,14 +183,18 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
     case "tax-organizer": {
       const j = isObj(a.jurisdiction) ? a.jurisdiction : {};
       const income = Array.isArray(a.income) ? (a.income as string[]) : [];
+      // As many documents as the checklist the plan creates (the same number "What gets created" shows beside it).
+      const docs = plan?.items.find((i) => i.kind === "database" && i.key === "documents")?.count ?? 0;
+      // Only the United States has a deadline pack; elsewhere the organizer keeps the deadlines the person adds.
+      const us = typeof j.country !== "string" || !j.country || j.country.toUpperCase() === "US";
       return {
-        key: `${j.year}-${income.join()}`,
-        title: `Tax year ${j.year ?? new Date().getFullYear()}`,
+        key: `${j.year}-${us}-${income.join()}-${docs}`,
+        title: `Taxes ${j.year ?? new Date().getFullYear()}`,
         node: (
           <>
             <div className="grid grid-cols-2 gap-1.5">
-              <Kpi label="Documents" value={`0 of ${Math.max(1, income.length + 2)}`} />
-              <Kpi label="Next deadline" value={income.includes("self_employment") ? "Jan 15" : "Apr 15"} />
+              <Kpi label="Documents" value={docs ? `0 of ${docs}` : "—"} />
+              {us ? <Kpi label="Next deadline" value={income.includes("self_employment") ? "Jan 15" : "Apr 15"} /> : <Kpi label="Deadlines" value="You add them" />}
             </div>
             <div className="flex flex-wrap gap-1">
               {income.slice(0, 5).map((i) => (
@@ -200,10 +207,17 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
     }
     case "spreadsheet-studio": {
       const intent = String(a.intent ?? "blank");
-      const tabs: Record<string, string[]> = { loan: ["Inputs", "Schedule", "Scenarios"], budget: ["Overview", "Budget", "Transactions"], decision: ["Decision"], project_budget: ["Budget"], timesheet: ["Timesheet"], inventory: ["Inventory"], split: ["Expenses", "Balances"], savings: ["Growth"], blank: ["Inputs", "Calculations", "Output", "Checks"] };
+      if (intent === "import") {
+        return {
+          key: intent,
+          title: "Import a file",
+          node: <p className="text-caption text-secondary">Once the app is set up, pick an Excel, CSV or other file to bring in. It lists under Spreadsheets.</p>,
+        };
+      }
+      const tabs = studioTabs(intent, Array.isArray(a.structure) ? (a.structure as string[]) : null);
       return {
-        key: intent,
-        title: SHEET_TITLES[intent] ?? "Workbook",
+        key: `${intent}-${tabs.join()}`,
+        title: SHEET_TITLES[intent] ?? "Spreadsheet",
         node: (
           <>
             <div className="la-mini-grid" aria-hidden>
@@ -212,7 +226,7 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
               ))}
             </div>
             <div className="flex gap-1">
-              {(tabs[intent] ?? ["Sheet1"]).map((t, i) => (
+              {tabs.map((t, i) => (
                 <span key={t} className={cn("la-mini-tab", i === 0 && "is-on")}>{t}</span>
               ))}
             </div>
@@ -236,7 +250,7 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
             </div>
             <div className="flex flex-wrap gap-1">
               {areas.slice(0, 6).map((x) => (
-                <span key={x} className="la-mini-chip">{x}</span>
+                <span key={x} className="la-mini-chip">{optionLabel(manifest, "areas", x)}</span>
               ))}
               {areas.length > 6 ? <span className="la-mini-chip">+{areas.length - 6}</span> : null}
             </div>
@@ -269,4 +283,26 @@ function miniContent(appId: string, a: Record<string, unknown>, currency: string
     default:
       return { key: "x", node: <ListChecks size={18} aria-hidden /> };
   }
+}
+
+/**
+ * The tabs a Spreadsheet Studio template gets, as `crates/emp-store/lifeapps/spreadsheet-studio.json` builds them:
+ * its own sheets, then Output and Checks when the "structure" answer keeps them (both by default), and Changelog when it
+ * asks for one.
+ */
+function studioTabs(intent: string, structure: string[] | null): string[] {
+  const own: Record<string, string[]> = {
+    loan: ["Inputs", "Calculations", "Output"],
+    budget: ["Budget"],
+    decision: ["Decision", "Calculations"],
+    project: ["Inputs", "Calculations"],
+    timesheet: ["Inputs", "Log", "Calculations"],
+    inventory: ["Items", "Calculations"],
+    split: ["Expenses"],
+    compound: ["Inputs", "Calculations", "Output"],
+    blank: ["Inputs", "Calculations", "Output"],
+  };
+  const keep = (name: string) => !structure?.length || structure.includes(name.toLowerCase());
+  const base = (own[intent] ?? own.blank).filter((t) => t !== "Output" || keep("Output"));
+  return [...base, ...(keep("Checks") ? ["Checks"] : []), ...(structure?.includes("changelog") ? ["Changelog"] : [])];
 }

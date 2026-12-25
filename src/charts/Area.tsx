@@ -4,7 +4,7 @@ import { RollingNumber } from "@/ui/motion/RollingNumber";
 import { valueFormatter } from "./axis";
 import { LineChart, type Datum, type LineChartProps } from "./Line";
 
-/** Area chart: LineChart with a flat 8% fill for coloured (multi-series) lines; a single ink line has no fill. */
+/** Area chart: a line over a flat 9% fill of its own colour. */
 export function AreaChart<T extends Datum>(props: LineChartProps<T>) {
   return <LineChart {...props} area />;
 }
@@ -24,9 +24,9 @@ export interface HeroAreaChartProps<T extends Datum> extends Omit<LineChartProps
 }
 
 /**
- * Hero chart (docs/DESIGN.md §6.5): label 13/18 secondary, the one hero figure (32/38 w600, tabular), a text delta
- * line, then one ink line on nothing. The figure is final from the first frame; the crosshair rewrites it in place
- * (scrub mode, no roll) together with the delta and the date, and it returns to the latest value on leave.
+ * Hero chart: a quiet label, the one headline figure, the change in words, then the line over its flat fill. The figure is
+ * final from the first frame; reading a point rewrites it in place (no roll) with the change and the date, and it returns to
+ * the latest value on leave.
  */
 export function HeroAreaChart<T extends Datum>({ y, label, xReadout, actions, periodLabel = "this period", format = "money", currency = "USD", countUpKey: _k, ...rest }: HeroAreaChartProps<T>) {
   void _k;
@@ -40,7 +40,7 @@ export function HeroAreaChart<T extends Datum>({ y, label, xReadout, actions, pe
   const xf = xReadout ?? rest.xFormat ?? ((v: unknown) => String(v));
   const header = (
     <div className="flex items-start justify-between gap-4 mb-3">
-      <div className="flex flex-col gap-1 min-w-0">
+      <div className="flex flex-col gap-1.5 min-w-0">
         <span className="emp-text" data-v="ui" data-tone="secondary">
           {label}
         </span>

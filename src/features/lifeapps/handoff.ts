@@ -1,78 +1,54 @@
 /**
  * S6 landing hand-off. The build stage lives inside the wizard, which unmounts with the route it was opened from, so
- * the last frame of the stage (its glass-3 veil and the app tile) is handed to a plain DOM layer that survives the
- * route change. The new app page then claims it: the tile flies into the AppHeader tile (FLIP, transform only) while
- * the veil lifts (opacity, 520ms expo) and the header plays its one-time edge-light sweep.
+ * the last frame of the stage (its layer-3 veil and the app tile) is handed to a plain DOM layer that survives the
+ * route change. As soon as the new screen's own title is on the page the veil lifts (opacity, 500ms) and the tile fades.
+ * The layer watches for that title itself: Money, Investments and Taxes have routes of their own, so no one page could
+ * be trusted to say "I am here" (they stayed covered until the timer below).
  *
- *   beginHandoff({ instanceId, appId, rect, tile })   // just before navigate()
- *   claimHandoff(instanceId)                          // AppPage, once the hub has rendered
- *   wasJustInstalled(instanceId)                      // AppHeader: play the sweep once
+ *   beginHandoff({ appId, tile, veil })   // just before navigate()
  *
- * Unclaimed hand-offs lift on their own after 2.4s, so nothing can be left covering the app.
+ * Whatever happens it lifts after 2.4s, so nothing can be left covering the app.
  */
+import { motionOutMs } from "@/ui/motion/register";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 
 interface Pending {
-  instanceId: string;
-  appId: string;
   veil: HTMLDivElement | null;
   tile: HTMLElement | null;
   timer: number;
 }
 
 let pending: Pending | null = null;
-const landed = new Map<string, number>();
+/** The title of a screen, whichever header it has. */
+const TITLE = ".emp-band h1, .fh-head h1";
 
-function cssVar(name: string, fallback: string): string {
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v || fallback;
-}
-
-function lift(p: Pending, target: HTMLElement | null) {
+function lift(p: Pending) {
   window.clearTimeout(p.timer);
   if (pending === p) pending = null;
   const reduced = isReducedMotion();
   const veil = p.veil;
   if (veil) {
-    const veilAnim = veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? 140 : 520, easing: "cubic-bezier(.16,1,.3,1)", fill: "forwards", delay: reduced ? 0 : 90 });
+    // motion: lifeAppBuild (the signature's last step: 90 + 500 ms, inside the C3 600 ms budget; reduced: an 80 ms fade)
+    const veilAnim = veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? motionOutMs("lifeAppBuild", true) : 500, easing: "cubic-bezier(.16,1,.3,1)", fill: "forwards", delay: reduced ? 0 : 90 });
     veilAnim.finished.catch(() => undefined).finally(() => veil.remove());
   }
   const tile = p.tile;
   if (!tile) return;
-  if (reduced || !target) {
-    tile.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: "forwards" }).finished.catch(() => undefined).finally(() => tile.remove());
-    return;
-  }
-  const from = tile.getBoundingClientRect();
-  const to = target.getBoundingClientRect();
-  const s = to.width / Math.max(1, from.width);
-  const dx = to.left - from.left;
-  const dy = to.top - from.top;
-  target.style.visibility = "hidden";
-  const a = tile.animate([{ transform: "translate(0,0) scale(1)" }, { transform: `translate(${dx}px, ${dy}px) scale(${s})` }], {
-    duration: 520,
-    easing: cssVar("--spring-settle", "cubic-bezier(.16,1,.3,1)"),
-    fill: "forwards",
-  });
-  a.finished
-    .catch(() => undefined)
-    .finally(() => {
-      target.style.visibility = "";
-      tile.remove();
-    });
+  tile.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? motionOutMs("lifeAppBuild", true) : motionOutMs("rowRemove"), fill: "forwards" }).finished.catch(() => undefined).finally(() => tile.remove());
 }
 
 /**
  * Freeze a tile (and, for installs, the stage's veil) into a layer that outlives the route. Call right before
- * navigating. Without `veil` it is a plain shared-element flight (gallery card → app header).
+ * navigating.
  */
-export function beginHandoff({ instanceId, appId, tile, veil: v, install }: { instanceId: string; appId: string; tile: HTMLElement | null; veil?: { rect: DOMRect; app: string }; install?: boolean }): void {
+export function beginHandoff({ tile, veil: v }: { tile: HTMLElement | null; veil?: { rect: DOMRect; app: string } }): void {
   if (typeof document === "undefined") return;
-  if (pending) lift(pending, null);
+  if (pending) lift(pending);
+  const before = document.querySelector(TITLE);
   let veil: HTMLDivElement | null = null;
   if (v) {
     veil = document.createElement("div");
-    veil.className = "la-handoff la-stage-veil glass-3";
+    veil.className = "la-handoff la-stage-veil layer-3";
     veil.setAttribute("aria-hidden", "true");
     veil.style.cssText = `left:${v.rect.left}px;top:${v.rect.top}px;width:${v.rect.width}px;height:${v.rect.height}px;--app:${v.app};`;
     document.body.appendChild(veil);
@@ -90,29 +66,15 @@ export function beginHandoff({ instanceId, appId, tile, veil: v, install }: { in
     clone.removeAttribute("id");
     document.body.appendChild(clone);
   }
-  const p: Pending = { instanceId, appId, veil, tile: clone, timer: 0 };
-  p.timer = window.setTimeout(() => lift(p, null), 2400);
+  const p: Pending = { veil, tile: clone, timer: 0 };
+  p.timer = window.setTimeout(() => lift(p), 2400);
   pending = p;
-  if (install) landed.set(instanceId, Date.now());
-}
-
-/** The app page has rendered: fly the tile into `[data-app-tile=<appId>]` (if present) and lift the veil. */
-export function claimHandoff(instanceId: string): boolean {
-  const p = pending;
-  if (!p || p.instanceId !== instanceId) return false;
-  const target = document.querySelector<HTMLElement>(`[data-app-tile="${CSS.escape(p.appId)}"]`);
-  lift(p, target);
-  return true;
-}
-
-export function hasPendingHandoff(instanceId: string): boolean {
-  return !!pending && pending.instanceId === instanceId;
-}
-
-/** True once per instance, within a few seconds of its install landing (AppHeader's edge-light sweep). */
-export function wasJustInstalled(instanceId: string): boolean {
-  const t = landed.get(instanceId);
-  if (!t) return false;
-  landed.delete(instanceId);
-  return Date.now() - t < 5000;
+  const watch = () => {
+    if (pending !== p) return;
+    const now = document.querySelector(TITLE);
+    // One frame more, so the title is painted when the veil starts to go.
+    if (now && now !== before) requestAnimationFrame(() => pending === p && lift(p));
+    else requestAnimationFrame(watch);
+  };
+  requestAnimationFrame(watch);
 }

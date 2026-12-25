@@ -19,8 +19,10 @@ export const handlers: MockHandlers = {
     if (label.length > 200) throw new BackendError('INVALID', 'That name is too long', { field: 'label' });
     let snapshot: unknown;
     if (req.targetKind === 'page_doc') {
-      ctx.pages.require(req.targetId);
-      snapshot = ctx.docs.get(req.targetId)?.doc ?? ctx.docs.emptyDoc();
+      // As Rust: any document has versions, a row's text included.
+      const doc = ctx.docs.get(req.targetId)?.doc;
+      if (!doc) ctx.pages.require(req.targetId);
+      snapshot = doc ?? ctx.docs.emptyDoc();
     } else {
       const snap = ctx.services.get<(id: string) => unknown>(`versions.snapshot:${req.targetKind}`);
       if (!snap) throw new BackendError('UNSUPPORTED', 'Versions for this item are not available in the browser preview');

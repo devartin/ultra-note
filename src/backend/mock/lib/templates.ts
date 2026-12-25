@@ -1,6 +1,9 @@
 /** Built-in page templates (template_list / template_apply) and the daily-note template. */
-import type { Icon, PageKind, TipTapDoc } from '../../types';
-import { b, makeDoc, t } from './doc';
+import type { Icon, PageKind, TipTapDoc, TipTapNode } from '../../types';
+import type { MockCtx } from '../ctx';
+import { vaultSettings } from './settings';
+import shared from '../../../../crates/emp-store/src/doc/builtin_templates.json';
+import { b, makeDoc, regenerateIds } from './doc';
 
 export interface BuiltinTemplate {
   id: string;
@@ -12,175 +15,80 @@ export interface BuiltinTemplate {
   doc(): TipTapDoc;
 }
 
-const lucide = (v: string): Icon => ({ t: 'lucide', v });
+/**
+ * The built-in templates are shared with the desktop backend: `crates/emp-store/src/doc/builtin_templates.json` is
+ * read by Rust (`template_list` / `template_apply`) and here, so both offer the same gallery.
+ */
+let seq = 0;
+const freshId = () => `${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
-  {
-    id: 'builtin:meeting-notes',
-    title: 'Meeting notes',
-    icon: lucide('notebook-pen'),
-    category: 'Work',
-    kind: 'doc',
-    doc: () =>
-      makeDoc([
-        b.callout(['Date, attendees and the one question this meeting must answer.'], { icon: lucide('target'), tone: 'blue' }),
-        b.h2('Agenda'),
-        b.numbered(''),
-        b.h2('Notes'),
-        b.bullet(''),
-        b.h2('Decisions'),
-        b.bullet(''),
-        b.h2('Action items'),
-        b.todo(''),
-      ]),
-  },
-  {
-    id: 'builtin:weekly-review',
-    title: 'Weekly review',
-    icon: lucide('repeat'),
-    category: 'Personal',
-    kind: 'doc',
-    doc: () =>
-      makeDoc([
-        b.p([t.italic('Twenty quiet minutes, once a week. Clear the decks, then choose what matters next.')]),
-        b.h2('Get clear'),
-        b.todo('Empty inboxes and capture loose notes'),
-        b.todo('Review last week’s calendar'),
-        b.todo('Review the next two weeks'),
-        b.h2('Reflect'),
-        b.toggle('What went well?', { collapsed: false, children: [b.p('')] }),
-        b.toggle('What was hard, and why?', { collapsed: false, children: [b.p('')] }),
-        b.h2('Next week’s three priorities'),
-        b.numbered(''),
-        b.numbered(''),
-        b.numbered(''),
-      ]),
-  },
-  {
-    id: 'builtin:project-brief',
-    title: 'Project brief',
-    icon: lucide('target'),
-    category: 'Work',
-    kind: 'doc',
-    doc: () =>
-      makeDoc([
-        b.callout([t.bold('One sentence: '), 'what are we doing, for whom, and why now?'], { icon: lucide('lightbulb'), tone: 'yellow' }),
-        b.h2('Problem'),
-        b.p(''),
-        b.h2('Goals'),
-        b.bullet(''),
-        b.h2('Non-goals'),
-        b.bullet(''),
-        b.h2('Milestones'),
-        b.table([
-          ['Milestone', 'Owner', 'Target date'],
-          ['', '', ''],
-          ['', '', ''],
-        ]),
-        b.h2('Risks and open questions'),
-        b.toggle('Risk', { collapsed: false, children: [b.p('Likelihood, impact, mitigation.')] }),
-      ]),
-  },
-  {
-    id: 'builtin:daily-journal',
-    title: 'Daily journal',
-    icon: lucide('sun'),
-    category: 'Journal',
-    kind: 'doc',
-    doc: () => dailyNoteDoc(),
-  },
-  {
-    id: 'builtin:reading-notes',
-    title: 'Reading notes',
-    icon: lucide('library'),
-    category: 'Learning',
-    kind: 'doc',
-    doc: () =>
-      makeDoc([
-        b.table(
-          [
-            ['Author', ''],
-            ['Started', ''],
-            ['Rating', '☆☆☆☆☆'],
-          ],
-          { headerRow: false, headerCol: true },
-        ),
-        b.h2('The big idea'),
-        b.p(''),
-        b.h2('Highlights'),
-        b.quote(''),
-        b.h2('What I’ll do differently'),
-        b.todo(''),
-      ]),
-  },
-  {
-    id: 'builtin:trip-planner',
-    title: 'Trip planner',
-    icon: lucide('plane'),
-    category: 'Personal',
-    kind: 'doc',
-    doc: () =>
-      makeDoc([
-        b.h2('Itinerary'),
-        b.table([
-          ['Day', 'Plan', 'Booked'],
-          ['1', '', ''],
-          ['2', '', ''],
-        ]),
-        b.h2('Bookings'),
-        b.toggle('Flights', { collapsed: false, children: [b.p('')] }),
-        b.toggle('Stay', { collapsed: false, children: [b.p('')] }),
-        b.h2('Packing'),
-        b.todo('Passport'),
-        b.todo('Chargers and adapters'),
-        b.todo('Travel insurance details'),
-      ]),
-  },
-  {
-    id: 'builtin:decision-log',
-    title: 'Decision log',
-    icon: lucide('scale'),
-    category: 'Work',
-    kind: 'doc',
-    doc: () =>
-      makeDoc([
-        b.callout('Write the decision down before you make it. Future you will want the context.', {
-          icon: lucide('compass'),
-          tone: 'gray',
-        }),
-        b.h2('Context'),
-        b.p(''),
-        b.h2('Options'),
-        b.toggle('Option A', { collapsed: false, children: [b.bullet('Pros'), b.bullet('Cons')] }),
-        b.toggle('Option B', { collapsed: false, children: [b.bullet('Pros'), b.bullet('Cons')] }),
-        b.h2('Decision'),
-        b.p(''),
-        b.h2('Revisit if…'),
-        b.bullet(''),
-      ]),
-  },
-  {
-    id: 'builtin:one-on-one',
-    title: '1:1 notes',
-    icon: lucide('handshake'),
-    category: 'Work',
-    kind: 'doc',
-    doc: () =>
-      makeDoc([
-        b.h2('Their topics'),
-        b.bullet(''),
-        b.h2('My topics'),
-        b.bullet(''),
-        b.h2('Feedback'),
-        b.p(''),
-        b.h2('Follow-ups'),
-        b.todo(''),
-      ]),
-  },
-];
+export const BUILTIN_TEMPLATES: BuiltinTemplate[] = (shared as unknown as SharedTemplate[]).map((tpl) => ({
+  id: tpl.id,
+  title: tpl.title,
+  icon: tpl.icon,
+  category: tpl.category,
+  kind: tpl.kind,
+  doc: () => regenerateIds(tpl.doc, freshId),
+}));
+
+interface SharedTemplate {
+  id: string;
+  title: string;
+  icon: Icon;
+  category: string;
+  kind: PageKind;
+  doc: TipTapDoc;
+}
 
 export function findBuiltin(id: string): BuiltinTemplate | undefined {
   return BUILTIN_TEMPLATES.find((tpl) => tpl.id === id);
+}
+
+const isoOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const TOKEN = /(?<![\p{L}\p{N}_@])@(today|tomorrow|yesterday|time)(?![\p{L}\p{N}_@])/u;
+
+/** `@today`, `@tomorrow`, `@yesterday` and `@time` typed in a template become the date or the time (Rust `fill_dates`). */
+export function fillDates(doc: TipTapDoc, day: string, time: string): TipTapDoc {
+  const [y, m, d] = day.split('-').map(Number);
+  const start = (by: number) => isoOf(new Date(y, m - 1, d + by));
+  const fill = (n: TipTapNode): TipTapNode[] => {
+    if (n.type !== 'text' || n.marks?.some((x) => x.type === 'code') || !TOKEN.test(n.text ?? '')) return [n];
+    const out: TipTapNode[] = [];
+    let text = '';
+    const flush = () => {
+      if (text) out.push({ ...n, text });
+      text = '';
+    };
+    let rest = n.text ?? '';
+    for (let hit = TOKEN.exec(rest); hit; hit = TOKEN.exec(rest)) {
+      text += rest.slice(0, hit.index);
+      if (hit[1] === 'time') text += time;
+      else {
+        flush();
+        out.push({ type: 'mention', attrs: { kind: 'date', date: { start: start(hit[1] === 'today' ? 0 : hit[1] === 'tomorrow' ? 1 : -1), time: false } } });
+      }
+      rest = rest.slice(hit.index + hit[0].length);
+    }
+    text += rest;
+    flush();
+    return out;
+  };
+  const walk = (n: TipTapNode): TipTapNode => (n.type === 'codeBlock' || !n.content ? n : { ...n, content: n.content.flatMap(fill).map(walk) });
+  return { ...doc, content: doc.content.map(walk) };
+}
+
+/** The time now as the person writes one ("3:40 PM", "15:40"; Rust `clock_text`). */
+export function clockText(ctx: MockCtx): string {
+  return new Date(ctx.clock.now()).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hourCycle: vaultSettings(ctx).clock === 24 ? 'h23' : 'h12' }).replace(/\s/g, ' ');
+}
+
+/** A template's title and its text with new block ids and its dates filled in for `day` (Rust `template_doc`); null when it is gone. */
+export function templateDoc(ctx: MockCtx, id: string, day: string): { title: string; doc: TipTapDoc } | null {
+  const builtin = findBuiltin(id);
+  if (builtin) return { title: builtin.title, doc: fillDates(builtin.doc(), day, clockText(ctx)) };
+  const page = ctx.pages.get(id);
+  const own = page && !page.deletedAt && page.flags.template ? ctx.docs.get(id) : undefined;
+  return own ? { title: page!.title, doc: fillDates(regenerateIds(own.doc, () => ctx.blockId()), day, clockText(ctx)) } : null;
 }
 
 export function dailyNoteDoc(): TipTapDoc {

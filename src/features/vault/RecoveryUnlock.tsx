@@ -2,14 +2,14 @@
  * Recovery-key unlock (§6.3 "Use recovery key", §11.3 vault_unlock_recovery): 24 words + a new password. Paste the
  * whole key into any box and it spreads across the grid; Space/Enter advances, Backspace on an empty box goes back.
  */
-import { KeyRound } from "lucide-react";
 import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { errorMessage, hasCode, isApiError } from "@/backend";
-import type { PasswordStrength } from "@/backend/types";
+import { notify } from "@/stores/toasts";
 import { useVault } from "@/stores/vault";
 import { Banner } from "@/ui/Banner";
 import { Button } from "@/ui/Button";
-import { PasswordField, passwordAcceptable } from "./PasswordField";
+import { useNewPassword } from "./newPassword";
+import { PasswordField } from "./PasswordField";
 
 const N = 24;
 
@@ -17,7 +17,7 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
   const [words, setWords] = useState<string[]>(() => Array(N).fill(""));
   const [pw, setPw] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [strength, setStrength] = useState<PasswordStrength | null>(null);
+  const chosen = useNewPassword(pw, confirm);
   const [error, setError] = useState<string | null>(null);
   const [wordsError, setWordsError] = useState(false);
   const busy = useVault((s) => s.unlocking);
@@ -25,7 +25,6 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
 
   const filled = words.filter((w) => w.trim()).length;
   const locked = lockoutUntil > Date.now();
-  const canSubmit = filled === N && passwordAcceptable(pw, strength) && pw === confirm && !busy && !locked;
 
   const setAt = (i: number, v: string) => {
     setWordsError(false);
@@ -69,18 +68,33 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
   };
 
   const submit = async () => {
-    if (!canSubmit) return;
+    if (busy || locked || !pw) return;
     setError(null);
+    const missing = words.findIndex((w) => !w.trim());
+    if (missing >= 0) {
+      setError(`Word ${missing + 1} is missing. The key has ${N} words.`);
+      refs.current[missing]?.focus();
+      return;
+    }
+    if (!(await chosen.check())) return;
     try {
       await useVault.getState().unlockWithRecovery(words.map((w) => w.trim()), pw);
+      // The password changed with the unlock: say so, or the next lock screen is the first sign of it (walk-enc#20e).
+      notify.success("Password changed", { description: "Unlock with your new password from now on. Your recovery key still works." });
     } catch (e) {
       const retry = isApiError(e) ? e.details?.retryAfterMs : undefined;
       if (retry) onLockout(retry);
-      if (hasCode(e, "CRYPTO")) {
+      const field = isApiError(e) ? e.details?.field : undefined;
+      if (hasCode(e, "CRYPTO", "BAD_PASSWORD") || (hasCode(e, "INVALID") && field !== "newPassword")) {
+        // Wrong words, or the words of a key that was replaced since ("stale" words): the same plain answer.
         setWordsError(true);
-        setError("Those words don't match this workspace's recovery key. Check the order and spelling.");
-      } else if (hasCode(e, "RATE_LIMITED")) setError("Too many attempts. Wait a moment, then try again.");
-      else setError(errorMessage(e) || "Couldn't unlock with the recovery key");
+        setError("Those words don’t match this workspace’s current recovery key. Check the order and spelling. If you made a new key, use the newest one.");
+      } else if (hasCode(e, "RATE_LIMITED")) setError("Too many tries. Wait a moment, then try again.");
+      else if (hasCode(e, "INVALID")) setError(errorMessage(e) || "Choose a stronger new password");
+      else {
+        const msg = errorMessage(e);
+        setError(msg ? msg.charAt(0).toUpperCase() + msg.slice(1) : "Couldn’t unlock with the recovery key");
+      }
     }
   };
 
@@ -92,20 +106,11 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
         void submit();
       }}
     >
-      <div className="flex items-center gap-3">
-        <span className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent-soft text-accent">
-          <KeyRound size={18} aria-hidden />
-        </span>
-        <div>
-          <h1 id="lock-title" className="text-title text-primary">
-            Unlock with your recovery key
-          </h1>
-          <p className="text-body-sm text-tertiary">Enter the 24 words in order, then choose a new password.</p>
-        </div>
-      </div>
+      <h1 id="lock-title" className="emp-lock-heading">Unlock with your recovery key</h1>
+      <p className="emp-lock-lede">Enter the 24 words in order, then choose a new password.</p>
       <div className="emp-word-inputs mt-5" role="group" aria-label="Recovery key words" aria-invalid={wordsError || undefined}>
         {words.map((w, i) => (
-          <label key={i} className="emp-word-input" data-filled={w ? "" : undefined} style={wordsError ? { borderColor: "var(--loss)" } : undefined}>
+          <label key={i} className="emp-word-input" data-filled={w ? "" : undefined} data-wrong={wordsError ? "" : undefined}>
             <span aria-hidden>{i + 1}</span>
             <input
               ref={(el) => {
@@ -129,18 +134,16 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
           </label>
         ))}
       </div>
-      <p className="mt-2 text-caption text-tertiary tabular" style={{ fontWeight: 400 }}>
-        {filled} of 24 words · Tip: paste the whole key into the first box.
-      </p>
-      <div className="mt-5 flex flex-col gap-3">
-        <PasswordField size="lg" purpose="new" label="New password" value={pw} onChange={setPw} strength onStrength={setStrength} />
+      <p className="mt-2 text-caption text-tertiary tabular">{filled ? `${filled} of 24 words` : "You can paste the whole key into the first box."}</p>
+      <div className="emp-lock-new">
+        <PasswordField inputRef={chosen.passwordRef} purpose="new" label="New password" value={pw} onChange={setPw} error={chosen.passwordError} strength />
         <PasswordField
-          size="lg"
           purpose="new"
           label="Confirm new password"
           value={confirm}
           onChange={setConfirm}
-          error={confirm && pw !== confirm ? "Passwords don't match" : undefined}
+          inputRef={chosen.confirmRef}
+          error={chosen.confirmError}
           onEnter={() => void submit()}
         />
       </div>
@@ -149,7 +152,7 @@ export function RecoveryUnlock({ lockoutUntil, onLockout }: { lockoutUntil: numb
           {error}
         </Banner>
       ) : null}
-      <Button type="submit" variant="primary" size="lg" block className="relative mt-5 overflow-hidden" disabled={!canSubmit}>
+      <Button type="submit" variant="primary" size="xl" className="onb-go relative mt-6 self-start overflow-hidden" disabled={busy || locked || !filled || !pw}>
         {busy ? "Unlocking…" : "Unlock and set new password"}
         {busy ? <span className="emp-kdf-shimmer" aria-hidden /> : null}
       </Button>

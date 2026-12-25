@@ -12,23 +12,29 @@ Numbers below were measured on 2026-11-26 on the shared agent sandbox (Chromium 
 
 ## Running the local gates
 
-Start a mock dev server on a free port, then run the scripts from anywhere with the global Playwright on `NODE_PATH`
-(Playwright is not a project dependency; never run `playwright install`):
+Start a mock dev server on a free port, then run the scripts from anywhere. Playwright is not a project dependency:
+the scripts find it on `NODE_PATH` or in the global npm root (never run `playwright install`). `EMP_CHROMIUM` names a
+Chromium to use instead of Playwright's own.
 
 ```sh
 VITE_ALLOW_MOCK=1 npx vite --port 1702 --strictPort &
-NODE_PATH=/opt/node-tools/node_modules node scripts/gates/census.js --port 1702
-NODE_PATH=/opt/node-tools/node_modules node scripts/gates/settle.js --port 1702 --runs 3
-NODE_PATH=/opt/node-tools/node_modules node scripts/gates/settle.js --port 1702 --runs 3 --reduced-motion
+node scripts/gates/census.js --port 1702
+node scripts/gates/settle.js --port 1702 --runs 3
+node scripts/gates/settle.js --port 1702 --runs 3 --reduced-motion
+PORT=1702 node scripts/gates/smoke.js
 ```
+
+Every script exits with 1 when a row fails or when a screen is an error, a missing page or an app that isn't set up:
+such a screen is listed and never measured. Pages and life apps are named, not identified by id, because ids change
+whenever the demo seed does.
 
 Options shared by both scripts:
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--port N` | 1420 | Port of the mock dev server |
-| `--routes a,b` | `home,money` | Route paths (`/calendar`) or aliases: `home`, `money` (Money HQ), `portfolio`, `taxes`, `markets`, `calendar`, `lifeapps` |
-| `--routes-file f.json` | | A JSON array of route paths, e.g. the 59-route list |
+| `--routes a,b` | `home,money` | Route paths (`/calendar`), life apps by id and tab (`@money-hq/budget`), pages by title (`@page:Client CRM`) or aliases: `home`, `money`, `debt`, `portfolio`, `taxes`, `tasks`, `habits`, `markets`, `calendar`, `lifeapps` |
+| `--routes-file f.json` | | A JSON array of the same, e.g. the 59-route list `scripts/gates/routes.json` |
 | `--themes light,dark` | `light,dark` | Colour schemes to measure |
 | `--reduced-motion` | off | Emulate `prefers-reduced-motion: reduce` |
 | `--out f.json` | | Also write the full results as JSON |

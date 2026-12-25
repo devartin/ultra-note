@@ -72,6 +72,89 @@ pub fn normalize(raw: &str) -> String {
     }
 }
 
+static BANK_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+    ci(
+        r"\s+(DES:|INDN:|CO ID:|(PPD|WEB|CCD|TEL|ACH) ID\b|WEB PMTS?\b|(EPAY|ONLINE PMT|AUTOPAY)\s+\S*\d{4,}|REF\s*(NO|#|:)|TRACE\s*(NO|#|:)|CARD \d{4}\b|PASVOLGNR|TRANSACTIE:|TERM:).*$",
+    )
+});
+static PHONE: LazyLock<Regex> =
+    LazyLock::new(|| ci(r"(\+?1[-. ]?)?\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b|\b\d{3}-\d{7}\b"));
+static LONG_NUMBER: LazyLock<Regex> = LazyLock::new(|| ci(r"\b\d{6,}\b"));
+/// A word that is a code: letters and digits with at least three digits ("D2150-01", "US*2K3AB1CD0").
+static CODE: LazyLock<Regex> = LazyLock::new(|| ci(r"^[A-Z0-9*/-]+$"));
+
+/// The name a person would call it, from a raw bank text: what [`normalize`] does, without phone numbers, reference
+/// numbers, bank codes ("PPD ID: 9111") and the state after them.
+///
+/// "NETFLIX.COM 866-579-7172 CA" → "Netflix.com", "VERIZON WRLS D2150-01 NY" → "Verizon Wrls", "ACME CORP PAYROLL PPD ID:
+/// 9111" → "Acme Corp Payroll". Import ids are made from [`normalize`], which must stay as it is: with another name in
+/// them, a file imported before would come in a second time.
+///
+/// Capitals are tidied only where the bank shouted: a word the text writes with small letters stays as it is ("Krause
+/// GmbH", "Lunch with Helena").
+#[must_use]
+pub fn clean(raw: &str) -> String {
+    keep_case(raw, tidy(raw))
+}
+
+/// `name` with the words that `raw` writes in mixed case as `raw` writes them. A text without any capital is no choice of
+/// capitals, so it keeps the tidied ones.
+fn keep_case(raw: &str, name: String) -> String {
+    let lower = |c: char| c.is_lowercase();
+    if !raw.chars().any(lower) || !raw.chars().any(char::is_uppercase) {
+        return name;
+    }
+    let own: std::collections::HashMap<String, &str> = raw
+        .split_whitespace()
+        .filter(|w| w.chars().any(lower))
+        .map(|w| (w.to_lowercase(), w))
+        .collect();
+    name.split(' ')
+        .map(|w| own.get(&w.to_lowercase()).copied().unwrap_or(w))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn tidy(raw: &str) -> String {
+    // Nothing to take out of a plain name; most of a ledger is that.
+    if !raw.bytes().any(|b| b.is_ascii_digit() || b == b':') {
+        return normalize(raw);
+    }
+    let s: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let cut = BANK_TAIL.replace(&s, "");
+    let cut = if cut.trim().is_empty() {
+        s.as_str().into()
+    } else {
+        cut
+    };
+    let s = PHONE.replace_all(&cut, MARK_SP);
+    let s = LONG_NUMBER.replace_all(&s, MARK_SP);
+    let mut out: Vec<&str> = Vec::new();
+    for (i, w) in s.split_whitespace().enumerate() {
+        let digits = w.chars().filter(char::is_ascii_digit).count();
+        let code = i > 0 && digits >= 3 && CODE.is_match(w) && w.chars().any(char::is_alphabetic);
+        // A code after a star belongs to what stands before it: "US*2K3AB1CD0".
+        out.push(if code { "\u{1}" } else { w });
+    }
+    // The state (or country) that followed what was taken out says nothing without its city.
+    if let [.., before, last] = out.as_slice()
+        && *before == "\u{1}"
+        && last.len() == 2
+        && REGIONS.contains(&last.to_ascii_uppercase().as_str())
+    {
+        out.pop();
+    }
+    let kept: Vec<&str> = out.into_iter().filter(|w| *w != "\u{1}").collect();
+    if kept.iter().any(|w| w.chars().any(char::is_alphabetic)) {
+        normalize(&kept.join(" "))
+    } else {
+        normalize(raw)
+    }
+}
+
 const MARK: char = '\u{1}';
 const MARK_SP: &str = " \u{1} ";
 
@@ -177,12 +260,28 @@ impl PayeeAliases {
         self.map
             .get(&payee_key(raw))
             .or_else(|| self.map.get(&payee_key(&normalize(raw))))
+            .or_else(|| self.map.get(&payee_key(&clean(raw))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_letters_are_kept_as_written() {
+        for (raw, name) in [
+            ("Lunch with Helena", "Lunch with Helena"),
+            ("Krause GmbH", "Krause GmbH"),
+            ("KRAUSE GMBH", "Krause Gmbh"),
+            ("NETFLIX.COM 866-579-7172 CA", "Netflix.com"),
+            ("Bäckerei am Markt 123456789", "Bäckerei am Markt"),
+            // No capital at all is no choice of capitals.
+            ("trader joe's", "Trader Joe's"),
+        ] {
+            assert_eq!(clean(raw), name, "{raw}");
+        }
+    }
 
     #[test]
     fn spec_rules() {
@@ -204,6 +303,35 @@ mod tests {
         );
         assert_eq!(normalize("TST* SHAKE SHACK"), "Shake Shack");
         assert_eq!(normalize("Payroll Deposit"), "Payroll Deposit");
+    }
+
+    #[test]
+    fn clean_names() {
+        for (raw, name) in [
+            ("Netflix.com 866-579-7172 Ca", "Netflix.com"),
+            ("Spotify Usa 4029357733 Ca", "Spotify Usa"),
+            (
+                "DD DOORDASH CHIPOTLE 855-973-1040 CA",
+                "Dd Doordash Chipotle",
+            ),
+            ("VERIZON WRLS D2150-01 NY", "Verizon Wrls"),
+            ("ACME CORP PAYROLL PPD ID: 9111", "Acme Corp Payroll"),
+            ("PG&E WEB PMTS 8GH2K1 WEB ID: 9425", "Pg&e"),
+            (
+                "NETFLIX DES:SUBSCRIPTION ID:XXXXX12 INDN:JOHN DOE CO ID:XXXXX",
+                "Netflix",
+            ),
+            ("POS STARBUCKS STORE 12345 SEATTLE WA", "Starbucks Store"),
+            ("SHELL OIL 57444321", "Shell Oil"),
+            ("7-ELEVEN 34567", "7-Eleven 34567"),
+            ("Greenleaf Market", "Greenleaf Market"),
+            ("ONLINE TRANSFER 123456789", "Online Transfer"),
+            ("8005551234", "8005551234"),
+            ("Studio 54", "Studio 54"),
+        ] {
+            assert_eq!(clean(raw), name, "{raw}");
+        }
+        assert_eq!(clean(""), "");
     }
 
     #[test]

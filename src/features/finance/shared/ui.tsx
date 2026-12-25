@@ -2,14 +2,15 @@
  * Shared building blocks for the finance hubs (Money HQ, Portfolio, Markets, Taxes): hub page frame with header and
  * underline tabs, section cards, glyph tiles, freshness chips, insight cards and the persistent disclaimer.
  */
+import { PageBand } from "@/features/shell/PageBand";
 import {
   AlertTriangle, ArrowLeftRight, Banknote, BellRing, Briefcase, Calculator, CandlestickChart, Car, CircleDollarSign, Clapperboard,
   CreditCard, Fuel, Gift, GraduationCap, HandCoins, HeartPulse, Home, Info, Landmark, Laptop, LifeBuoy, Lightbulb, LineChart as LineIcon, Palette,
   Palmtree, PiggyBank, Plane, Percent, Receipt, ReceiptText, Repeat, Shield, ShoppingBag, ShoppingBasket, Sofa, Target,
-  TrainFront, TrendingUp, Umbrella, Utensils, Wallet, Wifi, Zap, ChevronRight, X,
+  TrainFront, TrendingUp, Umbrella, Utensils, Wallet, Wifi, Zap, X,
 } from "lucide-react";
-import type { ReactNode } from "react";
-import type { Freshness, Insight, MarketState } from "@/backend/types";
+import type { CSSProperties, ReactNode } from "react";
+import type { Freshness, Insight } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
 import { Badge } from "@/ui/Badge";
@@ -17,6 +18,7 @@ import { Button, type IconComponent } from "@/ui/Button";
 import { IconButton } from "@/ui/IconButton";
 import { Tabs, type TabItem } from "@/ui/Tabs";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
+import { SectionHead } from "@/ui/Section";
 import { Tooltip } from "@/ui/Tooltip";
 import { Glyph as KitGlyph, hasGlyph } from "@/ui/icons/Icon";
 import "./finance.css";
@@ -32,6 +34,38 @@ const GLYPHS: Record<string, IconComponent> = {
   "receipt-text": ReceiptText, "candlestick-chart": CandlestickChart, "line-chart": LineIcon, "arrow-left-right": ArrowLeftRight,
   calculator: Calculator, "hand-coins": HandCoins, "circle-dollar-sign": CircleDollarSign,
 };
+
+/** Category glyphs by name, for categories stored without their own icon (they all read the default dollar sign). */
+const CATEGORY_GLYPH: [RegExp, string][] = [
+  [/rent|mortgage|housing|home/i, "home"],
+  [/utilit|electric|power|gas bill|water/i, "zap"],
+  [/internet|wifi|phone|mobile/i, "wifi"],
+  [/insurance/i, "shield"],
+  [/grocer|food at home/i, "shopping-basket"],
+  [/dining|restaurant|eat|coffee/i, "utensils"],
+  [/fuel|gas$|petrol/i, "fuel"],
+  [/transport|car|auto|transit/i, "car"],
+  [/medical|health|doctor|pharma/i, "heart-pulse"],
+  [/entertain|movie|stream|fun/i, "clapperboard"],
+  [/shopping|clothes|household/i, "shopping-bag"],
+  [/subscription/i, "repeat"],
+  [/travel|holiday|vacation/i, "plane"],
+  [/gift|holidays|donat|charit/i, "gift"],
+  [/emergency/i, "life-buoy"],
+  [/debt|loan|credit/i, "credit-card"],
+  [/invest|retire/i, "trending-up"],
+  [/saving/i, "piggy-bank"],
+  [/education|school|tuition/i, "graduation-cap"],
+  [/tax/i, "landmark"],
+  [/paycheck|salary|wage|income|bonus/i, "wallet"],
+  [/personal|care|hobb/i, "palette"],
+];
+
+/** The glyph of a category: its own icon, else one that fits its name. */
+export function categoryGlyph(name: string, icon: string | undefined): string {
+  if (icon && icon !== "circle-dollar-sign") return icon;
+  return CATEGORY_GLYPH.find(([re]) => re.test(name))?.[1] ?? "circle-dollar-sign";
+}
 
 export function glyphFor(name: string | undefined): IconComponent {
   return (name && GLYPHS[name]) || CircleDollarSign;
@@ -98,40 +132,47 @@ export interface HubPageProps<T extends string> {
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /** The app's menu (lifeapps/AppMenu: sample data, detach, uninstall): at the right end of the top bar (PageBand). Passed in by
+   *  the hubs, so this module (which Home also loads) doesn't pull the menu and its dialogs into Home's chunks. */
+  menu?: ReactNode;
 }
 
-export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab, onTab, children, footer, wide }: HubPageProps<T>) {
+export function HubPage<T extends string>({ title, subtitle, actions, tabs, tab, onTab, children, footer, wide, menu }: HubPageProps<T>) {
   // Tab changes are constant-class (K3 C0): the new panel is present at frame 1, no slide or fade.
   return (
-    <div className={cn("fh-page", wide && "fh-page-wide")}>
-      <header className="fh-head">
-        <div className="min-w-0 flex-1">
-          <h1 className="fh-title">{title}</h1>
-          {subtitle ? <div className="fh-subtitle">{subtitle}</div> : null}
+    <>
+      <PageBand
+        title={title}
+        sentence={subtitle}
+        tabs={tabs && tab !== undefined && onTab ? <Tabs value={tab} onValueChange={onTab} items={tabs} aria-label="Sections" /> : null}
+        actions={actions}
+        menu={menu}
+      />
+      <div className={cn("fh-page", wide && "fh-page-wide")}>
+        <div key={String(tab ?? "")} className="fh-body">
+          {children}
         </div>
-        {actions ? <div className="fh-head-actions">{actions}</div> : null}
-      </header>
-      {tabs && tab !== undefined && onTab ? <Tabs value={tab} onValueChange={onTab} items={tabs} className="fh-tabs" aria-label="Sections" /> : null}
-      <div key={String(tab ?? "")} className="fh-body">
-        {children}
+        {footer}
       </div>
-      {footer}
-    </div>
+    </>
   );
 }
 
+/**
+ * A placeholder for a secondary part of a screen that arrives after its first frame (Money's Overview charts,
+ * spending and insights, 3d M1). It looks like a skeleton block but, unlike `ui/Skeleton`, it is not counted as
+ * loading by `emp:route-ready`, which marks the screen's primary content. Use `Skeleton` for anything that is part
+ * of the first frame.
+ */
+export function Pending({ kind }: { kind: "row" | "card" | "chart" }) {
+  return <span aria-hidden className="fh-pending" data-kind={kind} />;
+}
+
+/** A section of a finance screen: the kit's head (title, quiet summary, one text action) and what is in it. */
 export function Section({ title, subtitle, actions, children, className, pad = true, id }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; pad?: boolean; id?: string }) {
   return (
     <section className={cn("fh-card", !pad && "fh-card-flush", className)} id={id}>
-      {title || actions ? (
-        <div className="fh-card-head">
-          <div className="min-w-0 flex-1">
-            {title ? <h2 className="fh-card-title">{title}</h2> : null}
-            {subtitle ? <div className="fh-card-sub">{subtitle}</div> : null}
-          </div>
-          {actions ? <div className="flex items-center gap-1.5 flex-none">{actions}</div> : null}
-        </div>
-      ) : null}
+      {title || actions ? <SectionHead title={title} summary={subtitle} action={actions} /> : null}
       {children}
     </section>
   );
@@ -148,19 +189,14 @@ export function Stat({ label, value, sub, align = "start", size = "md", classNam
   );
 }
 
-/** Persistent footer disclaimer for finance and tax pages (§16.1 copy rules). */
+/** The one quiet line at the foot of finance and tax pages (§16.1 copy rules). */
 export function Disclaimer({ children }: { children?: ReactNode }) {
-  return (
-    <footer className="fh-disclaimer">
-      <Info size={13} aria-hidden />
-      <span>{children ?? "Figures are calculated on this device from your own records. They are estimates for planning, not financial advice."}</span>
-    </footer>
-  );
+  return <footer className="fh-disclaimer">{children ?? "Figures are worked out on this device from your own records. They are estimates for planning, not financial advice."}</footer>;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── market chips
 
-const FRESH_LABEL: Record<Freshness, string> = { live: "Live", delayed: "15m delayed", eod: "EOD" };
+const FRESH_LABEL: Record<Freshness, string> = { live: "Live", delayed: "15m delayed", eod: "Last close" };
 
 export function FreshnessBadge({ freshness, source, delayedMin, cached }: { freshness: Freshness; source: string; delayedMin?: number; cached?: boolean }) {
   const label = cached ? "Cached" : freshness === "delayed" && delayedMin ? `${delayedMin}m delayed` : FRESH_LABEL[freshness];
@@ -171,17 +207,6 @@ export function FreshnessBadge({ freshness, source, delayedMin, cached }: { fres
         {label}
       </span>
     </Tooltip>
-  );
-}
-
-export function MarketStateChip({ state, asOf }: { state: MarketState; asOf: number }) {
-  const t = new Date(asOf).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
-  const text = state === "open" ? "Market open" : state === "pre" ? "Pre-market" : state === "post" ? `After hours · as of ${t} ET` : `Closed · as of ${t} ET`;
-  return (
-    <span className="fh-mstate" data-state={state}>
-      <span className="fh-mstate-dot" aria-hidden />
-      {text}
-    </span>
   );
 }
 
@@ -210,63 +235,54 @@ const SEV: Record<Insight["severity"], { icon: IconComponent; tone: "info" | "ac
 };
 
 /**
- * An insight: its title is the fact, and the title itself discloses the "why" (inputs and the reasoning) in a kit
- * Popover — no separate "Show math" button (N-MO3).
+ * An insight as one row: the fact (which opens its "why"), one text action, and "Hide for 30 days" on hover or focus and
+ * in the popover. No icon, no colour: the words say it.
  */
-export function InsightCard({ insight, onMute, compact }: { insight: Insight; onMute?: (i: Insight) => void; compact?: boolean }) {
-  const s = SEV[insight.severity];
-  const I = s.icon;
-  const hasWhy = !!(insight.math?.length || insight.body);
+export function InsightRow({ insight, onMute, onAction }: { insight: Insight; onMute?: (i: Insight) => void; onAction?: (a: Insight["actions"][number]) => void }) {
+  const run = (a: Insight["actions"][number]) => (onAction ? onAction(a) : navigate(a.route));
+  const [first, second] = insight.actions;
   return (
-    <article className="fh-insight" data-sev={insight.severity} data-compact={compact ? "" : undefined}>
-      <span className="fh-insight-icon" aria-hidden>
-        <I size={16} strokeWidth={1.875} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-start gap-2">
-          <h3 className="fh-insight-title flex-1">
-            {hasWhy ? (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button type="button" className="fh-figure text-left" aria-haspopup="dialog">
-                    {insight.title}
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent side="bottom" align="start" className="fh-figure-pop">
-                  <div className="fh-figure-title">{insight.title}</div>
-                  {insight.body ? <p className="fh-figure-def">{insight.body}</p> : null}
-                  {insight.math?.length ? (
-                    <dl className="fh-figure-inputs">
-                      {insight.math.map((x) => (
-                        <div key={x.label}>
-                          <dt>{x.label}</dt>
-                          <dd className="tabular" data-sensitive="">
-                            {x.value}
-                            {x.source ? <span className="text-tertiary font-normal ml-1.5">· {x.source}</span> : null}
-                          </dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : null}
-                </PopoverContent>
-              </Popover>
-            ) : (
-              insight.title
-            )}
-          </h3>
-          {onMute ? <IconButton icon={X} size="xs" label="Hide for 30 days" onClick={() => onMute(insight)} /> : null}
-        </div>
-        {insight.actions.length ? (
-          <div className="flex flex-wrap items-center gap-1.5 mt-2">
-            {insight.actions.slice(0, 2).map((a) => (
-              <Button key={a.label} size="xs" variant="ghost" iconRight={ChevronRight} onClick={() => navigate(a.route)}>
-                {a.label}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </article>
+    <li className="mo-fact">
+      <Popover>
+        <PopoverTrigger asChild>
+          <button type="button" className="mo-who fh-figure text-left" aria-haspopup="dialog">
+            {insight.title}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent side="bottom" align="start" className="fh-figure-pop">
+          <div className="fh-figure-title">{insight.title}</div>
+          {insight.body ? <p className="fh-figure-def">{insight.body}</p> : null}
+          {insight.math?.length ? (
+            <dl className="fh-figure-inputs">
+              {insight.math.map((x) => (
+                <div key={x.label}>
+                  <dt>{x.label}</dt>
+                  <dd className="tabular" data-sensitive="">
+                    {x.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {second ? (
+            <button type="button" className="fh-figure-action" onClick={() => run(second)}>
+              {second.label}
+            </button>
+          ) : null}
+          {onMute ? (
+            <button type="button" className="fh-figure-action" onClick={() => onMute(insight)}>
+              Hide for 30 days
+            </button>
+          ) : null}
+        </PopoverContent>
+      </Popover>
+      {onMute ? <IconButton icon={X} size="xs" label={`Hide for 30 days: ${insight.title}`} className="mo-quietkey" onClick={() => onMute(insight)} /> : null}
+      {first ? (
+        <Button variant="link" size="sm" onClick={() => run(first)}>
+          {first.label}
+        </Button>
+      ) : null}
+    </li>
   );
 }
 
@@ -285,15 +301,12 @@ export function Dot({ color, className }: { color: string; className?: string })
 }
 
 /** Empty / error panel inside a card. */
-export function Quiet({ icon: I = Info, title, body, action }: { icon?: IconComponent; title: ReactNode; body?: ReactNode; action?: ReactNode }) {
+export function Quiet({ title, body, action }: { /** @deprecated accepted and ignored: an empty screen is words and its next step. */ icon?: IconComponent; title: ReactNode; body?: ReactNode; action?: ReactNode }) {
   return (
     <div className="fh-quiet">
-      <span className="fh-quiet-icon" aria-hidden>
-        <I size={24} strokeWidth={1.25} />
-      </span>
-      <div className="fh-quiet-title">{title}</div>
-      {body ? <div className="fh-quiet-body">{body}</div> : null}
-      {action ? <div className="mt-3">{action}</div> : null}
+      <h2 className="fh-quiet-title">{title}</h2>
+      {body ? <p className="fh-quiet-body">{body}</p> : null}
+      {action ? <div className="fh-quiet-action">{action}</div> : null}
     </div>
   );
 }
@@ -305,4 +318,18 @@ export function Quiet({ icon: I = Info, title, body, action }: { icon?: IconComp
 export function Signed({ value, children, invert, className }: { value: number; children: ReactNode; invert?: boolean; className?: string }) {
   const up = value > 0 !== !!invert;
   return <span className={cn(value === 0 ? "text-secondary" : up ? "emp-gain" : "emp-loss", "tabular", className)}>{children}</span>;
+}
+
+/** Which line or band is which, in one line under a chart with more than one (the names were in the tooltip only). */
+export function ChartKey({ items }: { items: { label: ReactNode; color: string; dashed?: boolean }[] }) {
+  return (
+    <ul className="fh-chart-key">
+      {items.map((x, i) => (
+        <li key={i}>
+          <i aria-hidden data-dashed={x.dashed ? "" : undefined} style={{ "--c": x.color } as CSSProperties} />
+          {x.label}
+        </li>
+      ))}
+    </ul>
+  );
 }

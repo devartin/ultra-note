@@ -8,6 +8,7 @@ pub mod index;
 pub mod markdown;
 pub mod migrate;
 pub mod schema;
+pub mod template_dates;
 pub mod walk;
 
 pub use schema::{SCHEMA, SCHEMA_VERSION};
@@ -50,6 +51,20 @@ pub fn parse_internal_href(href: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     Some((id.to_owned(), block))
+}
+
+/// The row of a mention of a database row (a task, a client, a payment): its id and the title it had when it was
+/// mentioned, which is what a reader without the database sees.
+#[must_use]
+pub fn row_mention(node: &crate::model::TipTapNode) -> Option<(&str, &str)> {
+    if node.kind != "mention" || node.attr_str("kind") != Some("row") {
+        return None;
+    }
+    let label = node.attr_str("label").unwrap_or("").trim();
+    Some((
+        node.attr_str("rowId").unwrap_or(""),
+        if label.is_empty() { "Untitled" } else { label },
+    ))
 }
 
 #[cfg(test)]

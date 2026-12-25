@@ -1309,6 +1309,9 @@ mod tests {
         assert_eq!(e.ordinary_tax, dec("11000"));
         assert_eq!(e.se_tax, dec("800"));
         assert!(!e.stale);
-        assert!(e.disclaimer.contains("unverified"));
+        assert!(
+            e.disclaimer
+                .contains("not checked against official figures")
+        );
     }
 }

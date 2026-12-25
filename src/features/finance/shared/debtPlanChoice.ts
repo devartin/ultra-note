@@ -70,4 +70,4 @@ export function saveDebtPlanChoice(instanceId: Id, c: DebtPlanChoice): Promise<v
   return store.getState().put(instanceId, c);
 }
 
-export const STRATEGY_LABEL: Record<DebtPlanChoice["strategy"], string> = { avalanche: "Avalanche", snowball: "Snowball", hybrid: "Hybrid" };
+export const STRATEGY_LABEL: Record<DebtPlanChoice["strategy"], string> = { avalanche: "Highest rate first", snowball: "Smallest balance first", hybrid: "Mixed" };

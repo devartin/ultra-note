@@ -6,8 +6,16 @@ import type { ChartTheme } from "./theme";
 export type ValueFormat = "money" | "number" | "percent" | ((n: number) => string);
 
 export const MARGIN = { top: 8, right: 0, bottom: 0, left: 0 } as const;
-export const X_AXIS_HEIGHT = 24;
+export const X_AXIS_HEIGHT = 26;
 export const MASK = "•••";
+
+/**
+ * Formatter for "View as table" cells: money keeps its cents on every row, so a column reads at one precision
+ * ($678.30 above $1,454.00, never above $1,454); other kinds as `valueFormatter`.
+ */
+export function tableFormatter(kind: ValueFormat, currency?: string): (n: number) => string {
+  return valueFormatter(kind, currency, true);
+}
 
 /** Compact tick formatter ($12.4k, 4.2%), masked under Hide numbers. */
 export function tickFormatter(kind: ValueFormat, currency = "USD", privacy = false): (n: number) => string {
@@ -18,13 +26,14 @@ export function tickFormatter(kind: ValueFormat, currency = "USD", privacy = fal
   return (n) => formatCompact(n);
 }
 
-/** Full-precision formatter for tooltips / readouts. */
-export function valueFormatter(kind: ValueFormat, currency = "USD"): (n: number) => string {
+/** Full-precision formatter for tooltips / readouts; `cents` keeps the cents on amounts of 1,000 and more too (tables). */
+export function valueFormatter(kind: ValueFormat, currency = "USD", cents = false): (n: number) => string {
   if (typeof kind === "function") return kind;
   if (kind === "money") {
     return (n) => {
       const abs = Math.abs(n);
-      const s = formatNumber(abs, { style: "currency", currency, currencyDisplay: "narrowSymbol", maximumFractionDigits: abs >= 1000 ? 0 : 2, minimumFractionDigits: abs >= 1000 ? 0 : 2 });
+      const digits = cents || abs < 1000 ? 2 : 0;
+      const s = formatNumber(abs, { style: "currency", currency, currencyDisplay: "narrowSymbol", maximumFractionDigits: digits, minimumFractionDigits: digits });
       return (n < 0 ? "−" : "") + s;
     };
   }
@@ -51,12 +60,46 @@ export function niceDomain(values: readonly number[], opts: { includeZero?: bool
 }
 
 export function tickStyle(t: ChartTheme) {
-  return { fontSize: 11, fill: t.textTertiary, fontFamily: t.fontFamily } as const;
+  return { fontSize: 12, fill: t.textTertiary, fontFamily: t.fontFamily } as const;
 }
 
-/** Hex/rgb(a) → rgba string with alpha (lightweight-charts needs concrete colours). */
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+/** The width of `label` in the tick font (12px), or an estimate where there is no canvas (tests). Never touches layout. */
+export function labelWidth(label: string, font: string): number {
+  if (measureCtx === undefined) {
+    try {
+      measureCtx = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+    } catch {
+      measureCtx = null;
+    }
+  }
+  if (measureCtx) {
+    measureCtx.font = `12px ${font}`;
+    const w = measureCtx.measureText(label).width;
+    if (Number.isFinite(w) && w > 0) return w;
+  }
+  // Wide glyphs ("−", "$", tabular digits) run about 7px at 12px.
+  return label.length * 7;
+}
+
+/** A label cut to `max` px with an ellipsis; one that would keep fewer than two letters is left out. */
+export function fitLabel(label: string, max: number, font: string): string {
+  const w = labelWidth(label, font);
+  if (w <= max) return label;
+  const keep = Math.floor((label.length * (max - 9)) / w);
+  return keep < 2 ? "" : `${label.slice(0, keep).trimEnd()}…`;
+}
+
+/** A value-axis width that fits its widest label, with 12px between the plot and the label and 3px to spare. */
+export function axisWidth(labels: readonly string[], font: string): number {
+  const widest = labels.reduce((m, s) => Math.max(m, labelWidth(s, font)), 0);
+  return Math.max(28, Math.ceil(widest + 12 + 3));
+}
+
+/** Any colour at an alpha: rgba() for a plain colour (a canvas needs one), color-mix() for a var(). */
 export function withAlpha(color: string, a: number): string {
   const c = color.trim();
+  if (c.startsWith("var(")) return `color-mix(in oklab, ${c} ${Math.round(a * 1000) / 10}%, transparent)`;
   if (c.startsWith("#")) {
     let h = c.slice(1);
     if (h.length === 3) h = h.split("").map((x) => x + x).join("");
@@ -69,6 +112,19 @@ export function withAlpha(color: string, a: number): string {
     return `rgba(${r}, ${g}, ${b}, ${a})`;
   }
   return c;
+}
+
+/**
+ * A tick drawn as a plain SVG `<text>` (3c perf): Recharts' own tick text measures every label word with
+ * `getStringSize` when the axis passes its width, which forces a page layout per new label (30-50 ms each in the desktop
+ * webview, on a chart's first render). Value axes (Y) need no wrapping, so their labels are drawn as they are.
+ */
+export function plainTick(t: ChartTheme, format: (v: unknown) => string) {
+  const style = tickStyle(t);
+  return function PlainTick(p: { x?: number | string; y?: number | string; payload?: { value?: unknown }; textAnchor?: string }) {
+    const anchor = p.textAnchor === "start" || p.textAnchor === "middle" || p.textAnchor === "end" ? p.textAnchor : "end";
+    return createElement("text", { x: Number(p.x ?? 0), y: Number(p.y ?? 0), dy: "0.355em", textAnchor: anchor, ...style }, format(p.payload?.value));
+  };
 }
 
 /**

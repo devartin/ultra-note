@@ -6,6 +6,7 @@
  */
 import { MAX_COLS, MAX_ROWS, quoteSheet } from './addr';
 import { formatRef, sheetPrefixText, tokenize, type RefInfo } from './lexer';
+import { movedRect, type CellMove } from './moves';
 
 export const isFormula = (input: string): boolean => input.length > 1 && input.startsWith('=');
 
@@ -102,6 +103,31 @@ export function adjustFormula(input: string, ownSheetName: string, edit: Structu
     }
     if (next.r0 !== rect.r0 || next.r1 !== rect.r1 || next.c0 !== rect.c0 || next.c1 !== rect.c1) changed = true;
     out += formatRef({ ...tok.ref, rect: next }, sheetPrefixText(tok));
+  }
+  return changed ? out : input;
+}
+
+/** A formula that was on sheet `was` and is now on `now`, after cells moved (cut and paste): references to the moved
+ *  cells follow them, the others keep pointing where they did (Rust `Move::reference`). */
+export function moveFormula(input: string, was: string, now: string, mv: CellMove): string {
+  if (!isFormula(input)) return input;
+  let changed = false;
+  let out = '';
+  for (const tok of tokenize(input)) {
+    if (tok.t !== 'ref' || !tok.ref) {
+      out += tok.v;
+      continue;
+    }
+    const on = tok.ref.sheet ?? was;
+    // Whole columns and rows move only as whole columns and rows.
+    const whole = tok.ref.kind === 'cols' ? mv.src.r0 === 0 && mv.src.r1 === MAX_ROWS - 1 && mv.at.row === 0 : tok.ref.kind === 'rows' ? mv.src.c0 === 0 && mv.src.c1 === MAX_COLS - 1 && mv.at.col === 0 : true;
+    const rect = whole && sameSheet(on, mv.from) ? movedRect(mv, tok.ref.rect) : null;
+    const to = rect ? mv.to : on;
+    // A cell that comes to the formula's own sheet needs no sheet name any more.
+    const prefix = (rect || tok.ref.sheet === undefined) && sameSheet(to, now) ? undefined : quoteSheet(to);
+    const next = rect || !!prefix !== (tok.ref.sheet !== undefined) ? formatRef({ ...tok.ref, rect: rect ?? tok.ref.rect }, prefix) : tok.v;
+    if (next !== tok.v) changed = true;
+    out += next;
   }
   return changed ? out : input;
 }

@@ -9,7 +9,7 @@
 //! * Exports apply the view's filter and sorts, use display values, skip secrets, and protect against formula
 //!   injection (a leading `'` on text starting with `= + - @ \t \r`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use emp_sheets::{CacheHost, CellEdit, Rect, Workbook};
@@ -19,11 +19,15 @@ use serde_json::json;
 use super::guard::{Guard, contain};
 use super::{UndoLog, clean_title};
 use crate::model::{Id, PageMeta, ids::new_id};
-use crate::query::cells::{self, parse_bool, parse_date_text, parse_number, split_list};
+use crate::query::amount::{self, TextRules, column_currency, mark_of, region_decimal_comma};
+use crate::query::cells::{self, parse_bool, parse_number, parse_number_mark, split_list};
 use crate::query::compute::Evaluator;
+use crate::query::config::HasConfig;
 use crate::query::engine::{self, QuerySpec};
-use crate::query::model::{CellValue, DbCreate, PropType, Property, PropertySpec, SelectOption};
-use crate::repo::databases::{OPTION_PALETTE, load_world};
+use crate::query::model::{
+    CellValue, DbCreate, PropType, Property, PropertyPatch, PropertySpec, SelectOption,
+};
+use crate::repo::databases::{OPTION_PALETTE, load_world_cached};
 use crate::repo::views::load_view;
 use crate::{Progress, Result, Store, StoreError};
 
@@ -31,6 +35,8 @@ use crate::{Progress, Result, Store, StoreError};
 pub const SAMPLE_ROWS: usize = 1_000;
 /// Distinct values above which a column is not a select.
 pub const MAX_SELECT_DISTINCT: usize = 50;
+/// Most options one import adds to a select, status or tags column (new or existing).
+pub const MAX_NEW_OPTIONS: usize = 200;
 /// Maximum columns imported.
 pub const MAX_COLUMNS: usize = 200;
 /// Rows written per transaction.
@@ -81,6 +87,9 @@ pub enum TableTarget {
         database_id: Id,
         /// Mapping.
         mapping: BTreeMap<String, String>,
+        /// Rows that show the same value in this property are updated instead of added.
+        #[serde(default)]
+        match_by: Option<Id>,
     },
     /// Create a database.
     #[serde(rename_all = "camelCase")]
@@ -102,6 +111,10 @@ pub struct TableImportResult {
     pub database_id: Id,
     /// Rows inserted.
     pub inserted: usize,
+    /// Rows that were there and got new values.
+    pub updated: usize,
+    /// Rows that were there and already said the same.
+    pub unchanged: usize,
     /// Import id (for `import_undo`).
     pub import_id: Id,
     /// Warnings.
@@ -125,9 +138,26 @@ pub struct Table {
 
 fn is_xlsx(name: &str, bytes: &[u8]) -> bool {
     let l = name.to_ascii_lowercase();
-    l.ends_with(".xlsx")
-        || l.ends_with(".xlsm")
-        || (bytes.starts_with(b"PK\x03\x04") && !l.ends_with(".csv"))
+    emp_sheets::io::legacy_import::detect_legacy(name, bytes).is_none()
+        && (l.ends_with(".xlsx")
+            || l.ends_with(".xlsm")
+            || (bytes.starts_with(b"PK\x03\x04") && !l.ends_with(".csv")))
+}
+
+/// Parses a spreadsheet file (xlsx, xls, ods) or, failing that, CSV into a workbook.
+fn parse_workbook(
+    name: &str,
+    bytes: &[u8],
+    host: Arc<dyn emp_sheets::Host>,
+    opts: &emp_sheets::io::ImportOptions,
+) -> std::result::Result<emp_sheets::io::xlsx_import::ImportResult, emp_sheets::SheetError> {
+    if let Some(f) = emp_sheets::io::legacy_import::detect_legacy(name, bytes) {
+        emp_sheets::io::legacy_import::import_legacy(bytes, f, host, opts)
+    } else if is_xlsx(name, bytes) {
+        emp_sheets::io::xlsx_import::import_xlsx(bytes, host, opts)
+    } else {
+        emp_sheets::io::csv::import_csv(bytes, "Sheet1", host, opts)
+    }
 }
 
 fn sheet_err(e: emp_sheets::SheetError) -> StoreError {
@@ -187,8 +217,11 @@ pub const MAX_TABLE_CELLS: u64 = 5_000_000;
 /// Parses CSV or XLSX bytes into a table (first row = header). `sheet` picks an XLSX sheet by name.
 pub fn read_table(name: &str, bytes: &[u8], sheet: Option<&str>, max_rows: usize) -> Result<Table> {
     contain(|| {
-        if is_xlsx(name, bytes) {
-            let res = emp_sheets::io::xlsx_import::import_xlsx(
+        if is_xlsx(name, bytes)
+            || emp_sheets::io::legacy_import::detect_legacy(name, bytes).is_some()
+        {
+            let res = parse_workbook(
+                name,
                 bytes,
                 Arc::new(CacheHost::new()),
                 &emp_sheets::io::ImportOptions::default(),
@@ -241,14 +274,129 @@ pub fn read_table(name: &str, bytes: &[u8], sheet: Option<&str>, max_rows: usize
     })
 }
 
-fn looks_money(s: &str) -> bool {
-    let t = s.trim();
-    t.starts_with(['$', '€', '£', '¥']) || t.ends_with(['€', '£']) || t.starts_with("-$")
+/// How a table's text is read before its columns are looked at: the workspace's region and currency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableRules {
+    /// Day/month order, decimal mark and clock of the workspace.
+    pub text: TextRules,
+    /// The workspace's currency: what `$`, `¥` and `kr` mean, and amounts without a sign.
+    pub currency: String,
 }
 
-/// Infers a property type from sample values (Notion-compatible rules, SPEC §17.4).
+impl Default for TableRules {
+    fn default() -> Self {
+        Self {
+            text: TextRules::default(),
+            currency: "USD".into(),
+        }
+    }
+}
+
+impl TableRules {
+    /// The rules for numbers written by a program, whose decimal mark is a point wherever the person lives (cells of
+    /// a spreadsheet file, a Notion export).
+    #[must_use]
+    pub fn with_decimal_point(mut self) -> Self {
+        self.text.decimal_comma = false;
+        self
+    }
+
+    pub(crate) fn for_file(self, t: &Table) -> Self {
+        if t.sheets.is_some() {
+            self.with_decimal_point()
+        } else {
+            self
+        }
+    }
+}
+
+/// Reads the text of one column into one property: a table import, and a text property changing to another type.
+pub(crate) struct ColumnReader<'p> {
+    prop: &'p Property,
+    text: TextRules,
+    /// A money column's currency and the usual ones that settle `$`, `¥` and `kr`, most telling first.
+    usual: Vec<String>,
+}
+
+/// What became of one text.
+pub(crate) enum Read {
+    /// Nothing to store.
+    Blank,
+    /// The value; with `false` some of it was left out.
+    Value(CellValue, bool),
+    /// It doesn't fit the property.
+    Lost,
+}
+
+impl<'p> ColumnReader<'p> {
+    /// A reader for `prop` over a column's `values`. `own` says the column had its currency before the file came
+    /// (else the file gave it, in the workspace's terms).
+    pub(crate) fn new<'a>(
+        prop: &'p Property,
+        values: impl Iterator<Item = &'a str>,
+        rules: &TableRules,
+        own: bool,
+    ) -> Self {
+        let mut usual = vec![rules.currency.clone()];
+        if own && let Some(c) = prop.money().currency {
+            usual.insert(0, c);
+        }
+        Self {
+            prop,
+            text: rules.text.of_column(values),
+            usual,
+        }
+    }
+
+    pub(crate) fn read(&self, text: &str) -> Read {
+        let p = self.prop;
+        if text.trim().is_empty() {
+            return Read::Blank;
+        }
+        let Some(mut v) = cells::from_text_rules(p, text, &self.text) else {
+            return Read::Lost;
+        };
+        // An amount names its own currency. A column that holds one currency can't take another one's: stored, it
+        // would be a different amount of money.
+        if let CellValue::Money { cur, .. } = &mut v
+            && let Some(m) = mark_of(text).filter(|m| *m != amount::Mark::Other)
+        {
+            let usual: Vec<&str> = self.usual.iter().map(String::as_str).collect();
+            match m.currency(&usual) {
+                Some(c) if c.eq_ignore_ascii_case(cur) => {}
+                Some(c) if p.money().per_row_currency => *cur = c,
+                _ => return Read::Lost,
+            }
+        }
+        match cells::validate(p, v) {
+            Ok(Some(v)) => {
+                // A list of tags of which some have no option (past the most a column takes).
+                let whole = match &v {
+                    CellValue::Multi { .. } if p.kind == PropType::MultiSelect => {
+                        cells::tags_in(text, p).1 == 0
+                    }
+                    _ => true,
+                };
+                Read::Value(v, whole)
+            }
+            Ok(None) => Read::Blank,
+            Err(_) => Read::Lost,
+        }
+    }
+}
+
+/// Infers a property type from sample values (Notion-compatible rules, SPEC §17.4) as an American workspace reads
+/// them; [`infer_column`] takes the workspace's own rules.
 #[must_use]
 pub fn infer_type(values: &[&str]) -> PropType {
+    infer_column(values, &TableRules::default())
+}
+
+/// The property type that keeps every one of the values. A number column has numbers in one decimal mark (the
+/// column's own, see [`TextRules::of_column`]) and no codes (`02134`); amounts that name their currency make it money.
+#[must_use]
+pub fn infer_column(values: &[&str], rules: &TableRules) -> PropType {
+    let text = rules.text.of_column(values.iter().copied());
     let vals: Vec<&str> = values
         .iter()
         .map(|v| v.trim())
@@ -266,14 +414,18 @@ pub fn infer_type(values: &[&str]) -> PropType {
     }) {
         return PropType::Checkbox;
     }
-    if all(&|v| parse_number(v).is_some()) {
-        return if vals.iter().any(|v| looks_money(v)) {
-            PropType::Money
-        } else {
-            PropType::Number
-        };
+    if all(&|v| parse_number_mark(v, text.decimal_comma).is_some())
+        && !vals.iter().any(|v| amount::is_code(v))
+    {
+        match column_currency(vals.iter().copied(), &[&rules.currency]) {
+            Ok(Some(_)) => return PropType::Money,
+            Ok(None) => return PropType::Number,
+            // "100 kr" where no krone is the workspace's own: the text keeps what a number would lose.
+            Err(()) => {}
+        }
     }
-    if all(&|v| parse_date_text(v).is_some()) {
+    // A date in either day/month order ("25/12/2026" too); the values are read in the column's order on import.
+    if all(&|v| cells::parse_date_text_rules(v, &text).is_some()) {
         return PropType::Date;
     }
     if all(&|v| cells::url_allowed(v) && !v.contains(' ')) {
@@ -308,9 +460,10 @@ pub fn infer_type(values: &[&str]) -> PropType {
     PropType::Text
 }
 
-/// Preview (`db_import_preview`).
-pub fn preview(name: &str, bytes: &[u8]) -> Result<ImportPreview> {
+/// Preview (`db_import_preview`) with the workspace's rules.
+pub fn preview(name: &str, bytes: &[u8], rules: &TableRules) -> Result<ImportPreview> {
     let full = read_table(name, bytes, None, crate::repo::rows::MAX_ROWS)?;
+    let rules = &rules.clone().for_file(&full);
     let columns = full
         .header
         .iter()
@@ -328,7 +481,7 @@ pub fn preview(name: &str, bytes: &[u8]) -> Result<ImportPreview> {
                 inferred: if i == 0 {
                     PropType::Title
                 } else {
-                    infer_type(&vals)
+                    infer_column(&vals, rules)
                 },
                 sample: vals
                     .iter()
@@ -353,6 +506,7 @@ pub(crate) fn specs_for(
     header: &[String],
     rows: &[Vec<String>],
     types: &[PropType],
+    rules: &TableRules,
 ) -> Vec<PropertySpec> {
     let mut seen: Vec<String> = Vec::new();
     header
@@ -380,7 +534,7 @@ pub(crate) fn specs_for(
                         let v = r.get(i).map_or("", String::as_str);
                         let items: Vec<&str> = if kind == PropType::MultiSelect { split_list(v).collect() } else { vec![v.trim()] };
                         for it in items {
-                            if !it.is_empty() && !opts.iter().any(|o| o.eq_ignore_ascii_case(it)) && opts.len() < 200 {
+                            if !it.is_empty() && !opts.iter().any(|o| o.eq_ignore_ascii_case(it)) && opts.len() < MAX_NEW_OPTIONS {
                                 opts.push(it.to_owned());
                             }
                         }
@@ -392,7 +546,14 @@ pub(crate) fn specs_for(
                         .collect();
                     spec.with_config(json!({ "options": options }))
                 }
-                PropType::Money => spec.with_config(json!({"currency": "USD"})),
+                PropType::Money => {
+                    let vals = rows.iter().map(|r| r.get(i).map_or("", String::as_str));
+                    let c = column_currency(vals, &[&rules.currency]).ok().flatten();
+                    spec.with_config(json!({
+                        "currency": c.as_ref().map_or(&rules.currency, |c| &c.code),
+                        "perRowCurrency": c.as_ref().is_some_and(|c| c.mixed),
+                    }))
+                }
                 _ => spec,
             }
         })
@@ -419,14 +580,94 @@ fn export_text(ev: &Evaluator<'_>, p: &Property, v: Option<&CellValue>) -> Strin
 }
 
 fn dangerous(s: &str) -> bool {
-    matches!(s.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r'))
+    matches!(s.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) && !numberish(s)
+}
+
+/// Negative numbers and phone numbers (`-3.5`, `+1 555 0100`, `-$1,200.00`): digits and number punctuation only,
+/// so a spreadsheet can at most read them as arithmetic, never as a function call. They are exported as is.
+fn numberish(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_digit())
+        && s.chars().all(|c| {
+            c.is_ascii_digit()
+                || matches!(
+                    c,
+                    ' ' | '.'
+                        | ','
+                        | '('
+                        | ')'
+                        | '+'
+                        | '-'
+                        | '%'
+                        | '$'
+                        | '€'
+                        | '£'
+                        | '¥'
+                        | '\u{a0}'
+                )
+        })
+}
+
+/// What two values are compared by: `Ann@Example.com ` and `ann@example.com`, `1,204` and `1204` are the same.
+fn match_key(s: &str) -> String {
+    let t = s.trim().to_lowercase();
+    match t.replace(',', "").parse::<f64>() {
+        // (`007` stays a code of its own.)
+        Ok(n) if n.is_finite() && !t.starts_with('0') => n.to_string(),
+        _ => t,
+    }
+}
+
+type Known<'a> = Vec<(Id, &'a Vec<String>)>;
+
+/// The rows of a file that are in the database already, by the value in column `at`, and the others. When the file says
+/// the same thing twice, its last line counts.
+fn split_known<'a>(
+    rows: &'a [Vec<String>],
+    at: usize,
+    here: &HashMap<String, Id>,
+) -> (Known<'a>, Vec<&'a Vec<String>>) {
+    let keys: Vec<String> = rows
+        .iter()
+        .map(|r| match_key(r.get(at).map_or("", String::as_str)))
+        .collect();
+    let last: HashMap<&str, usize> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (k.as_str(), i))
+        .collect();
+    let (mut known, mut fresh) = (Vec::new(), Vec::new());
+    for (i, r) in rows.iter().enumerate() {
+        let k = keys[i].as_str();
+        if k.is_empty() {
+            fresh.push(r);
+        } else if last.get(k) == Some(&i) {
+            match here.get(k) {
+                Some(id) => known.push((id.clone(), r)),
+                None => fresh.push(r),
+            }
+        }
+    }
+    (known, fresh)
 }
 
 impl Store {
     /// `db_import_preview`.
     pub fn db_import_preview(&self, name: &str, bytes: &[u8]) -> Result<ImportPreview> {
         self.session()?;
-        preview(name, bytes)
+        preview(name, bytes, &self.table_rules()?)
+    }
+
+    /// The workspace's rules for reading a table.
+    pub(crate) fn table_rules(&self) -> Result<TableRules> {
+        let v = self.vault_settings()?;
+        Ok(TableRules {
+            text: TextRules {
+                day_first: v.day_first(),
+                decimal_comma: region_decimal_comma(&v.locale),
+                tz: v.timezone.parse().ok(),
+            },
+            currency: v.base_currency.to_ascii_uppercase(),
+        })
     }
 
     /// `db_import_csv` (job): CSV / XLSX into a new or an existing database.
@@ -445,8 +686,128 @@ impl Store {
             if t.header.is_empty() {
                 return Err(StoreError::invalid("the file has no header row"));
             }
-            self.import_rows(&t.header, &t.rows, target, &guard)
+            let rules = self.table_rules()?.for_file(&t);
+            self.import_rows(&t.header, &t.rows, target, &rules, &guard)
         })
+    }
+
+    /// The rows of a database by what they show in `prop` (the first of several with the same value).
+    fn rows_by_key(&self, database_id: &str, prop: &str) -> Result<HashMap<String, Id>> {
+        let schema = self.db_get_schema(database_id)?;
+        let name = schema
+            .property(prop)
+            .map(|p| p.name.clone())
+            .ok_or_else(|| StoreError::invalid_field("matchBy", "unknown property"))?;
+        let (header, rows) = self.db_export_rows(database_id, None)?;
+        let at = header.iter().position(|h| *h == name);
+        let mut out = HashMap::new();
+        for (id, cells) in rows {
+            let key = at.and_then(|i| cells.get(i)).map(|c| match_key(c));
+            if let Some(k) = key.filter(|k| !k.is_empty()) {
+                out.entry(k).or_insert(id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `db_import_preview.match`: for each property a column goes into that can tell rows apart, how many rows of the
+    /// file are in the database already.
+    pub fn db_import_matches(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        database_id: &str,
+        mapping: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<Id, usize>> {
+        let t = read_table(name, bytes, None, crate::repo::rows::MAX_ROWS)?;
+        let schema = self.db_get_schema(database_id)?;
+        let mut out = BTreeMap::new();
+        for (i, h) in t.header.iter().enumerate() {
+            let Some(p) = mapping.get(h).and_then(|id| schema.property(id)) else {
+                continue;
+            };
+            if !matches!(
+                p.kind,
+                PropType::Title
+                    | PropType::Text
+                    | PropType::Email
+                    | PropType::Phone
+                    | PropType::Url
+                    | PropType::Number
+            ) {
+                continue;
+            }
+            let here = self.rows_by_key(database_id, &p.id)?;
+            let n = split_known(&t.rows, i, &here).0.len();
+            if n > 0 {
+                out.insert(p.id.clone(), n);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Makes an existing column hold what a file brings: a select, status or tags column gains the options it is
+    /// missing (at most [`MAX_NEW_OPTIONS`], palette colours in order), and a person's own money column starts to keep
+    /// each row's currency when the file has another one. An app's money column stays as the app needs it: amounts in
+    /// another currency are left out and counted ([`ColumnReader::read`]).
+    fn fit_property<'a>(
+        &self,
+        p: &Property,
+        values: impl Iterator<Item = &'a str>,
+        rules: &TableRules,
+    ) -> Result<()> {
+        match p.kind {
+            PropType::Select | PropType::Status | PropType::MultiSelect => {
+                let mut known: HashSet<String> = p
+                    .select_options()
+                    .iter()
+                    .map(|o| o.name.to_ascii_lowercase())
+                    .collect();
+                let mut missing: Vec<String> = Vec::new();
+                for v in values {
+                    let names: Vec<&str> = if p.kind == PropType::MultiSelect {
+                        split_list(v).collect()
+                    } else {
+                        vec![v.trim()]
+                    };
+                    for n in names {
+                        if missing.len() < MAX_NEW_OPTIONS
+                            && !n.is_empty()
+                            && crate::model::validate_title(n).is_ok()
+                            && known.insert(n.to_ascii_lowercase())
+                        {
+                            missing.push(n.to_owned());
+                        }
+                    }
+                }
+                self.db_select_options_add(&p.id, missing)
+            }
+            PropType::Money if p.role.is_none() && !p.money().per_row_currency => {
+                let own = p
+                    .money()
+                    .currency
+                    .unwrap_or_else(|| rules.currency.clone())
+                    .to_ascii_uppercase();
+                let other = column_currency(values, &[&own, &rules.currency])
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.mixed || c.code != own);
+                if other {
+                    let mut config = serde_json::Map::new();
+                    config.insert("perRowCurrency".into(), json!(true));
+                    config.insert("currency".into(), json!(own));
+                    self.db_property_update(
+                        &p.id,
+                        PropertyPatch {
+                            config: Some(config),
+                            ..PropertyPatch::default()
+                        },
+                    )?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Inserts parsed rows into a new / existing database (shared by CSV, XLSX, sheets and Notion).
@@ -455,11 +816,36 @@ impl Store {
         header: &[String],
         rows: &[Vec<String>],
         target: TableTarget,
+        rules: &TableRules,
         guard: &Guard<'_>,
     ) -> Result<TableImportResult> {
+        self.import_rows_as(header, rows, target, &[], rules, guard)
+    }
+
+    /// [`Self::import_rows`] of a table whose columns are `known` (our own export says what they were): only the others
+    /// are told by what is in them.
+    pub(crate) fn import_rows_as(
+        &self,
+        header: &[String],
+        rows: &[Vec<String>],
+        target: TableTarget,
+        known: &[PropertySpec],
+        rules: &TableRules,
+        guard: &Guard<'_>,
+    ) -> Result<TableImportResult> {
+        let known = |name: &str| {
+            known
+                .iter()
+                .find(|k| k.name == name && k.kind != PropType::Title)
+        };
         let import_id = new_id();
         let mut log = UndoLog::default();
         let mut warnings = Vec::new();
+        let existing = matches!(target, TableTarget::Existing { .. });
+        let match_by = match &target {
+            TableTarget::Existing { match_by, .. } => match_by.clone(),
+            TableTarget::New { .. } => None,
+        };
         let (db_id, col_props): (String, Vec<Option<String>>) = match target {
             TableTarget::New {
                 workspace_id,
@@ -470,17 +856,24 @@ impl Store {
                     .map(|i| {
                         if i == 0 {
                             PropType::Title
+                        } else if let Some(k) = known(&header[i]) {
+                            k.kind
                         } else {
                             let vals: Vec<&str> = rows
                                 .iter()
                                 .take(SAMPLE_ROWS)
                                 .map(|r| r.get(i).map_or("", String::as_str))
                                 .collect();
-                            infer_type(&vals)
+                            infer_column(&vals, rules)
                         }
                     })
                     .collect();
-                let specs = specs_for(header, rows, &types);
+                let mut specs = specs_for(header, rows, &types, rules);
+                for s in specs.iter_mut().skip(1) {
+                    if let Some(k) = known(&s.name).filter(|k| k.kind == s.kind) {
+                        s.config.clone_from(&k.config);
+                    }
+                }
                 let created = self.db_create(
                     DbCreate::new(&workspace_id, parent_id.as_deref(), &clean_title(&title))
                         .with_properties(specs.clone()),
@@ -501,6 +894,7 @@ impl Store {
             TableTarget::Existing {
                 database_id,
                 mapping,
+                ..
             } => {
                 let schema = self.db_get_schema(&database_id)?;
                 let mut props = Vec::new();
@@ -514,7 +908,7 @@ impl Store {
                                 .take(SAMPLE_ROWS)
                                 .map(|r| r.get(props.len()).map_or("", String::as_str))
                                 .collect();
-                            let ty = infer_type(&vals);
+                            let ty = infer_column(&vals, rules);
                             let col = props.len();
                             let specs = specs_for(
                                 std::slice::from_ref(h),
@@ -523,6 +917,7 @@ impl Store {
                                     .map(|r| vec![r.get(col).cloned().unwrap_or_default()])
                                     .collect::<Vec<_>>(),
                                 &[ty],
+                                rules,
                             );
                             let p = self.db_property_create(
                                 &database_id,
@@ -531,15 +926,20 @@ impl Store {
                                 specs[0].config.clone(),
                                 None,
                             )?;
+                            // New columns show up in the table views right away.
+                            self.db_show_in_table_views(&database_id, &p.id)?;
                             Some(p.id)
                         }
                         id => {
-                            if schema.property(id).is_none() {
+                            let Some(p) = schema.property(id) else {
                                 return Err(StoreError::invalid_field(
                                     "mapping",
                                     "unknown property",
                                 ));
-                            }
+                            };
+                            let i = props.len();
+                            let vals = rows.iter().map(|r| r.get(i).map_or("", String::as_str));
+                            self.fit_property(p, vals, rules)?;
                             Some(id.to_owned())
                         }
                     });
@@ -548,34 +948,93 @@ impl Store {
             }
         };
         let schema = self.db_get_schema(&db_id)?;
+        // Each column is read by its own evidence, then the workspace's region ("1.234", "3/12/2026").
+        let columns: Vec<Option<ColumnReader<'_>>> = col_props
+            .iter()
+            .enumerate()
+            .map(|(i, pid)| {
+                let p = schema.property(pid.as_deref()?)?;
+                if p.kind.is_read_only() || p.kind == PropType::Secret {
+                    return None;
+                }
+                let vals = rows.iter().map(|r| r.get(i).map_or("", String::as_str));
+                Some(ColumnReader::new(p, vals, rules, existing))
+            })
+            .collect();
         let mut inserted = 0usize;
         let mut skipped_values = 0usize;
-        for (ci, chunk) in rows.chunks(CHUNK).enumerate() {
-            guard.step((ci * CHUNK) as u64, rows.len() as u64, "rows")?;
-            let mut batch = Vec::with_capacity(chunk.len());
-            for r in chunk {
-                let mut values = BTreeMap::new();
-                for (i, pid) in col_props.iter().enumerate() {
-                    let (Some(pid), Some(text)) = (pid, r.get(i)) else {
-                        continue;
-                    };
-                    let Some(p) = schema.property(pid) else {
-                        continue;
-                    };
-                    if p.kind.is_read_only() || p.kind == PropType::Secret || text.trim().is_empty()
-                    {
-                        continue;
+        let mut read_row = |r: &[String]| {
+            let mut values = BTreeMap::new();
+            for (i, column) in columns.iter().enumerate() {
+                let (Some(column), Some(text)) = (column, r.get(i)) else {
+                    continue;
+                };
+                match column.read(text) {
+                    Read::Blank => {}
+                    Read::Value(v, whole) => {
+                        skipped_values += usize::from(!whole);
+                        values.insert(column.prop.id.clone(), v);
                     }
-                    match cells::from_text(p, text).map(|v| cells::validate(p, v)) {
-                        Some(Ok(Some(v))) => {
-                            values.insert(pid.clone(), v);
-                        }
-                        Some(Ok(None)) => {}
-                        _ => skipped_values += 1,
-                    }
+                    Read::Lost => skipped_values += 1,
                 }
-                batch.push(values);
             }
+            values
+        };
+        // The rows that are there already get the new values; an empty cell in the file takes nothing away.
+        let (mut updated, mut unchanged) = (0usize, 0usize);
+        let mut new_rows: Vec<&Vec<String>> = rows.iter().collect();
+        if let Some(by) = &match_by {
+            let at = col_props
+                .iter()
+                .position(|p| p.as_ref() == Some(by))
+                .ok_or_else(|| {
+                    StoreError::invalid_field("matchBy", "no column of the file goes there")
+                })?;
+            let here = self.rows_by_key(&db_id, by)?;
+            let was: HashMap<String, BTreeMap<Id, CellValue>> = self
+                .db_query_all(&db_id, None)?
+                .into_iter()
+                .map(|r| (r.id, r.values))
+                .collect();
+            let (known, fresh) = split_known(rows, at, &here);
+            new_rows = fresh;
+            for (ci, chunk) in known.chunks(CHUNK).enumerate() {
+                guard.step((ci * CHUNK) as u64, rows.len() as u64, "rows")?;
+                let mut updates = Vec::new();
+                for (id, r) in chunk {
+                    let old = was.get(id);
+                    let values: BTreeMap<Id, Option<CellValue>> = read_row(r)
+                        .into_iter()
+                        .filter(|(p, v)| old.and_then(|o| o.get(p)) != Some(v))
+                        .map(|(p, v)| (p, Some(v)))
+                        .collect();
+                    if values.is_empty() {
+                        unchanged += 1;
+                        continue;
+                    }
+                    let before: BTreeMap<&Id, Option<&CellValue>> = values
+                        .keys()
+                        .map(|p| (p, old.and_then(|o| o.get(p))))
+                        .collect();
+                    log.updated
+                        .push((id.clone(), serde_json::to_value(before)?));
+                    updates.push(crate::query::model::RowUpdate {
+                        id: id.clone(),
+                        values,
+                        base_rev: None,
+                    });
+                }
+                // What was there is written down before it is replaced.
+                self.import_log_save(&import_id, &log)?;
+                updated += updates.len();
+                for part in updates.chunks(crate::repo::rows::MAX_BATCH) {
+                    self.db_rows_update(part.to_vec())?;
+                }
+            }
+        }
+        for (ci, chunk) in new_rows.chunks(CHUNK).enumerate() {
+            guard.step((ci * CHUNK) as u64, rows.len() as u64, "rows")?;
+            let batch: Vec<_> = chunk.iter().map(|r| read_row(r)).collect();
             let ids = self.db_rows_insert_bulk(&db_id, batch, None)?;
             inserted += ids.len();
             if log.pages.is_empty() {
@@ -584,15 +1043,19 @@ impl Store {
             }
         }
         if skipped_values > 0 {
-            warnings.push(format!(
-                "{skipped_values} values could not be converted and were left empty."
-            ));
+            warnings.push(if skipped_values == 1 {
+                "1 value couldn’t be converted and was left empty.".to_owned()
+            } else {
+                format!("{skipped_values} values couldn’t be converted and were left empty.")
+            });
         }
         self.import_log_save(&import_id, &log)?;
         guard.step(rows.len() as u64, rows.len() as u64, "done")?;
         Ok(TableImportResult {
             database_id: db_id,
             inserted,
+            updated,
+            unchanged,
             import_id,
             warnings,
         })
@@ -620,7 +1083,7 @@ impl Store {
     ) -> Result<(Vec<String>, Vec<ExportRow>)> {
         let s = self.session()?;
         let ctx = self.date_ctx()?;
-        let world = self.read(|c| load_world(c, &s.codec, database_id))?;
+        let world = self.read(|c| load_world_cached(c, &s, database_id))?;
         let view = match view_id {
             Some(v) => Some(self.read(|c| load_view(c, &s.codec, database_id, v))?),
             None => None,
@@ -793,6 +1256,7 @@ impl Store {
                 parent_id: parent_id.map(str::to_owned),
                 title: meta.name,
             },
+            &self.table_rules()?.with_decimal_point(),
             &guard,
         )?;
         self.page_get(&res.database_id).map(|g| g.meta)
@@ -827,14 +1291,12 @@ impl Store {
         }
         let (wb, warnings) = contain(|| {
             progress.progress(0, 1, "parse");
-            let opts = emp_sheets::io::ImportOptions::default();
+            let opts = emp_sheets::io::ImportOptions {
+                day_first: self.vault_settings().is_ok_and(|v| v.day_first()),
+                ..Default::default()
+            };
             let host: Arc<dyn emp_sheets::Host> = Arc::new(CacheHost::new());
-            let r = if is_xlsx(name, bytes) {
-                emp_sheets::io::xlsx_import::import_xlsx(bytes, host, &opts)
-            } else {
-                emp_sheets::io::csv::import_csv(bytes, "Sheet1", host, &opts)
-            }
-            .map_err(sheet_err)?;
+            let r = parse_workbook(name, bytes, host, &opts).map_err(sheet_err)?;
             Ok((r.workbook, r.warnings))
         })?;
         let created = self.sheet_workbook_create_from(workspace_id, parent_id, &title, wb)?;
@@ -898,7 +1360,12 @@ mod tests {
         assert_eq!(t.header, vec!["Name", "Amount"]);
         assert_eq!(t.rows.len(), 2);
         assert_eq!(t.delimiter, ";");
-        let p = preview("x.csv", b"Name,Count,Tag\nA,1,x\nB,2,x\nC,3,y\nD,4,x\n").unwrap();
+        let p = preview(
+            "x.csv",
+            b"Name,Count,Tag\nA,1,x\nB,2,x\nC,3,y\nD,4,x\n",
+            &TableRules::default(),
+        )
+        .unwrap();
         assert_eq!(p.rows, 4);
         assert_eq!(p.columns[0].inferred, PropType::Title);
         assert_eq!(p.columns[1].inferred, PropType::Number);

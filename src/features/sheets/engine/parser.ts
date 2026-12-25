@@ -15,6 +15,8 @@ export type Node =
   | { k: 'un'; op: '-' | '+'; a: Node }
   | { k: 'bin'; op: string; a: Node; b: Node }
   | { k: 'pct'; a: Node }
+  /** `A5#`: the whole list that spills from A5. */
+  | { k: 'spill'; a: Node }
   | { k: 'arr'; rows: Node[][] }
   | { k: 'missing' };
 
@@ -69,6 +71,11 @@ class Parser {
     for (;;) {
       const t = this.peek();
       if (!t) break;
+      if (t.t === 'bad' && t.v === '#' && lhs.k === 'ref' && lhs.ref.kind === 'cell') {
+        this.i++;
+        lhs = { k: 'spill', a: lhs };
+        continue;
+      }
       if (t.t === 'op' && t.v === '%') {
         if (PCT_BP < minBp) break;
         this.i++;
@@ -193,6 +200,7 @@ export function walk(node: Node, fn: (n: Node) => void): void {
       break;
     case 'un':
     case 'pct':
+    case 'spill':
       walk(node.a, fn);
       break;
     case 'bin':

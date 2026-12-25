@@ -3,9 +3,9 @@
  * templates (`blank`, `budget`, `loan`, `savings`). Conventions (§16.5): inputs use `role:'input'`, outputs are bold,
  * a legend row sits at the top, constants live in named ranges on Inputs, header rows are frozen, dates are ISO.
  */
-import type { CellStyle, CondFormatRule, Rect } from '@/backend/types';
+import type { CellStyle, CondFormatRule, Rect, SheetChartSpec } from '@/backend/types';
 import { generateKeyBetween } from '@/lib/fractional-index';
-import { cellKey, colIndex, parseCell, parseRect } from './addr';
+import { cellKey, cellName, colIndex, keyCol, MAX_COLS, MAX_ROWS, parseCell, parseRect, splitSheetRef } from './addr';
 import { cleanStyle, stableStyleKey, type SheetData, type WorkbookData } from './calc';
 
 export class BookBuilder {
@@ -115,7 +115,38 @@ export class SheetBuilder {
     this.data.cf.push({ id: `cf${this.data.cf.length + 1}`, ...rest, rect: parseRect(range)!, styleId: style ? this.book.style(style) : undefined });
     return this;
   }
+  /**
+   * A template chart in the life-app manifests' flat form (`{type, title, range, stacked}`), added after the sheet's
+   * cells and frozen panes, as the Rust `set_charts` does: it gets the id `c<n>` and a place right of the data, below
+   * the frozen rows (`default_anchor`), unless it names its own cells with `anchor` (a rect inside the grid, as Rust
+   * `chart_from_value` takes it). Its heading and label lines are detected from the cells when it's read. A range on
+   * another sheet is left out.
+   */
+  chart(flat: Pick<SheetChartSpec, 'type' | 'range'> & Partial<Pick<SheetChartSpec, 'title' | 'stacked' | 'legend'>> & { anchor?: Rect }): this {
+    const { sheet, ref } = splitSheetRef(flat.range);
+    if (sheet !== undefined && sheet.toLowerCase() !== this.data.name.toLowerCase()) return this;
+    const rect = parseRect(ref.replace(/\$/g, ''));
+    if (!rect) return this;
+    const charts = (this.data.charts ??= []);
+    let maxC = -1;
+    for (const k of Object.keys(this.data.cells)) maxC = Math.max(maxC, keyCol(Number(k)));
+    const used = Object.keys(this.data.cells).length > 0;
+    const slot = charts.length;
+    const c0 = Math.min(Math.max(used ? maxC + 2 : 1, this.data.frozen.cols), MAX_COLS - 8);
+    const r0 = Math.min(Math.max(this.data.frozen.rows, 1) + slot * 17, MAX_ROWS - 16);
+    const range = rect.r0 === rect.r1 && rect.c0 === rect.c1 ? cellName(rect.r0, rect.c0) : `${cellName(rect.r0, rect.c0)}:${cellName(rect.r1, rect.c1)}`;
+    const spec: SheetChartSpec = { type: flat.type, range };
+    if (flat.title) spec.title = flat.title;
+    if (flat.legend) spec.legend = flat.legend;
+    if (flat.stacked) spec.stacked = true;
+    const a = flat.anchor;
+    const whole = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0;
+    const own = a && whole(a.r0) && whole(a.c0) && whole(a.r1) && whole(a.c1) && a.r0 <= a.r1 && a.c0 <= a.c1 && a.r1 < MAX_ROWS && a.c1 < MAX_COLS;
+    charts.push({ id: `c${slot + 1}`, spec, anchor: own ? { r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } : { r0, c0, r1: r0 + 14, c1: c0 + 5 } });
+    return this;
+  }
 }
+
 
 // ───────────────────────────────────────────────────────────────────────────── shared styles
 
@@ -236,19 +267,19 @@ export function buildBudget(b: BookBuilder, opts: { throughMonth?: number; throu
   tx.row('A1', ['Date', 'Description', 'Category', 'Amount', 'Account'], S.header);
   txns.forEach((t, i) => {
     const r = i + 1;
-    tx.at(r, 0, t.date, { numFmt: 'yyyy-mm-dd' });
+    tx.at(r, 0, t.date, { numFmt: 'mmm d, yyyy' });
     tx.at(r, 1, t.desc);
     tx.at(r, 2, t.cat);
     tx.at(r, 3, t.amount, { numFmt: MONEY2 });
     tx.at(r, 4, t.account, { font: { color: '#8A8A94' } });
   });
   tx.freeze(1, 0).width('A', 104).width('B', 232).width('C', 160).width('D', 104).width('E', 112);
-  tx.cf(`D2:D${txns.length + 1}`, { kind: 'data_bar', colors: ['#7D7BF5'] });
+  tx.cf(`D2:D${txns.length + 1}`, { kind: 'data_bar', colors: ['#5D95C4'] });
   const last = txns.length + 1;
 
   // Budget
   budget.set('A1', 'Household budget 2026', S.title);
-  budget.set('A2', 'Actuals are summed from Transactions with SUMIFS · edit the blue budget column', S.subtitle);
+  budget.set('A2', 'Actual amounts come from the Transactions tab. The blue column is yours to change.', S.subtitle);
   legend(budget, 'M2');
   budget.height(1, 34);
   const months = ['C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
@@ -293,7 +324,7 @@ export function buildBudget(b: BookBuilder, opts: { throughMonth?: number; throu
   months.slice(1).forEach((col, i) => budget.set(`${col}28`, `=IF(${col}9=0, "", ${months[i]}28+${col}26)`, { numFmt: MONEY }));
   budget.freeze(4, 1).width('A', 176).width('B', 104).width('O', 104).width('P', 96).width('Q', 104);
   months.forEach((col) => budget.width(col, 84));
-  budget.cf('O12:O23', { kind: 'data_bar', colors: ['#7D7BF5'] });
+  budget.cf('O12:O23', { kind: 'data_bar', colors: ['#5D95C4'] });
   budget.cf('Q12:Q23', { kind: 'cell', op: 'gt', values: ['1.05'], style: { font: { color: '#C9302C', b: true } } });
   budget.cf('Q12:Q23', { kind: 'cell', op: 'between', values: ['0.9', '1.05'], style: { font: { color: '#A15C00' } } });
   budget.cf('C27:N27', { kind: 'color_scale', colors: ['#FBE3E4', '#FBF3D9', '#DCF2E3'] });
@@ -325,11 +356,11 @@ export function buildBudget(b: BookBuilder, opts: { throughMonth?: number; throu
   overview.cf('E5:E10', { kind: 'data_bar', colors: ['#14B8A6'] });
   overview.row('A16', ['Checks', ''], S.header);
   overview.set('A17', 'Every transaction has a category');
-  overview.set('B17', `=COUNTA(Transactions!C2:C${last})=COUNTA(Transactions!A2:A${last})`, S.check);
+  overview.set('B17', `=IF(COUNTA(Transactions!C2:C${last})=COUNTA(Transactions!A2:A${last}), "OK", "Look again")`, S.check);
   overview.set('A18', 'Categories match the budget');
-  overview.set('B18', `=SUM(Budget!O9)=SUMIF(Transactions!C2:C${last}, "Salary", Transactions!D2:D${last})+SUMIF(Transactions!C2:C${last}, "Freelance", Transactions!D2:D${last})+SUMIF(Transactions!C2:C${last}, "Interest", Transactions!D2:D${last})`, S.check);
-  overview.cf('B17:B18', { kind: 'cell', op: 'eq', values: ['TRUE'], style: { fill: '#DCF2E3', font: { color: '#0B7F45', b: true } } });
-  overview.cf('B17:B18', { kind: 'cell', op: 'eq', values: ['FALSE'], style: { fill: '#FBE3E4', font: { color: '#C9302C', b: true } } });
+  overview.set('B18', `=IF(SUM(Budget!O9)=SUMIF(Transactions!C2:C${last}, "Salary", Transactions!D2:D${last})+SUMIF(Transactions!C2:C${last}, "Freelance", Transactions!D2:D${last})+SUMIF(Transactions!C2:C${last}, "Interest", Transactions!D2:D${last}), "OK", "Look again")`, S.check);
+  overview.cf('B17:B18', { kind: 'cell', op: 'eq', values: ['OK'], style: { fill: '#DCF2E3', font: { color: '#0B7F45' } } });
+  overview.cf('B17:B18', { kind: 'cell', op: 'eq', values: ['Look again'], style: { fill: '#FBE3E4', font: { color: '#C9302C', b: true } } });
   overview.freeze(4, 0).width('A', 220).width('B', 120).width('C', 32).width('D', 180).width('E', 112).width('F', 88);
 }
 
@@ -352,7 +383,7 @@ export function buildLoan(b: BookBuilder, opts: { principal?: number; rate?: num
     .name('Payment', 'Inputs!$B$13');
 
   inputs.set('A1', 'Mortgage calculator', S.title);
-  inputs.set('A2', 'Change the blue inputs; the schedule, payoff date and scenarios update instantly', S.subtitle);
+  inputs.set('A2', 'The blue cells are yours to change. Everything else is worked out for you.', S.subtitle);
   legend(inputs, 'D3');
   inputs.height(1, 34);
   inputs.row('A4', ['Inputs', ''], S.header);
@@ -361,7 +392,7 @@ export function buildLoan(b: BookBuilder, opts: { principal?: number; rate?: num
     ['Annual interest rate', rate, '0.00%'],
     ['Term (years)', years, '0'],
     ['Payments per year', 12, '0'],
-    ['First payment', opts.start ?? '2026-02-01', 'yyyy-mm-dd'],
+    ['First payment', opts.start ?? '2026-02-01', 'mmm d, yyyy'],
     ['Extra payment per period', opts.extra ?? 250, '$#,##0'],
   ];
   rowsIn.forEach(([label, v, fmt], i) => {
@@ -392,11 +423,11 @@ export function buildLoan(b: BookBuilder, opts: { principal?: number; rate?: num
   inputs.styleRange('B20', { font: { color: '#0B7F45', b: true } });
   inputs.row('A23', ['Checks', ''], S.header);
   inputs.set('A24', 'Schedule pays the loan off');
-  inputs.set('B24', `=ABS(INDEX(Schedule!H5:H${4 + n}, B17))<0.01`, S.check);
+  inputs.set('B24', `=IF(ABS(INDEX(Schedule!H5:H${4 + n}, B17))<0.01, "OK", "Look again")`, S.check);
   inputs.set('A25', 'Principal paid equals the loan');
-  inputs.set('B25', `=ROUND(SUM(Schedule!F5:G${4 + n}), 2)=ROUND(Principal, 2)`, S.check);
-  inputs.cf('B24:B25', { kind: 'cell', op: 'eq', values: ['TRUE'], style: { fill: '#DCF2E3', font: { color: '#0B7F45', b: true } } });
-  inputs.cf('B24:B25', { kind: 'cell', op: 'eq', values: ['FALSE'], style: { fill: '#FBE3E4', font: { color: '#C9302C', b: true } } });
+  inputs.set('B25', `=IF(ROUND(SUM(Schedule!F5:G${4 + n}), 2)=ROUND(Principal, 2), "OK", "Look again")`, S.check);
+  inputs.cf('B24:B25', { kind: 'cell', op: 'eq', values: ['OK'], style: { fill: '#DCF2E3', font: { color: '#0B7F45' } } });
+  inputs.cf('B24:B25', { kind: 'cell', op: 'eq', values: ['Look again'], style: { fill: '#FBE3E4', font: { color: '#C9302C', b: true } } });
   inputs.width('A', 220).width('B', 132).width('C', 32);
 
   sched.set('A1', 'Amortization schedule', S.title);
@@ -406,7 +437,7 @@ export function buildLoan(b: BookBuilder, opts: { principal?: number; rate?: num
   for (let i = 0; i < n; i++) {
     const r = 5 + i;
     sched.set(`A${r}`, i === 0 ? '1' : `=A${r - 1}+1`, { font: { color: '#8A8A94' } });
-    sched.set(`B${r}`, `=EDATE(StartDate, (A${r}-1)*12/PPY)`, { numFmt: 'yyyy-mm-dd' });
+    sched.set(`B${r}`, `=EDATE(StartDate, (A${r}-1)*12/PPY)`, { numFmt: 'mmm d, yyyy' });
     sched.set(`C${r}`, i === 0 ? '=Principal' : `=H${r - 1}`, { numFmt: MONEY2 });
     sched.set(`D${r}`, `=IF(C${r}<=0, 0, MIN(Payment, C${r}*(1+Rate/PPY)))`, { numFmt: MONEY2 });
     sched.set(`E${r}`, `=C${r}*Rate/PPY`, { numFmt: MONEY2 });
@@ -415,7 +446,7 @@ export function buildLoan(b: BookBuilder, opts: { principal?: number; rate?: num
     sched.set(`H${r}`, `=MAX(0, C${r}-F${r}-G${r})`, { numFmt: MONEY2, font: { b: true } });
   }
   sched.freeze(4, 1).width('A', 56).width('B', 104).width('C', 132).width('D', 112).width('E', 104).width('F', 104).width('G', 96).width('H', 140);
-  sched.cf(`H5:H${4 + n}`, { kind: 'data_bar', colors: ['#7D7BF5'] });
+  sched.cf(`H5:H${4 + n}`, { kind: 'data_bar', colors: ['#5D95C4'] });
   sched.cf(`A5:H${4 + n}`, { kind: 'formula', formula: '=AND($C5>0, $H5=0)', style: { fill: '#DCF2E3', font: { b: true } } });
 
   rates.set('A1', 'Payment by rate and term', S.title);
@@ -447,7 +478,7 @@ export function buildSavings(b: BookBuilder): void {
     sh.set(`A${5 + i}`, l);
     sh.set(`B${5 + i}`, v, { ...S.input, numFmt: f, align: { h: 'right' } });
   });
-  sh.row('A11', ['Year', 'Balance', 'Contributions', 'Growth', "In today's money"], { ...S.header, align: { h: 'right' } });
+  sh.row('A11', ['Year', 'Balance', 'Contributions', 'Growth', "In today’s money"], { ...S.header, align: { h: 'right' } });
   for (let y = 1; y <= 40; y++) {
     const r = 11 + y;
     sh.set(`A${r}`, `=IF(${y}>Horizon, "", ${y})`);

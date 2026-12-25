@@ -1,36 +1,54 @@
 /**
- * Tax Organizer hub (§16.4): estimated balance card, "Next up" rows (documents received, next deadline), quarterly
- * payments, deductions vs standard, insights and the persistent disclaimer; plus Estimator, Quarterly plan,
- * Documents and Deductions tabs. Copy never says "you owe" — every figure is an estimate.
+ * Taxes (§16.4, calm plan E): what will I owe, and what is next? One sentence, one figure with its working one click away,
+ * and a short list of what needs you. Then the Estimator, Payments, Documents and Deductions. The key in the band follows the
+ * tab. Copy never says "you owe": every figure is an estimate, and one quiet line on every tab says so.
  */
-import { AlertTriangle, Check, ChevronRight, FileCheck2, FileText, Plus, ReceiptText, ShieldAlert } from "lucide-react";
-import { AnimatePresence, m } from "motion/react";
-import { Suspense, useMemo, useState } from "react";
-import type { Id, Insight } from "@/backend/types";
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
+import { appName } from "@/features/lifeapps/identity";
+import { MoreHorizontal, Plus } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { api } from "@/backend";
+import type { Id } from "@/backend/types";
 import { navigate } from "@/app/router";
-import { cn } from "@/lib/cn";
-import { Badge } from "@/ui/Badge";
-import { Banner } from "@/ui/Banner";
+import { useUi } from "@/stores/ui";
+import { notify } from "@/stores/toasts";
+import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
 import { Dialog } from "@/ui/Dialog";
+import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
+import { MadeMenu } from "@/ui/lists/MadeMenu";
+import { useRowKeys } from "@/ui/lists/useRowKeys";
+import { useScreenKeys } from "@/ui/lists/useScreenKeys";
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/Menu";
 import { MoneyField } from "@/ui/MoneyField";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
+import { Section } from "@/ui/Section";
+import { Segmented } from "@/ui/Segmented";
 import { Select } from "@/ui/Select";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import type { TabItem } from "@/ui/Tabs";
-import { Tooltip } from "@/ui/Tooltip";
 import "../finance/shared/finance.css";
-import { daysBetween, dayLabel, num, todayIso } from "../finance/shared/format";
-import { Disclaimer, HubPage, InsightCard, Quiet, Section } from "../finance/shared/ui";
-import { DOC_FLOW, DOC_LABEL, STATUS_LABEL, TaxCtx, dueAtFilingText, taxMoney, useTax, useTaxData, type DocRow } from "./data";
+import "../finance/MoneyHQ/money.css";
+import { dayLabel, num, plural, todayIso } from "../finance/shared/format";
+import { Fold, useRemembered } from "../finance/shared/Fold";
+import { Disclaimer, HubPage, Quiet } from "../finance/shared/ui";
+import { DOC_FLOW, DOC_LABEL, TaxCtx, dueAtFilingText, taxMoney, useTax, useTaxData, type DocRow, type TaxData } from "./data";
+import { LEFT_OUT, borrowedRules, documentCount, isPriorReturn, itemiseReasons, yearChoices } from "./model";
+import { FirstFigures, Problem, Sentence } from "./parts";
 import { Figure } from "../finance/shared/Figure";
-import { figureLabel, itemisedComparison, noPaymentNeeded, safeHarbourKnown, type FigureId } from "../finance/shared/definitions";
+import { itemisedComparison, noPaymentNeeded, safeHarbourKnown } from "../finance/shared/definitions";
 import Estimator, { Result } from "./Estimator";
 import QuarterlyPlan, { useQuarterly } from "./QuarterlyPlan";
+import { taxRequest, type TaxAction } from "./request";
+import { isLateDoc, nextSteps, taxSentence } from "./sentence";
 import "./taxes.css";
+import { RouteSkeleton } from "@/features/shell/RouteSkeleton";
 
+/** Outside the US (r1-apps-r4#2): loaded only for the Generic organizer, so the US hub's chunk does not carry it. */
+const TaxOrganizer = lazy(() => import("@/features/lifeapps/apps/TaxOrganizer"));
 
 export interface TaxHubProps {
   instanceId: Id;
@@ -42,255 +60,338 @@ const TABS: TTab[] = ["overview", "estimator", "quarterly", "documents", "deduct
 
 export default function TaxHub({ instanceId, tab }: TaxHubProps) {
   const data = useTaxData(instanceId);
+  const [action, setAction] = useState<TaxAction | null>(null);
+  const root = useWorkspace((st) => st.lifeapps.find((i) => i.id === instanceId)?.rootPageId);
   const current = (TABS.includes(tab as TTab) ? tab : "overview") as TTab;
+  const key: TaxAction | null = current === "quarterly" ? { do: "recordPayment" } : current === "documents" ? { do: "addDocument" } : current === "estimator" ? null : { do: "logDeduction" };
+  const us = !!data.profile && !data.organizer;
+  useScreenKeys({ n: () => key && setAction(key) }, { enabled: us && !!key });
+  taxRequest.useRequest(us ? instanceId : null, setAction);
+  // Outside the US: the Generic organizer, no US federal screens (r1-apps-r4#2). Which one is known once the profile
+  // is read, so neither shows before then (the app's loading placeholder stays).
+  if (!data.profile) return <RouteSkeleton variant="dashboard" label="Loading app" />;
+  if (data.organizer)
+    return (
+      <Suspense fallback={<RouteSkeleton variant="dashboard" label="Loading app" />}>
+        <TaxOrganizer instanceId={instanceId} data={data} />
+      </Suspense>
+    );
   const go = (t: TTab) => navigate({ t: "app", instanceId, tab: t === "overview" ? undefined : t });
-  const received = data.docs.filter((d) => d.status !== "expected" && d.status !== "na").length;
-  const expected = data.docs.filter((d) => d.status !== "na").length;
+  const late = data.docs.filter((d) => isLateDoc(d, todayIso())).length;
+  const years = yearChoices(new Date(), data.year, data.packs);
   const tabs: TabItem<TTab>[] = [
     { value: "overview", label: "Overview" },
     { value: "estimator", label: "Estimator" },
-    { value: "quarterly", label: "Quarterly payments" },
-    { value: "documents", label: "Documents", count: expected ? expected - received : undefined },
+    { value: "quarterly", label: "Payments" },
+    { value: "documents", label: late ? `Documents, ${late} late` : "Documents" },
     { value: "deductions", label: "Deductions" },
   ];
-  const disclaimer = data.estimate?.disclaimer ?? (data.pack ? `Estimates for planning only, based on ${data.pack.name} ${data.pack.year} v${data.pack.version} verified ${data.pack.verifiedOn}. Not tax advice. Verify with official sources or a qualified professional.` : "Estimates for planning only. Not tax advice. Verify with official sources or a qualified professional.");
+  const label = key?.do === "recordPayment" ? "Record payment" : key?.do === "addDocument" ? "Add document" : "Log deduction";
   return (
     <TaxCtx.Provider value={data}>
       <HubPage
-        icon={ReceiptText}
-        tone="amber"
-        title={`Tax year ${data.year}`}
-        subtitle={data.profile ? <>{STATUS_LABEL[data.profile.filingStatus] ?? data.profile.filingStatus} · {data.pack ? `${data.pack.name} pack v${data.pack.version} · verified ${dayLabel(data.pack.verifiedOn, true)}` : data.profile.packId}{data.pack?.stale ? <Badge tone="warning">Stale pack</Badge> : null}</> : null}
+        title={appName("tax-organizer")}
+        menu={<AppMenuFor instanceId={instanceId} title={appName("tax-organizer")} extra={<MadeMenu rootPageId={root} first={current === "documents" ? data.dbs.documents : current === "deductions" ? data.dbs.deductions : null} />} />}
         actions={
-          <Button size="sm" variant="secondary" iconRight={ChevronRight} onClick={() => go("estimator")}>
-            Open estimator
-          </Button>
+          <>
+            {years.length > 1 ? <Select size="md" aria-label="Tax year" value={String(data.year)} onValueChange={(v) => v && data.setYear(Number(v))} options={years.map((y) => ({ value: String(y), label: String(y) }))} /> : <span className="tx-year">{data.year}</span>}
+            {key ? (
+              <Button size="md" variant="primary" icon={Plus} onClick={() => setAction(key)}>
+                {label}
+              </Button>
+            ) : null}
+          </>
         }
         tabs={tabs}
         tab={current}
         onTab={go}
-        footer={current === "estimator" ? undefined : <Disclaimer>{disclaimer}</Disclaimer>}
+        // SPEC §15 keeps the disclaimer on every tab; the Estimator says it right under its figure.
+        footer={current === "estimator" ? undefined : <FootLine />}
       >
-        {/* The disclaimer is on every tab (SPEC §15); the banner form sits on the Estimator only (PROGRAMME-v3 K4),
-            elsewhere it is the quiet footer every finance hub carries. */}
-        {current === "estimator" ? (
-          <Banner tone="warning" icon={ShieldAlert} inline className="tx-disclaimer">
-            {disclaimer}
-          </Banner>
-        ) : null}
-        <Suspense fallback={<Skeleton height={420} radius={10} />}>
-          {current === "overview" ? <Overview go={go} instanceId={instanceId} /> : null}
-          {current === "estimator" ? <Estimator /> : null}
-          {current === "quarterly" ? <QuarterlyPlan /> : null}
-          {current === "documents" ? <Documents /> : null}
-          {current === "deductions" ? <Deductions /> : null}
-        </Suspense>
+        {data.profile.startedFrom && (current === "overview" || current === "estimator") ? <NewYear data={data} onCheck={current === "estimator" ? undefined : () => go("estimator")} /> : null}
+        {current === "overview" ? <Overview go={go} /> : null}
+        {current === "estimator" ? <Estimator instanceId={instanceId} foot={<FootLine />} /> : null}
+        {current === "quarterly" ? <QuarterlyPlan instanceId={instanceId} onEstimator={() => go("estimator")} recording={action?.do === "recordPayment"} onRecorded={() => setAction(null)} /> : null}
+        {current === "documents" ? <Documents adding={action?.do === "addDocument"} onAdded={() => setAction(null)} instanceId={instanceId} /> : null}
+        {current === "deductions" ? <Deductions instanceId={instanceId} onLog={() => setAction({ do: "logDeduction" })} /> : null}
+        {action?.do === "logDeduction" ? <AddDeduction onClose={() => setAction(null)} /> : null}
       </HubPage>
     </TaxCtx.Provider>
   );
 }
 
-// ───────────────────────────────────────────────────────────────────────────── overview
-
-function Overview({ go, instanceId }: { go: (t: TTab) => void; instanceId: Id }) {
-  const tx = useTax();
-  const { whole: fmtWhole } = taxMoney(tx.currency);
-  const plan = useQuarterly();
-  const received = tx.docs.filter((d) => d.status !== "expected" && d.status !== "na").length;
-  const expected = tx.docs.filter((d) => d.status !== "na").length;
-  const deadlines = useMemo(() => {
-    const out: { name: string; date: string }[] = [];
-    for (const d of plan.data?.due ?? []) if (d.status !== "paid") out.push({ name: `${d.period} estimated payment`, date: d.date });
-    out.push({ name: "Federal return due", date: `${tx.year + 1}-04-15` });
-    for (const d of tx.docs) if (d.status === "expected" && d.expected) out.push({ name: `${d.name} from ${d.issuer}`, date: d.expected });
-    return out.filter((d) => d.date >= todayIso()).sort((a, b) => (a.date < b.date ? -1 : 1));
-  }, [plan.data, tx.docs, tx.year]);
-  const next = deadlines[0];
-  const nextDays = next ? daysBetween(todayIso(), next.date) : null;
-  const est = tx.estimate;
-  // `tax.itemised` (definitions.ts): the engine's own itemised total, floors and caps applied (the 7.5% of AGI medical
-  // floor, the SALT cap). The raw organiser sum is only a fallback, under its own label "Logged so far".
-  const logged = tx.deductions.filter((d) => d.kind !== null).reduce((a, d) => a + d.amount * d.pct, 0);
-  const cmp = itemisedComparison(est, logged);
-  const itemized = cmp?.itemised ?? 0;
-  const std = cmp?.standard ?? 0;
-  const dueAtFiling = dueAtFilingText(est, tx.year, (v) => fmtWhole(v), (d) => dayLabel(d));
-  // The same status words as the Quarterly plan (definitions.ts noPaymentNeeded): late first, then a $0 suggestion.
-  const noPayment = noPaymentNeeded(dueAtFiling?.amount ?? 0, dueAtFiling?.text ?? "", safeHarbourKnown(tx.profile));
-  const insights = useMemo(() => {
-    const out: Insight[] = [];
-    const tab = (t: string) => ({ t: "app" as const, instanceId, tab: t });
-    if (next && nextDays !== null && nextDays <= 14) out.push({ id: "dl", appInstanceId: instanceId, ruleId: nextDays <= 3 ? "deadline-3" : "deadline-14", severity: nextDays <= 3 ? "warn" : "tip", title: `${next.name} in ${nextDays} days`, body: `Due ${dayLabel(next.date, true)}.`, actions: [{ label: "See plan", route: tab("quarterly") }] });
-    const se = tx.input?.incomes.filter((i) => i.kind === "self_employment").reduce((a, i) => a + num(i.amount), 0) ?? 0;
-    if (se > 0 && !tx.payments.some((p) => p.paidOn)) out.push({ id: "se", appInstanceId: instanceId, ruleId: "se-no-estimates", severity: "warn", title: "Self-employment income but no estimated payments yet", body: "The US pack expects quarterly payments when you'll owe $1,000 or more beyond withholding.", actions: [{ label: "Plan payments", route: tab("quarterly") }] });
-    if (std && itemized >= std * 0.9 && itemized < std) out.push({ id: "item", appInstanceId: instanceId, ruleId: "itemize-close", severity: "info", title: "Itemised deductions are close to the standard deduction", body: `${fmtWhole(itemized)} itemised against ${fmtWhole(std)} standard.`, math: [{ label: cmp ? figureLabel(cmp.id) : "Itemised", value: fmtWhole(itemized) }, { label: "Standard deduction", value: fmtWhole(std) }], actions: [{ label: "Open deductions", route: tab("deductions") }] });
-    const noReceipt = tx.deductions.filter((d) => d.amount > 250 && !d.receipt);
-    if (noReceipt.length) out.push({ id: "rcpt", appInstanceId: instanceId, ruleId: "receipt-missing", severity: "tip", title: `${noReceipt.length} ${noReceipt.length === 1 ? "deduction over $250 has" : "deductions over $250 have"} no receipt`, body: noReceipt.map((d) => d.desc).slice(0, 3).join(", "), actions: [{ label: "Open deductions", route: tab("deductions") }] });
-    const late = tx.docs.filter((d) => d.status === "expected" && d.expected && daysBetween(d.expected, todayIso()) > 14);
-    if (late.length) out.push({ id: "late", appInstanceId: instanceId, ruleId: "doc-late", severity: "tip", title: `${late.length} expected ${late.length === 1 ? "document is" : "documents are"} late`, body: late.map((d) => `${d.name} (${d.issuer})`).join(", "), actions: [{ label: "Open documents", route: tab("documents") }] });
-    if (tx.pack?.stale) out.push({ id: "stale", appInstanceId: instanceId, ruleId: "pack-stale", severity: "warn", title: "The tax pack may be out of date", body: "Figures come from a pack verified more than 13 months ago or for a different year.", actions: [] });
-    return out;
-  }, [next, nextDays, tx, std, itemized, cmp, instanceId]);
-
+/** The one quiet line every tab ends with: an estimate, whose rules, and what it leaves out. */
+function FootLine() {
+  const { pack, estimate, year } = useTax();
+  const borrowed = borrowedRules(pack, year);
+  const rules = pack ? (borrowed ? `${borrowed}.` : `${pack.name} rules, ${pack.verifiedOn ? `checked ${dayLabel(pack.verifiedOn, true)}` : "not checked against official figures"}.`) : "";
   return (
-    <div className="fh-grid">
-      <div className="fh-span-7">
-        <Result est={est} loading={tx.estimating && !est} unsure={tx.profile?.unsure} compact />
-      </div>
-      <div className="fh-span-5">
-        <Section title="Next up">
-          <div className="tx-rows">
-            <button type="button" className="tx-row" onClick={() => go("documents")}>
-              <span className="min-w-0 flex-1">
-                <span className="block text-body">Documents</span>
-                <span className="block text-caption text-tertiary">W-2s and most 1099s arrive by Jan 31</span>
-              </span>
-              <span className="text-body tabular text-right">{expected ? (expected - received ? `${received} of ${expected} received` : "All received") : "None listed"}</span>
+    <Disclaimer>
+      An estimate for planning, not tax advice. {rules}
+      {estimate?.stale && !borrowed ? " They may be out of date." : ""}{" "}
+      {pack?.tier === "estimator" ? (
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" className="mo-inline">
+              What it leaves out
             </button>
-            <button type="button" className="tx-row" onClick={() => go("quarterly")}>
-              <span className="min-w-0 flex-1">
-                <span className="block text-body truncate">{next?.name ?? "Next deadline"}</span>
-                <span className="block text-caption text-tertiary">{next ? dayLabel(next.date, true) : "Nothing due"}</span>
-              </span>
-              {nextDays !== null ? <span className={cn("text-body tabular text-right", nextDays <= 14 && "text-warning-text")}>{nextDays === 0 ? "Today" : nextDays === 1 ? "In 1 day" : `In ${nextDays} days`}</span> : null}
-            </button>
-          </div>
-        </Section>
-      </div>
-      <div className="fh-span-7">
-        <Section title="Quarterly payments" actions={<Button size="xs" variant="ghost" iconRight={ChevronRight} onClick={() => go("quarterly")}>Plan</Button>} pad={false}>
-          {!plan.data ? (
-            <Skeleton height={74} />
-          ) : (
-            <table className="fh-table">
-              <tbody>
-                {plan.data.due.map((d) => (
-                  <tr key={d.period} data-status={d.status}>
-                    <td className="font-medium">{d.period}</td>
-                    <td className="text-secondary">{dayLabel(d.date)}</td>
-                    <td className="text-secondary">{d.status === "paid" ? <span className="inline-flex items-center gap-1 text-secondary"><Check size={13} /> Paid</span> : d.status === "late" ? <span className="text-loss-text">Past due</span> : d.status === "due_soon" ? <span className="text-warning-text">Due soon</span> : num(d.suggested) === 0 ? <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.short}</span> : "Suggested"}</td>
-                    <td className="num font-medium">{d.status !== "paid" && num(d.suggested) === 0 ? null : <Sensitive align="end">{fmtWhole(d.status === "paid" ? d.paid : d.suggested)}</Sensitive>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Section>
-      </div>
-      <div className="fh-span-5">
-        <Section title="Deductions vs standard" actions={<Button size="xs" variant="ghost" iconRight={ChevronRight} onClick={() => go("deductions")}>Log</Button>}>
-          {est ? (
-            <div className="flex flex-col gap-3">
-              <DedBar figure={cmp?.id ?? "tax.logged"} label={figureLabel(cmp?.id ?? "tax.logged")} value={itemized} max={Math.max(std, itemized)} tone={itemized > std ? "gain" : "neutral"} inputs={cmp?.id === "tax.itemised" ? [{ label: "Logged before floors and caps", value: fmtWhole(logged) }, ...(est ? [{ label: "AGI (medical floor 7.5%)", value: fmtWhole(est.agi) }] : [])] : undefined} />
-              <DedBar figure="tax.standard" label={figureLabel("tax.standard")} value={std} max={Math.max(std, itemized)} tone="accent" inputs={cmp && cmp.nonItemiserCharity > 0.5 ? [{ label: "Standard deduction alone", value: fmtWhole(cmp.standardBase) }, { label: "Cash gifts (non-itemiser deduction)", value: fmtWhole(cmp.nonItemiserCharity) }] : undefined} />
-              <span className="text-caption text-tertiary">
-                {itemized > std ? "Itemising is larger this year." : `Itemising is ${fmtWhole(std - itemized)} short of the standard deduction.`}
-              </span>
-            </div>
-          ) : (
-            <Skeleton height={120} />
-          )}
-        </Section>
-      </div>
-      <div className="fh-span-12">
-        <Section title="Insights">
-          {insights.length ? (
-            <div className="fh-insights">
-              {insights.map((i) => <InsightCard key={i.id} insight={i} />)}
-            </div>
-          ) : (
-            <Quiet title="Nothing due in the next two weeks" />
-          )}
-        </Section>
-      </div>
+          </PopoverTrigger>
+          <PopoverContent className="fh-figure-pop">
+            <div className="fh-figure-title">What this estimate leaves out</div>
+            <ul className="tx-left">
+              {LEFT_OUT.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+            <p className="fh-figure-def">Check important figures with official sources or a tax professional.</p>
+          </PopoverContent>
+        </Popover>
+      ) : null}
+    </Disclaimer>
+  );
+}
+
+/** A new tax year, started from the last one's figures: what still needs its own. */
+function NewYear({ data, onCheck }: { data: TaxData; onCheck?: () => void }) {
+  return (
+    <div className="tx-newyear" role="status">
+      <span className="flex-1 min-w-0">These figures start from your {data.profile!.startedFrom} ones. Check your income, and enter the tax withheld in {data.year}.</span>
+      {onCheck ? (
+        <Button size="sm" variant="secondary" onClick={onCheck}>
+          Check my figures
+        </Button>
+      ) : null}
+      <Button size="sm" variant="ghost" onClick={() => data.setProfile({ startedFrom: undefined })}>
+        They’re right
+      </Button>
     </div>
   );
 }
 
-function DedBar({ label, value, max, tone, figure, inputs }: { label: string; value: number; max: number; tone: "gain" | "accent" | "neutral"; figure: FigureId; inputs?: { label: string; value: string }[] }) {
-  const { whole: fmtWhole } = taxMoney(useTax().currency);
+// ───────────────────────────────────────────────────────────────────────────── overview
+
+function Overview({ go }: { go: (t: TTab) => void }) {
+  const tx = useTax();
+  const { whole } = taxMoney(tx.currency);
+  const plan = useQuarterly();
+  const est = tx.estimate;
+  const today = todayIso();
+  const dueAtFiling = dueAtFilingText(est, tx.year, (v) => whole(v), (d) => dayLabel(d));
+  const noPayment = noPaymentNeeded(dueAtFiling?.amount ?? 0, dueAtFiling?.text ?? "", safeHarbourKnown(tx.profile));
+  // With no income there is nothing to estimate: $0 due, 10% and "None needed" would read as an answer.
+  const start = !!tx.input && !tx.hasIncome;
+  const due = plan.data?.due ?? [];
+  const words = start || !est ? [] : taxSentence({ year: tx.year, today, balance: num(est.balance), due, needsLastYear: noPayment.needsInput, borrowed: borrowedRules(tx.pack, tx.year), stale: !!est.stale });
+  const steps = useMemo(
+    () =>
+      nextSteps({
+        year: tx.year,
+        today,
+        due: start ? [] : due,
+        docs: tx.docs,
+        noReceipt: tx.deductions.filter((d) => d.amount > 250 && !d.receipt).length,
+        selfEmployed: !start && !!tx.input?.incomes.some((i) => i.kind === "self_employment" && num(i.amount) > 0),
+        paid: tx.payments.some((p) => p.paidOn),
+      }),
+    [tx.year, today, due, start, tx.docs, tx.deductions, tx.input, tx.payments],
+  );
   return (
-    <div>
-      <div className="flex items-baseline justify-between text-body-sm mb-1">
-        <span className="text-secondary">{label}</span>
-        <span className="tabular font-semibold">
-          <Figure id={figure} inputs={inputs}>
-            <Sensitive>{fmtWhole(value)}</Sensitive>
-          </Figure>
-        </span>
-      </div>
-      {/* Both bars share one scale: the larger of the two fills the track, so $0 against $16,530 reads empty and full.
-          Set, not animated: the bars follow the estimate as it arrives (no motion on arrival). */}
-      <div className="fh-meter tx-ded-meter" data-tone={tone}>
-        <i style={{ transform: `scaleX(${max > 0 ? Math.min(1, Math.max(0, value / max)) : 0})` }} />
-      </div>
+    <div className="mb">
+      {start ? (
+        <FirstFigures onMore={() => go("estimator")} />
+      ) : tx.problem ? (
+        <Problem message={tx.problem} onRetry={tx.retry} />
+      ) : (
+        <Result
+          est={est}
+          loading={!est}
+          unsure={tx.profile?.unsure}
+          said={words.length ? <Sentence words={words} currency={tx.currency} /> : null}
+          action={
+            noPayment.needsInput && words[0] !== undefined && String(words[0]).startsWith("Add last year") ? (
+              <button type="button" className="mo-inline" onClick={() => go("quarterly")}>
+                Add it
+              </button>
+            ) : null
+          }
+        />
+      )}
+      <Section title="What’s next">
+        <ul className="mo-list">
+          {steps.map((x) => (
+            <li key={x.key}>
+              <button type="button" className="mo-due" onClick={() => go(x.go)} data-late={x.late ? "" : undefined}>
+                <span className="mo-who">
+                  <Sentence words={x.words} currency={tx.currency} />
+                </span>
+                <span className="tx-when">{x.when}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Section>
     </div>
   );
 }
 
 // ───────────────────────────────────────────────────────────────────────────── documents
 
-function Documents() {
+/** The document checklist's "For" column in words: whose form it is (`self` → "For you"). */
+function forLabel(v: string | null | undefined): string {
+  const t = (v ?? "").trim();
+  if (!t) return "";
+  const k = t.toLowerCase();
+  if (k === "self" || k === "me" || k === "you") return "For you";
+  if (k === "spouse" || k === "partner") return "For your spouse";
+  if (k === "joint" || k === "both") return "For both of you";
+  return t;
+}
+
+/** A form that has come is ticked; what happens to it after that is a word at the end of its row. */
+function Documents({ instanceId, adding, onAdded }: { instanceId: Id; adding: boolean; onAdded: () => void }) {
   const tx = useTax();
+  const today = todayIso();
+  const { dbs } = tx;
+  const [starting, setStarting] = useState(false);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  // "Add document" makes the row and opens it at the side, its name ready to type.
+  useEffect(() => {
+    if (!adding) return;
+    onAdded();
+    if (!dbs.documents) return;
+    api.db
+      .rowCreate({ databaseId: dbs.documents })
+      .then((r) => {
+        useUi.getState().openPeek({ t: "row", id: r.id });
+        tx.reload();
+      })
+      .catch((e) => notify.fromError(e, "Couldn’t add a document"));
+  }, [adding]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A ticked row stays where it is until the pointer or the focus leaves the list, so ten ticks in a row never land on a
+  // row that has just moved up. `held`: the row, and whether it is still listed as waiting.
+  const [held, setHeld] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const release = () => setHeld((h) => (h.size ? new Map() : h));
+  const listed = (d: DocRow) => held.get(d.id) ?? d.status === "expected";
   const groups = useMemo(() => {
     const m = new Map<string, DocRow[]>();
-    for (const d of tx.docs) {
-      const k = d.status === "na" ? "Not needed" : d.status === "expected" ? "Waiting for" : "In hand";
-      const list = m.get(k) ?? [];
-      list.push(d);
-      m.set(k, list);
-    }
-    return ["Waiting for", "In hand", "Not needed"].filter((k) => m.has(k)).map((k) => [k, m.get(k)!] as const);
-  }, [tx.docs]);
-  if (!tx.schemas.documents) return <Skeleton height={360} radius={10} />;
-  return (
-    <div className="flex flex-col gap-4">
-      {groups.map(([g, list]) => (
-        <Section key={g} title={g} subtitle={g === "Waiting for" ? "Click a status to move it along." : undefined} pad={false}>
-          <AnimatePresence initial={false}>
-            {list.map((d) => {
-              const late = d.status === "expected" && d.expected && daysBetween(d.expected, todayIso()) > 14;
-              const idx = DOC_FLOW.indexOf(d.status);
-              return (
-                <m.div key={d.id} layout className="tx-doc" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                  <span className="tx-doc-icon" data-status={d.status} aria-hidden>{d.status === "expected" ? <FileText size={16} /> : <FileCheck2 size={16} />}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-body font-semibold">{d.name}</span>
-                      <span className="text-body-sm text-secondary truncate">{d.issuer}</span>
-                      {late ? <Badge tone="warning" icon={AlertTriangle}>Late</Badge> : null}
-                    </div>
-                    <div className="text-caption text-tertiary truncate" style={{ fontWeight: 400 }}>
-                      {d.purpose}
-                      {d.expected ? ` · expected by ${dayLabel(d.expected, true)}` : ""}
-                      {d.notes ? ` · ${d.notes}` : ""}
-                    </div>
-                  </div>
-                  <div className="tx-steps" role="group" aria-label={`Status of ${d.name}`}>
-                    {DOC_FLOW.map((s, i) => (
-                      <Tooltip key={s} content={DOC_LABEL[s]}>
-                        <button type="button" className={cn("tx-step", i <= idx && "is-done", i === idx && "is-current")} onClick={() => void tx.setDocStatus(d.id, s)} aria-pressed={i === idx} aria-label={DOC_LABEL[s]}>
-                          <span />
-                        </button>
-                      </Tooltip>
-                    ))}
-                    <span className="tx-step-label">{DOC_LABEL[d.status] ?? d.status}</span>
-                  </div>
-                  <Button size="xs" variant="ghost" title={d.status === "na" ? "Move back to the checklist" : "This form doesn't apply to me this year"} onClick={() => void tx.setDocStatus(d.id, d.status === "na" ? "expected" : "na")}>
-                    {d.status === "na" ? "Needed after all" : "Not needed"}
-                  </Button>
-                </m.div>
-              );
-            })}
-          </AnimatePresence>
-        </Section>
-      ))}
-      {tx.schemas.documents ? (
-        <div className="flex justify-end">
-          <Button size="sm" variant="ghost" iconRight={ChevronRight} onClick={() => navigate({ t: "db", id: tx.schemas.documents!.database.id })}>
-            Open the checklist database
+    const put = (k: string, d: DocRow) => m.set(k, [...(m.get(k) ?? []), d]);
+    const waiting = tx.docs.filter((d) => d.status !== "n_a" && listed(d)).sort((a, b) => ((a.expected ?? "9") < (b.expected ?? "9") ? -1 : 1));
+    for (const d of waiting) put(isLateDoc({ ...d, status: "expected" }, today) ? "Late" : d.expected && !isPriorReturn(d.name) ? `By ${dayLabel(d.expected, true)}` : "Any time", d);
+    const late = m.get("Late");
+    const rest = [...m.entries()].filter(([k]) => k !== "Late" && k !== "Any time");
+    const any = m.get("Any time");
+    return [...(late ? [["Late", late] as const] : []), ...rest, ...(any ? [["Any time", any] as const] : [])];
+  }, [tx.docs, today, held]); // eslint-disable-line react-hooks/exhaustive-deps
+  const inHand = tx.docs.filter((d) => d.status !== "n_a" && !listed(d));
+  const not = tx.docs.filter((d) => d.status === "n_a");
+  const byId = new Map(tx.docs.map((d) => [d.id, d]));
+  const tick = (id: string) => {
+    const d = byId.get(id);
+    if (!d) return;
+    setHeld((h) => new Map(h).set(id, listed(d)));
+    void tx.setDocStatus(id, d.status === "expected" ? "received" : "expected");
+  };
+  const keys = useRowKeys({ ids: [...groups.flatMap(([, l]) => l), ...inHand].map((d) => d.id), onToggle: tick, onOpen: (id) => useUi.getState().openPeek({ t: "row", id }), onMenu: (id) => setMenuFor(id) });
+  if (!tx.loaded) return tx.problem ? <Problem title="Your documents couldn’t be read" message={tx.problem} onRetry={tx.retry} /> : <Skeleton height={360} radius={10} />;
+  const { received, expected } = documentCount(tx.docs);
+  const before = tx.docsBefore.filter((d) => d.status !== "n_a").length;
+  const none = !tx.docs.some((d) => d.expected && !isPriorReturn(d.name));
+  const row = (d: DocRow) => {
+    const next = d.status === "received" ? "reviewed" : d.status === "reviewed" ? "sent_to_preparer" : null;
+    const more = [d.issuer || isPriorReturn(d.name) ? forLabel(d.purpose) : "", d.notes].filter(Boolean).join(", ");
+    return (
+      <li key={d.id} className="mo-fact tx-form" data-in={d.status === "expected" ? undefined : ""}>
+        <Checkbox tabIndex={-1} checked={d.status !== "expected"} onCheckedChange={() => tick(d.id)} aria-label={`${d.name}${d.issuer ? ` from ${d.issuer}` : ""} has come`} />
+        <button type="button" className="mo-who" {...keys.row(d.id)} onClick={() => useUi.getState().openPeek({ t: "row", id: d.id })}>
+          <b>{d.name}</b> <span className="tx-issuer">{isPriorReturn(d.name) ? "" : d.issuer || "Add who sends it"}</span>
+          {more ? <span className="mo-note tx-more-words">{more}</span> : null}
+        </button>
+        {next ? (
+          <Button size="sm" variant="link" className="mo-quietkey" onClick={() => void tx.setDocStatus(d.id, next)}>
+            {next === "reviewed" ? "Mark reviewed" : "Mark sent"}
           </Button>
-        </div>
+        ) : null}
+        <Menu open={menuFor === d.id} onOpenChange={(o) => setMenuFor(o ? d.id : null)}>
+          <MenuTrigger asChild>
+            <IconButton icon={MoreHorizontal} size="sm" tabIndex={-1} label={`More for ${d.name}`} className="mo-quietkey" />
+          </MenuTrigger>
+          <MenuContent align="end" width={210}>
+            {DOC_FLOW.map((x) => (
+              <MenuCheckboxItem key={x} checked={d.status === x} onCheckedChange={() => void tx.setDocStatus(d.id, x)}>
+                {DOC_LABEL[x]}
+              </MenuCheckboxItem>
+            ))}
+            <MenuSeparator />
+            <MenuItem onSelect={() => void tx.setDocStatus(d.id, "n_a")}>Not needed this year</MenuItem>
+            <MenuItem onSelect={() => navigate({ t: "row", id: d.id })}>Open as a page</MenuItem>
+          </MenuContent>
+        </Menu>
+        {d.status !== "expected" && d.status !== "received" ? <span className="mo-note">{DOC_LABEL[d.status]}</span> : null}
+      </li>
+    );
+  };
+  const openDb = dbs.documents ? () => navigate({ t: "db", id: dbs.documents! }) : undefined;
+  return (
+    <div className="mb">
+      {none ? (
+        !openDb ? (
+          <Quiet title="The document checklist was deleted" body="If it is in the Trash, you can restore it from there." />
+        ) : before ? (
+          <Quiet
+            title={`No documents for ${tx.year} yet`}
+            body={`Start with the ${before} ${before === 1 ? "form" : "forms"} from your ${tx.year - 1} checklist, then change what is different.`}
+            action={
+              <Button variant="secondary" icon={Plus} loading={starting} onClick={() => { setStarting(true); void tx.startChecklist().finally(() => setStarting(false)); }}>
+                Start from {tx.year - 1}
+              </Button>
+            }
+          />
+        ) : (
+          <Quiet title={`No documents for ${tx.year} yet`} body="Add the forms you expect, such as a W-2 from each employer and a 1099 from each bank or broker." />
+        )
+      ) : (
+        <p className="mo-said">{received === expected ? "Everything has come." : received === 0 ? "Nothing has come yet. Tick each form as it arrives." : `${received} of ${expected} ${expected === 1 ? "form has" : "forms have"} come. Tick each one as it arrives.`}</p>
+      )}
+      <div
+        className="flex flex-col gap-7"
+        {...keys.list}
+        onPointerLeave={release}
+        onBlur={(e) => {
+          keys.list.onBlur(e);
+          if (!e.currentTarget.contains(e.relatedTarget)) release();
+        }}
+      >
+        {groups.map(([g, list]) => (
+          <Section key={g} title={g} className={g === "Late" ? "tx-late" : undefined}>
+            <ul className="mo-list">{list.map(row)}</ul>
+          </Section>
+        ))}
+        {inHand.length ? (
+          <Section title="In hand">
+            <ul className="mo-list">{inHand.map(row)}</ul>
+          </Section>
+        ) : null}
+      </div>
+      {not.length ? (
+        <Fold scope={instanceId} name="docs:not" title={plural(not.length, "form") + " not needed"}>
+          <ul className="mo-list">
+            {not.map((d) => (
+              <li key={d.id} className="mo-fact">
+                <span className="mo-who">
+                  {d.name} <span className="tx-issuer">{d.issuer}</span>
+                </span>
+                <Button size="sm" variant="link" onClick={() => void tx.setDocStatus(d.id, "expected")}>
+                  Needed after all
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Fold>
+      ) : null}
+      {openDb ? (
+        <Button size="sm" variant="link" className="self-start" onClick={openDb}>
+          Open as a table
+        </Button>
       ) : null}
     </div>
   );
@@ -310,79 +411,137 @@ const DED_CATS = [
   { value: "ira", label: "IRA contribution" },
 ];
 
-function Deductions() {
+function Deductions({ instanceId, onLog }: { instanceId: Id; onLog: () => void }) {
   const tx = useTax();
-  const { whole: fmtWhole, money: fmtMoney } = taxMoney(tx.currency);
-  const [adding, setAdding] = useState(false);
-  const byCat = useMemo(() => {
-    const m = new Map<string, { name: string; total: number; n: number }>();
-    for (const d of tx.deductions) {
-      const e = m.get(d.category) ?? { name: d.categoryName, total: 0, n: 0 };
-      e.total += d.amount * d.pct;
-      e.n++;
-      m.set(d.category, e);
-    }
-    return [...m.entries()].sort((a, b) => b[1].total - a[1].total);
-  }, [tx.deductions]);
-  const total = tx.deductions.reduce((a, d) => a + d.amount * d.pct, 0);
+  const { whole, money: fmtMoney } = taxMoney(tx.currency);
+  const [byCategory, setByCategory] = useRemembered(instanceId, "tax:bycat");
+  const view = byCategory ? "category" : "list";
+  const [logging, setLogging] = useState<string | null>(null);
+  const est = tx.hasIncome ? tx.estimate : undefined;
+  // `tax.itemised` (definitions.ts): the engine's own itemised total, floors and caps applied (the 7.5% of AGI medical
+  // floor, the SALT cap). The raw sum is only a fallback, under its own label "Logged so far".
+  const cmp = itemisedComparison(est, tx.deductionTotals.itemisable);
+  const reasons = est ? itemiseReasons(est, tx.itemized, tx.pack?.itemizedFloors, !!tx.input?.incomes.some((x) => x.kind === "wages" && num(x.amount) > 0)) : [];
+  // Summed in Rust in decimals (`tax_records`, 3c perf P2-13).
+  const total = tx.deductionTotals.all;
+  const amount = (v: number) => <Sensitive>{whole(v)}</Sensitive>;
+  const groups: [string, { name: string; total: number }, typeof tx.deductions][] = view === "category" ? tx.deductionTotals.byCategory.map(([k, v]) => [k, v, tx.deductions.filter((d) => d.key === k || d.categoryName === v.name)]) : [["all", { name: "", total }, tx.deductions]];
+  const ids = groups.flatMap(([, , l]) => l.map((d) => d.id));
+  const open = (id: string) => useUi.getState().openPeek({ t: "row", id });
+  const keys = useRowKeys({ ids, onOpen: open });
+  if (!tx.deductions.length)
+    return (
+      <div className="mb">
+        <Quiet title="No deductions yet" body="Log gifts, medical bills and business costs as they happen, and see what they change." action={<Button variant="secondary" onClick={onLog}>Log the first one</Button>} />
+      </div>
+    );
+  const wins = cmp ? cmp.itemised - cmp.standard : 0;
   return (
-    <div className="fh-grid">
-      <Section className="fh-span-4" title="By category" subtitle={<>Total logged <Sensitive>{fmtWhole(total)}</Sensitive></>}>
-        <div className="flex flex-col gap-3">
-          {byCat.map(([k, v]) => (
-            <div key={k}>
-              <div className="flex justify-between text-body-sm mb-1">
-                <span className="text-secondary">{v.name}</span>
-                <span className="tabular font-semibold"><Sensitive>{fmtWhole(v.total)}</Sensitive></span>
-              </div>
-              <div className="fh-meter"><i style={{ transform: `scaleX(${total ? v.total / total : 0})` }} /></div>
+    <div className="mb">
+      <section className="mo-stand">
+        <p className="mo-label">Logged in {tx.year}</p>
+        <div className="mo-figure md-when">
+          <Figure
+            id="tax.logged"
+            block
+            inputs={
+              cmp
+                ? [
+                    { label: "If you itemised", value: whole(cmp.itemised) },
+                    { label: "Standard deduction", value: whole(cmp.standardBase) },
+                    ...(cmp.nonItemiserCharity > 0.5 ? [{ label: "Cash gifts on top of it", value: whole(cmp.nonItemiserCharity) }] : []),
+                  ]
+                : undefined
+            }
+            note={<CountsHow />}
+          >
+            {amount(total)}
+          </Figure>
+        </div>
+        <p className="mo-said">
+          {!cmp ? (
+            "Add your income in the Estimator to see what they change."
+          ) : wins > 0 ? (
+            <>Itemising takes off {amount(wins)} more than the standard deduction this year.</>
+          ) : (
+            <>
+              The standard deduction still takes off <Figure id="tax.standard">{amount(-wins)}</Figure> more than itemising would.
+            </>
+          )}
+        </p>
+        {reasons.map((x, i) => (
+          <p key={i} className="mo-none tx-reason">
+            <Sentence words={x.words} currency={tx.currency} />{" "}
+            {x.log ? (
+              <button type="button" className="mo-inline" onClick={() => setLogging(x.log!)}>
+                Log it
+              </button>
+            ) : null}
+          </p>
+        ))}
+      </section>
+      <section>
+        <div className="flex items-center justify-between gap-4 mb-2">
+          <Segmented value={view} onValueChange={(v) => setByCategory(v === "category")} aria-label="Show as" options={[{ value: "list", label: "List" }, { value: "category", label: "By category" }]} />
+          {tx.dbs.deductions ? (
+            <Button size="sm" variant="link" onClick={() => navigate({ t: "db", id: tx.dbs.deductions! })}>
+              Open as a table
+            </Button>
+          ) : null}
+        </div>
+        <div {...keys.list}>
+          {groups.map(([k, g, list]) => (
+            <div key={k} className={view === "category" ? "tx-cat" : undefined}>
+              {view === "category" ? (
+                <div className="ma-head">
+                  <h2 className="t-section">{g.name}</h2>
+                  <span className="ma-sum tabular">{amount(g.total)}</span>
+                </div>
+              ) : null}
+              <ul className="mo-list">
+                {list.map((d) => (
+                  <li key={d.id}>
+                    <button type="button" className="mo-due" {...keys.row(d.id)} onClick={() => open(d.id)}>
+                      <span className="mo-when tx-day">{d.date ? dayLabel(d.date) : ""}</span>
+                      <span className="mo-who mo-named">
+                        <span className="truncate">{d.desc}</span>
+                        {d.payee ? <span className="mo-note truncate">{d.payee}</span> : null}
+                      </span>
+                      {!d.receipt && d.amount > 250 ? <span className="tx-noreceipt">No receipt</span> : null}
+                      {view === "list" ? <span className="tx-kind">{d.categoryName}</span> : null}
+                      <span className="mo-amt tx-amt">
+                        <Sensitive align="end">{fmtMoney(d.deductible)}</Sensitive>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </div>
           ))}
-          <div className="text-caption text-tertiary mt-1" style={{ fontWeight: 400 }}>
-            Business and home-office costs reduce self-employment income; HSA and IRA lower AGI; charity, medical, state taxes and mortgage interest count only if you itemise.
-          </div>
         </div>
-      </Section>
-      <Section className="fh-span-8" title="Deductions & credits" actions={<Button size="xs" variant="primary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} pad={false}>
-        {tx.deductions.length ? (
-          <table className="fh-table">
-            <thead>
-              <tr>
-                <th>Description</th>
-                <th>Category</th>
-                <th>Date</th>
-                <th>Receipt</th>
-                <th className="num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tx.deductions.map((d) => (
-                <tr key={d.id}>
-                  <td>
-                    <div className="font-medium">{d.desc}</div>
-                    <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>{d.payee}</div>
-                  </td>
-                  <td><Badge tone="outline">{d.categoryName}</Badge></td>
-                  <td className="text-secondary">{d.date ? dayLabel(d.date, true) : "—"}</td>
-                  <td>{d.receipt ? <span className="inline-flex items-center gap-1 text-caption text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Kept</span> : d.amount > 250 ? <Badge tone="warning">Missing</Badge> : <span className="text-caption text-tertiary">—</span>}</td>
-                  <td className="num font-medium"><Sensitive align="end">{fmtMoney(d.amount * d.pct)}</Sensitive></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <Quiet icon={ReceiptText} title="No deductions yet" body="Log gifts, medical bills and business costs as they happen." action={<Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Log deduction</Button>} />
-        )}
-      </Section>
-      {adding ? <AddDeduction onClose={() => setAdding(false)} /> : null}
+      </section>
+      {logging ? <AddDeduction category={logging} onClose={() => setLogging(null)} /> : null}
     </div>
   );
 }
 
-function AddDeduction({ onClose }: { onClose: () => void }) {
+/** What the logged costs do to the estimate, said as it is for the year's own figures. */
+function CountsHow() {
+  const tx = useTax();
+  const { costs, hsa, ira } = tx.logged;
+  const both = [hsa, ira].some((x) => x.typed > 0 && x.logged > 0);
+  return (
+    <>
+      Gifts, medical bills, state taxes and mortgage interest count if you itemise. HSA and IRA contributions lower your taxable income{both ? "; one you also typed in the Estimator counts once, as typed there" : ""}.{" "}
+      {costs.income > 0 ? (tx.profile?.costsFromLog ? "Business and home-office costs come off your self-employment income." : "Business and home-office costs count when the Estimator is told your self-employment figure is before costs.") : "Business and home-office costs count only against self-employment income."}
+    </>
+  );
+}
+
+function AddDeduction({ onClose, category = "charity" }: { onClose: () => void; category?: string }) {
   const tx = useTax();
   const [desc, setDesc] = useState("");
-  const [cat, setCat] = useState<string | null>("charity");
+  const [cat, setCat] = useState<string | null>(category);
   const [amount, setAmount] = useState<string | null>(null);
   const [date, setDate] = useState(todayIso());
   const [payee, setPayee] = useState("");
@@ -398,13 +557,13 @@ function AddDeduction({ onClose }: { onClose: () => void }) {
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!valid} onClick={() => void tx.addDeduction({ desc: desc.trim(), date, category: cat!, amount: num(amount), payee, receipt }).then(onClose)}>
-            Log it
+            Log
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3">
-        <Input label="What was it?" value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="e.g. Year-end gift to the food bank" autoFocus />
+        <Input label="What was it?" value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="For example, a gift to the food bank" autoFocus />
         <div className="grid grid-cols-2 gap-3">
           <Select label="Category" value={cat} onValueChange={setCat} options={DED_CATS} />
           <MoneyField label="Amount" currency={tx.currency} value={amount} onChange={setAmount} />

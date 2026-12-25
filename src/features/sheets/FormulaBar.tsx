@@ -2,31 +2,34 @@
  * Formula bar (§5.11: 32px, mono 13): the name box (jump to a cell / range / name, or name the selection), an fx
  * button that starts a formula with the function list open, and the input mirrored with the in-cell editor.
  */
-import { ChevronDown, X, Check } from 'lucide-react';
+import { regionText } from './region';
+import { AlertCircle, ChevronDown, X, Check, PenLine } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { api } from '@/backend';
 import { notify } from '@/stores/toasts';
 import { IconButton } from '@/ui/IconButton';
 import { Tooltip } from '@/ui/Tooltip';
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/ui/Menu';
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu';
 import { parseRect, splitSheetRef } from './engine/addr';
 import { handleEditKey } from './CellEditor';
-import { formulaSpans } from './formula';
+import { formulaSpans, friendlyFormulaError } from './formula';
+import { isBlankFile } from './sheetActions';
 import { acceptCompletion, FormulaAssist, useAssist, type AssistItem } from './FormulaAssist';
 import { useGridVersion, type GridController } from './GridController';
 
 export interface FormulaBarProps {
   ctrl: GridController;
+  openNames: () => void;
   barRef: React.RefObject<HTMLTextAreaElement | null>;
 }
 
-export function FormulaBar({ ctrl, barRef }: FormulaBarProps) {
+export function FormulaBar({ ctrl, barRef, openNames }: FormulaBarProps) {
   useGridVersion(ctrl);
   const edit = ctrl.edit;
   const editingHere = !!edit && edit.origin === 'bar';
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [assist, setIndex, dismiss] = useAssist(editingHere ? edit!.text : null, edit?.caret ?? 0, ctrl.names);
-  const value = edit ? edit.text : ctrl.activeInput;
+  const value = edit ? edit.text : regionText(ctrl.activeInput);
   const fxRef = useRef<HTMLButtonElement | null>(null);
 
   // S15: the fx keycap depresses when a formula is committed with Enter (or the ✓ button).
@@ -92,8 +95,8 @@ export function FormulaBar({ ctrl, barRef }: FormulaBarProps) {
   };
 
   return (
-    <div className="emp-formula-bar" data-editing={edit ? '' : undefined}>
-      <NameBox ctrl={ctrl} />
+    <div className="emp-formula-bar" data-editing={edit ? '' : undefined} data-formula={value.startsWith('=') ? '' : undefined}>
+      <NameBox ctrl={ctrl} openNames={openNames} />
       <div className="emp-fbar-actions">
         {edit ? (
           <>
@@ -131,6 +134,7 @@ export function FormulaBar({ ctrl, barRef }: FormulaBarProps) {
           ref={barRef}
           className="emp-fbar-input"
           aria-label="Formula bar"
+          placeholder={isBlankFile(ctrl) ? 'Type a value, or = for a formula' : undefined}
           rows={1}
           spellCheck={false}
           autoComplete="off"
@@ -150,12 +154,20 @@ export function FormulaBar({ ctrl, barRef }: FormulaBarProps) {
           }}
         />
       </div>
+      {!edit && ctrl.activeInfo.error ? (
+        <Tooltip content={friendlyFormulaError(ctrl.activeInfo.error, ctrl.activeInput)}>
+          <span className="emp-fbar-error" role="note">
+            <AlertCircle size={14} aria-hidden />
+            <span className="emp-fbar-error-text">{friendlyFormulaError(ctrl.activeInfo.error, ctrl.activeInput)}</span>
+          </span>
+        </Tooltip>
+      ) : null}
       <FormulaAssist anchor={wrapRef} state={assist} open={editingHere} onPick={pick} onHover={setIndex} />
     </div>
   );
 }
 
-function NameBox({ ctrl }: { ctrl: GridController }) {
+function NameBox({ ctrl, openNames }: { ctrl: GridController; openNames: () => void }) {
   const label = ctrl.selectionLabel;
   const [draft, setDraft] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -261,6 +273,10 @@ function NameBox({ ctrl }: { ctrl: GridController }) {
                 {n.name}
               </MenuItem>
             ))}
+            <MenuSeparator />
+            <MenuItem icon={PenLine} onSelect={() => window.setTimeout(openNames, 0)}>
+              Rename or remove names…
+            </MenuItem>
           </MenuContent>
         </Menu>
       ) : null}

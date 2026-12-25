@@ -46,7 +46,7 @@ function readEntries(buf: DataView): ZipEntry[] {
 }
 
 async function entryText(buf: DataView, e: ZipEntry): Promise<string> {
-  if (e.size > MAX_ENTRY || e.compSize > MAX_ENTRY) throw new Error('This workbook is too large to import');
+  if (e.size > MAX_ENTRY || e.compSize > MAX_ENTRY) throw new Error('This spreadsheet is too large to import');
   const lh = e.offset;
   if (buf.getUint32(lh, true) !== 0x04034b50) throw new Error('Corrupt .xlsx file');
   const start = lh + 30 + buf.getUint16(lh + 26, true) + buf.getUint16(lh + 28, true);

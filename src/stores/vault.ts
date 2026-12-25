@@ -5,8 +5,10 @@
 import { create } from 'zustand';
 import { api, hasCode } from '@/backend';
 import type { LockReason, VaultStatus } from '@/backend/types';
+import { flushAll } from './flush';
 
-export type AppPhase = 'booting' | 'onboarding' | 'lock' | 'shell' | 'error';
+/** `unavailable`: a workspace is on this computer but did not open (never first run, never the lock screen). */
+export type AppPhase = 'booting' | 'onboarding' | 'lock' | 'shell' | 'unavailable' | 'error';
 
 interface VaultState {
   status: VaultStatus | null;
@@ -25,6 +27,12 @@ interface VaultState {
   /** Resolves with the new status; rejects with BAD_PASSWORD / RATE_LIMITED {retryAfterMs}. */
   unlock(password: string): Promise<VaultStatus>;
   unlockWithRecovery(words: string[], newPassword: string): Promise<VaultStatus>;
+  /**
+   * Lock now (Ctrl+Shift+L, the lock indicator, the palette, Settings). Every editor's and sheet's pending save is
+   * sent and acknowledged *before* `vault_lock` runs, rather than relying on Rust's short grace after
+   * `vault:will-lock` (text typed just before the shortcut was lost on a slow save). A second call while one lock is
+   * under way joins it.
+   */
   lock(): Promise<void>;
   /** Re-auth ("sudo mode", 5 min). */
   reauth(password: string): Promise<number>;
@@ -33,6 +41,8 @@ interface VaultState {
   setCountdown(secondsLeft: number | null): void;
   markLocked(reason: LockReason): void;
 }
+
+let locking: Promise<void> | null = null;
 
 export const useVault = create<VaultState>()((set, get) => ({
   status: null,
@@ -77,8 +87,16 @@ export const useVault = create<VaultState>()((set, get) => ({
     }
   },
 
-  async lock() {
-    await api.vault.lock({ reason: 'manual' });
+  lock() {
+    locking ??= (async () => {
+      try {
+        await flushAll(1500);
+        await api.vault.lock({ reason: 'manual' });
+      } finally {
+        locking = null;
+      }
+    })();
+    return locking;
   },
 
   async reauth(password) {

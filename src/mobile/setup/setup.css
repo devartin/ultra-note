@@ -1,0 +1,467 @@
+/*
+ * First run, the lock and the parts they share with Settings (password fields, recovery words). LOOK.md: what is typed
+ * into is a well, what is pressed stands proud, one accent key a screen. Everything starts with .ph-setup-.
+ */
+
+/* ─────────────────────────────────────────── the screen ─────────────────────────────────────────── */
+
+.ph-setup-stage {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-top: var(--sat);
+  background: var(--bg-floor);
+  color: var(--text-primary);
+}
+.ph-setup-stage[data-look="lock"] {
+  background: var(--bg-window);
+}
+.ph-setup-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--ph-nav);
+  padding: 0 8px;
+}
+.ph-setup-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.ph-setup-body {
+  padding: 8px var(--ph-margin) 24px;
+  /* motion: firstRunStep (the next screen fades in; nothing slides) */
+  animation: emp-fade-in var(--dur-row) var(--ease-out);
+}
+.ph-setup-title {
+  margin: 0;
+  font-size: calc(28px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(34 / 28);
+  letter-spacing: -0.018em;
+  text-wrap: balance;
+  outline: none;
+}
+.ph-setup-mark {
+  display: block;
+  margin: 0 0 18px -2px;
+}
+/* A field straight under the title. */
+.ph-setup-title + :not(.ph-setup-sub) {
+  margin-top: 18px;
+}
+.ph-setup-sub {
+  max-width: 34em;
+  margin: 6px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  letter-spacing: -0.006em;
+  text-wrap: pretty;
+}
+.ph-setup-foot {
+  flex: none;
+  padding: 12px var(--ph-margin) calc(max(var(--sab), 12px) + 4px);
+}
+.ph-setup-keys {
+  display: grid;
+  gap: 8px;
+}
+/* A row that is half in sight goes on under a line, not under a button. */
+.ph-setup-foot:has(> .ph-setup-keys[data-large]) {
+  border-top: 1px solid var(--line);
+}
+:root[data-kb] .ph-setup-stage {
+  padding-bottom: var(--kb);
+}
+:root[data-kb] .ph-setup-foot {
+  padding-bottom: 12px;
+}
+
+/* The lock: the date a third of the way down, as on the phone's own lock screen. */
+.ph-setup-stage[data-look="lock"]:has(.ph-setup-foot > :is(.ph-setup-face, .ph-setup-unlock)) .ph-setup-body,
+.ph-setup-stage[data-look="lock"]:not(:has(.ph-setup-foot)) .ph-setup-body {
+  padding-top: clamp(16px, 13vh, 128px);
+  text-align: center;
+}
+:root[data-kb] .ph-setup-stage[data-look="lock"]:has(.ph-setup-unlock) .ph-setup-body {
+  padding-top: 8px;
+}
+
+/* ─────────────────────────────────────────── welcome ─────────────────────────────────────────── */
+
+.ph-setup-ask {
+  margin: 28px 0 10px;
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(22 / 16);
+  letter-spacing: -0.01em;
+}
+/* One raised sheet of choices; hairlines start where the words do. */
+.ph-setup-picks {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: var(--bg-canvas);
+  box-shadow: var(--edge-sheet);
+}
+.ph-setup-pick {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 50px;
+  padding: 8px 14px 8px 16px;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  letter-spacing: -0.006em;
+  text-align: start;
+  touch-action: manipulation;
+}
+.ph-setup-pick + .ph-setup-pick::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 50px;
+  height: 1px;
+  background: var(--border);
+}
+.ph-setup-pick > svg {
+  flex: none;
+}
+.ph-setup-pick > span {
+  flex: 1;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.ph-setup-pick[data-on] {
+  color: var(--text-primary);
+}
+.ph-setup-pick > em {
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  font-style: normal;
+}
+.ph-setup-pick:is(button):active {
+  background: var(--state-active);
+}
+.ph-setup-pick > i {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-field);
+  box-shadow: var(--edge-check);
+  color: var(--accent-contrast);
+}
+.ph-setup-pick[data-on] > i {
+  background: var(--accent-solid);
+  box-shadow: var(--edge-accent);
+}
+.ph-setup-pick path {
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.ph-setup-pick[data-on] path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset var(--dur-tick) var(--ease-out);
+}
+
+/* ─────────────────────────────────────────── private or not ─────────────────────────────────────────── */
+
+.ph-setup-choices {
+  display: grid;
+  gap: 12px;
+  margin-top: 28px;
+}
+.ph-setup-choice {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 88px;
+  padding: 16px 18px;
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  text-align: start;
+  touch-action: manipulation;
+  transition: transform var(--dur-press) var(--ease-press);
+}
+.ph-setup-choice:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+  transform: scale(var(--press-scale));
+}
+.ph-setup-choice > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.ph-setup-choice b {
+  display: block;
+  font-size: calc(17px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(22 / 17);
+  letter-spacing: -0.01em;
+}
+.ph-setup-choice span > span {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-tertiary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(20 / 15);
+  text-wrap: pretty;
+}
+
+/* ─────────────────────────────────────────── fields ─────────────────────────────────────────── */
+
+.ph-setup-fields {
+  display: grid;
+  gap: 18px;
+  margin-top: 24px;
+}
+.ph-setup-field > label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: calc(15px * var(--type-scale));
+  font-weight: 500;
+  line-height: calc(20 / 15);
+}
+.ph-setup-well {
+  display: flex;
+  height: 50px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-field);
+  box-shadow: var(--edge-field);
+}
+.ph-setup-well > input,
+.ph-setup-area {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: max(16px, calc(17px * var(--type-scale)));
+  appearance: none;
+}
+.ph-setup-well > input {
+  padding: 0 0 0 14px;
+}
+.ph-setup-area {
+  display: block;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-field);
+  box-shadow: var(--edge-field);
+  line-height: calc(24 / 17);
+  resize: none;
+}
+.ph-setup-well > input::placeholder {
+  color: var(--text-tertiary);
+}
+.ph-setup-well:has(> input:focus),
+.ph-setup-area:focus {
+  box-shadow: var(--edge-focus);
+}
+.ph-setup-well > button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+}
+.ph-setup-well > button:active {
+  color: var(--text-primary);
+}
+.ph-setup-field > p,
+.ph-setup-meter > p {
+  margin: 6px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(19 / 14);
+  text-align: start;
+  text-wrap: pretty;
+}
+.ph-setup-field[data-error] > p,
+.ph-setup-error {
+  color: var(--loss-text);
+}
+.ph-setup-error {
+  margin: 16px 0 0;
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(20 / 15);
+}
+
+/* How hard it is to guess: four short bars in the accent, and the word that counts. */
+.ph-setup-meter > span {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-top: 8px;
+}
+.ph-setup-meter > span > i {
+  height: 4px;
+  border-radius: var(--radius-bar);
+  background: var(--state-active);
+}
+.ph-setup-meter > span > i[data-on] {
+  background: var(--accent-solid);
+}
+.ph-setup-meter:is([data-level="0"], [data-level="1"]) > span > i[data-on] {
+  background: var(--warning);
+}
+.ph-setup-meter b {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ph-setup-text {
+  position: relative;
+  justify-self: start;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+  line-height: calc(22 / 16);
+  text-align: start;
+}
+.ph-setup-text::before {
+  content: "";
+  position: absolute;
+  inset: -8px -12px;
+}
+.ph-setup-text:active {
+  opacity: 0.6;
+}
+.ph-setup-suggested {
+  display: grid;
+  gap: 6px;
+}
+.ph-setup-suggested > p {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(19 / 14);
+}
+.ph-setup-suggested > .ph-selectable {
+  color: var(--text-primary);
+  font-size: calc(17px * var(--type-scale));
+  font-weight: 500;
+  line-height: calc(24 / 17);
+  overflow-wrap: anywhere;
+}
+
+/* ─────────────────────────────────────────── the recovery key ─────────────────────────────────────────── */
+
+.ph-setup-recovery {
+  margin-top: 20px;
+}
+.ph-setup-words {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 8px;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+  list-style: none;
+}
+.ph-setup-words > li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  font-size: calc(15px * var(--type-scale));
+  font-weight: 500;
+  line-height: calc(30 / 15);
+}
+.ph-setup-words > li > span:first-child {
+  flex: none;
+  width: 17px;
+  color: var(--text-tertiary);
+  font-size: calc(12px * var(--type-scale));
+  font-weight: 400;
+  text-align: end;
+}
+[data-phone][data-type="large"] .ph-setup-words {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ph-setup-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 14px;
+}
+.ph-setup-kept {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.ph-setup-kept > button:last-child {
+  flex: 1;
+  min-height: 50px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+  text-align: start;
+}
+.ph-setup-note {
+  margin: 4px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(19 / 14);
+  text-wrap: pretty;
+}
+
+/* ─────────────────────────────────────────── the lock ─────────────────────────────────────────── */
+
+.ph-setup-face {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+}
+.ph-setup-face > button:first-child {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border: 0;
+  border-radius: var(--radius-key);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  touch-action: manipulation;
+  transition: transform var(--dur-press) var(--ease-press);
+}
+.ph-setup-face > button:first-child:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+  transform: scale(var(--press-scale));
+}
+.ph-setup-unlock {
+  display: grid;
+  gap: 12px;
+}

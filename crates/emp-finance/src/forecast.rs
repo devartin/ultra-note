@@ -3,8 +3,9 @@
 //! * Recurring items are expanded over the horizon (default 90 days). Schedules here cover the Money HQ
 //!   cadences; the app may instead pass pre-expanded dates (from `rrule` in `emp-store::life`) via
 //!   [`Schedule::Dates`].
-//! * Discretionary daily spend is the median of daily non-recurring spend in variable categories over the
-//!   trailing 90 days.
+//! * Discretionary daily spend is the average of daily non-recurring spend in variable categories over the
+//!   trailing 90 days (SPEC §15.5 says the median; with lumpy spending most days are $0, so the median is $0
+//!   and the projection would sit above its own p10–p90 band, whose resamples average the same days).
 //! * The optional p10/p90 band comes from bootstrap resamples (default 1,000) of those 90 daily spends,
 //!   seeded by the caller (`rng::seed_from(&[vault_id, month])`).
 //! * A breach is reported when an account's projected balance falls below its low-balance threshold, with
@@ -18,7 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{FinanceError, Result};
 use crate::ledger::{Category, Txn};
-use crate::money::{median, to_f64};
+use crate::money::to_f64;
+use crate::payee::payee_key;
 use crate::period::add_months_anchored;
 use crate::rng::SplitMix64;
 
@@ -165,6 +167,10 @@ pub struct RecurringItem {
     pub amount: Decimal,
     /// Account id.
     pub account_id: String,
+    /// Where a transfer goes: the same amount arrives there on the same day, so moving money to one's own savings
+    /// is not money lost.
+    #[serde(default)]
+    pub to_account: Option<String>,
     /// Schedule.
     pub schedule: Schedule,
 }
@@ -281,6 +287,83 @@ pub fn daily_discretionary_history(
     days
 }
 
+/// A scheduled item as its past payments are looked for ([`scheduled_rows`]).
+#[derive(Debug, Clone)]
+pub struct ScheduledItem<'a> {
+    /// What the person called it.
+    pub name: &'a str,
+    /// Signed amount.
+    pub amount: Decimal,
+    /// The days it fell on around the trailing 90 days, also before it was entered.
+    pub past: Vec<NaiveDate>,
+}
+
+/// How far from its day a payment may be made and still be that day's payment.
+const PAID_WITHIN_DAYS: i64 = 4;
+
+/// The history rows that are payments of scheduled items: rows of the trailing 90 days with the same direction whose
+/// payee is the item's name, or either part of a "Payee · What for" name. An item nobody was paid under (a bill added
+/// by hand is often named for what it is, "Rent") takes, for each day it fell on, the nearest row of the same amount
+/// (within 1%, at least 1.00) within 4 days. A row is one payment: no item takes one another item has. They are left
+/// out of everyday spending ([`ForecastInput::recurring_txn_ids`]): the schedule already projects them.
+pub fn scheduled_rows(
+    items: &[ScheduledItem<'_>],
+    history: &[Txn],
+    today: NaiveDate,
+) -> HashSet<String> {
+    let mut by_payee: HashMap<(String, bool), Vec<&Txn>> = HashMap::new();
+    let rows: Vec<&Txn> = history
+        .iter()
+        .filter(|t| (0..90).contains(&(today - t.date).num_days()))
+        .filter(|t| t.counts() && !t.is_transfer())
+        .collect();
+    for t in &rows {
+        let payee = if t.payee.is_empty() { &t.raw } else { &t.payee };
+        by_payee
+            .entry((payee_key(payee), t.amount > Decimal::ZERO))
+            .or_default()
+            .push(t);
+    }
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut unnamed = Vec::new();
+    for i in items {
+        let mut found = false;
+        for part in std::iter::once(i.name).chain(i.name.split(" · ")) {
+            let key = payee_key(part);
+            if key.is_empty() {
+                continue;
+            }
+            for t in by_payee
+                .get(&(key, i.amount > Decimal::ZERO))
+                .into_iter()
+                .flatten()
+            {
+                taken.insert(t.id.clone());
+                found = true;
+            }
+        }
+        if !found {
+            unnamed.push(i);
+        }
+    }
+    for i in unnamed {
+        let slack = (i.amount.abs() * Decimal::new(1, 2)).max(Decimal::ONE);
+        for day in &i.past {
+            let paid = rows
+                .iter()
+                .filter(|t| (t.amount > Decimal::ZERO) == (i.amount > Decimal::ZERO))
+                .filter(|t| (t.amount - i.amount).abs() <= slack)
+                .filter(|t| (t.date - *day).num_days().abs() <= PAID_WITHIN_DAYS)
+                .filter(|t| !taken.contains(&t.id))
+                .min_by_key(|t| ((t.date - *day).num_days().abs(), &t.id));
+            if let Some(t) = paid {
+                taken.insert(t.id.clone());
+            }
+        }
+    }
+    taken
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -316,14 +399,25 @@ pub fn cashflow(input: &ForecastInput<'_>) -> Result<Forecast> {
     let mut deltas = vec![vec![Decimal::ZERO; h]; input.accounts.len()];
     let mut outflows: Vec<Vec<(usize, String, Decimal)>> = vec![Vec::new(); input.accounts.len()];
     for item in input.recurring {
-        let Some(&ai) = idx.get(item.account_id.as_str()) else {
+        let from = idx.get(item.account_id.as_str()).copied();
+        let to = item
+            .to_account
+            .as_deref()
+            .and_then(|a| idx.get(a).copied())
+            .filter(|_| item.to_account.as_deref() != Some(item.account_id.as_str()));
+        if from.is_none() && to.is_none() {
             continue;
-        };
+        }
         for d in item.schedule.occurrences(start, end) {
             let di = (d - start).num_days() as usize;
-            deltas[ai][di] += item.amount;
-            if item.amount < Decimal::ZERO {
-                outflows[ai].push((di, item.name.clone(), -item.amount));
+            if let Some(ai) = from {
+                deltas[ai][di] += item.amount;
+                if item.amount < Decimal::ZERO {
+                    outflows[ai].push((di, item.name.clone(), -item.amount));
+                }
+            }
+            if let Some(ai) = to {
+                deltas[ai][di] -= item.amount;
             }
         }
     }
@@ -333,7 +427,11 @@ pub fn cashflow(input: &ForecastInput<'_>) -> Result<Forecast> {
         input.recurring_txn_ids,
         input.today,
     );
-    let daily = median(&hist).unwrap_or_default();
+    let daily = if hist.is_empty() {
+        Decimal::ZERO
+    } else {
+        (hist.iter().copied().sum::<Decimal>() / Decimal::from(hist.len() as u64)).round_dp(2)
+    };
     let si = idx.get(spend_acct).copied().unwrap_or(0);
 
     // Deterministic per-account paths.
@@ -514,6 +612,7 @@ mod tests {
                 name: "Rent".into(),
                 amount: dec("-1500"),
                 account_id: "chk".into(),
+                to_account: None,
                 schedule: Schedule::Every {
                     freq: Frequency::Monthly,
                     interval: 1,
@@ -525,6 +624,7 @@ mod tests {
                 name: "Salary".into(),
                 amount: dec("1800"),
                 account_id: "chk".into(),
+                to_account: None,
                 schedule: Schedule::Every {
                     freq: Frequency::Monthly,
                     interval: 1,
@@ -536,6 +636,7 @@ mod tests {
                 name: "Gym".into(),
                 amount: dec("-50"),
                 account_id: "chk".into(),
+                to_account: None,
                 schedule: Schedule::Every {
                     freq: Frequency::Monthly,
                     interval: 1,
@@ -585,6 +686,191 @@ mod tests {
         assert_eq!(f.threshold, Some(500.0));
         // Deterministic for the same seed.
         assert_eq!(cashflow(&input).unwrap(), f);
+    }
+
+    #[test]
+    fn a_scheduled_bill_is_projected_once_and_a_transfer_is_not_lost() {
+        // 90 days of history: rent of 2,000 three times and 10 a day of groceries.
+        let today = d("2026-12-24");
+        let mut hist: Vec<Txn> = (0..90)
+            .map(|i| {
+                let day = (today - Duration::days(i)).to_string();
+                let mut t = txn(&format!("g{i}"), "chk", &day, "-10");
+                t.payee = "Harvest Market".into();
+                t
+            })
+            .collect();
+        for (i, day) in ["2026-10-01", "2026-11-01", "2026-12-01"]
+            .iter()
+            .enumerate()
+        {
+            let mut t = txn(&format!("r{i}"), "chk", day, "-2000");
+            t.payee = "Riverside  Apts".into();
+            hist.push(t);
+        }
+        // Money back from the landlord is not a payment of the rent.
+        let mut back = txn("back", "chk", "2026-12-02", "55");
+        back.payee = "Riverside Apts".into();
+        hist.push(back);
+        let item = |name: &'static str, amount: &str, past: &[&str]| ScheduledItem {
+            name,
+            amount: dec(amount),
+            past: past.iter().map(|p| d(p)).collect(),
+        };
+        let ids = scheduled_rows(&[item("Rent · riverside apts", "-2000", &[])], &hist, today);
+        assert_eq!(
+            ids,
+            HashSet::from(["r0".to_string(), "r1".into(), "r2".into()])
+        );
+        let nameless = [item("", "-2000", &[]), item(" · ", "-2000", &[])];
+        assert!(scheduled_rows(&nameless, &hist, today).is_empty());
+        let monthly = |anchor: &str| Schedule::Every {
+            freq: Frequency::Monthly,
+            interval: 1,
+            anchor: d(anchor),
+            until: None,
+        };
+        let accounts = ["chk", "sav"].map(|id| ForecastAccount {
+            id: id.into(),
+            balance: dec("10000"),
+            low_threshold: Some(dec("0")),
+        });
+        let mut recurring = vec![RecurringItem {
+            name: "Rent · Riverside Apts".into(),
+            amount: dec("-2000"),
+            account_id: "chk".into(),
+            to_account: None,
+            schedule: monthly("2027-01-01"),
+        }];
+        let input = |recurring: &[RecurringItem]| {
+            cashflow(&ForecastInput {
+                today,
+                horizon_days: 90,
+                accounts: &accounts,
+                spending_account: Some("chk"),
+                recurring,
+                history: &hist,
+                categories: &[],
+                recurring_txn_ids: &ids,
+                band: false,
+                seed: 1,
+                simulations: 1,
+            })
+            .unwrap()
+        };
+        // Rent on 1 January, 1 February and 1 March, and 90 days of groceries.
+        let f = input(&recurring);
+        assert_eq!(f.daily_discretionary, dec("10"));
+        assert!((f.balance[89] - (20000.0 - 6000.0 - 900.0)).abs() < 1e-9);
+        // 600 a month to savings stays in the total; to an account outside the forecast it leaves.
+        recurring.push(RecurringItem {
+            name: "Transfer to savings".into(),
+            amount: dec("-600"),
+            account_id: "chk".into(),
+            to_account: Some("sav".into()),
+            schedule: monthly("2027-01-05"),
+        });
+        let f = input(&recurring);
+        assert!((f.balance[89] - 13100.0).abs() < 1e-9);
+        recurring[1].to_account = Some("brokerage".into());
+        assert!((input(&recurring).balance[89] - 11300.0).abs() < 1e-9);
+        recurring[1].account_id = "brokerage".into();
+        recurring[1].to_account = Some("sav".into());
+        assert!((input(&recurring).balance[89] - 14900.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_bill_named_for_what_it_is_takes_its_payments_by_amount_and_day() {
+        let today = d("2026-12-24");
+        let pay = |id: &str, date: &str, amount: &str, payee: &str| {
+            let mut t = txn(id, "chk", date, amount);
+            t.payee = payee.into();
+            t
+        };
+        let hist = vec![
+            pay("oct", "2026-10-02", "-2000", "Parkside Residences"),
+            pay("nov", "2026-11-05", "-2000.50", "Parkside Residences"),
+            // Another purchase of the same size, further from the day it is due.
+            pay("sofa", "2026-11-28", "-2000", "Oak Furniture"),
+            pay("dec", "2026-12-01", "-2010", "Parkside Residences"),
+            // Too late, too much, and money in.
+            pay("late", "2026-12-09", "-2000", "Oak Furniture"),
+            pay("other", "2026-12-02", "-2100", "Oak Furniture"),
+            pay("in", "2026-12-02", "2000", "Acme"),
+            // Two bills of 15 a month: each takes its own.
+            pay("a", "2026-12-10", "-15", "Streamflix"),
+            pay("b", "2026-12-10", "-15", "NWS Digital"),
+            pay("c", "2026-12-11", "-15", "Lunch"),
+        ];
+        let first = ["2026-10-02", "2026-11-02", "2026-12-02"].map(d).to_vec();
+        let tenth = ["2026-10-10", "2026-11-10", "2026-12-10"].map(d).to_vec();
+        let item = |name: &'static str, amount: &str, past: &[NaiveDate]| ScheduledItem {
+            name,
+            amount: dec(amount),
+            past: past.to_vec(),
+        };
+        let ids = scheduled_rows(&[item("Rent", "-2000", &first)], &hist, today);
+        let set = |ids: &[&str]| ids.iter().map(|i| (*i).to_string()).collect::<HashSet<_>>();
+        assert_eq!(ids, set(&["oct", "nov", "dec"]));
+        let ids = scheduled_rows(
+            &[
+                item("Newspaper", "-15", &tenth),
+                item("Streamflix", "-15", &tenth),
+            ],
+            &hist,
+            today,
+        );
+        assert_eq!(ids, set(&["a", "b"]));
+        // Nothing was paid yet: a new bill takes nothing.
+        assert!(scheduled_rows(&[item("Gym", "-40", &tenth)], &hist, today).is_empty());
+    }
+
+    #[test]
+    fn lumpy_spending_projects_inside_its_band() {
+        let today = d("2026-03-31");
+        let accounts = vec![ForecastAccount {
+            id: "a".into(),
+            balance: dec("20000"),
+            low_threshold: None,
+        }];
+        // $90 every third day: two days in three are $0, so the median day is $0 but the average is $30.
+        let hist: Vec<Txn> = (0..90)
+            .filter(|i| i % 3 == 0)
+            .map(|i| {
+                txn(
+                    &format!("h{i}"),
+                    "a",
+                    &(today - Duration::days(i)).to_string(),
+                    "-90",
+                )
+            })
+            .collect();
+        let input = ForecastInput {
+            today,
+            horizon_days: 90,
+            accounts: &accounts,
+            spending_account: Some("a"),
+            recurring: &[],
+            history: &hist,
+            categories: &[],
+            recurring_txn_ids: &HashSet::new(),
+            band: true,
+            seed: 3,
+            simulations: 500,
+        };
+        let f = cashflow(&input).unwrap();
+        assert_eq!(f.daily_discretionary, dec("30"));
+        assert!((f.balance[89] - (20000.0 - 30.0 * 90.0)).abs() < 1e-6);
+        let (lo, hi) = (f.p10.as_ref().unwrap(), f.p90.as_ref().unwrap());
+        for d in [10, 45, 89] {
+            assert!(
+                lo[d] <= f.balance[d] && f.balance[d] <= hi[d],
+                "day {d}: {} not in {}..{}",
+                f.balance[d],
+                lo[d],
+                hi[d]
+            );
+        }
     }
 
     #[test]

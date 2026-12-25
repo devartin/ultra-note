@@ -11,10 +11,12 @@ pub mod date;
 pub mod dynamic;
 pub mod ext;
 pub mod finance;
+pub(crate) mod ifs;
 pub mod info;
 pub mod logic;
 pub mod lookup;
 pub mod math;
+pub mod more;
 pub mod stats;
 pub mod text;
 
@@ -75,7 +77,7 @@ impl Category {
             Category::Date => "Date and time",
             Category::Financial => "Financial",
             Category::Information => "Information",
-            Category::Emp => "Ultra Note",
+            Category::Emp => "Ultranote",
         }
     }
 }
@@ -189,7 +191,7 @@ fn registry() -> &'static HashMap<&'static str, &'static FnSpec> {
     })
 }
 
-fn all_tables() -> [&'static [FnSpec]; 10] {
+fn all_tables() -> [&'static [FnSpec]; 11] {
     [
         math::SPECS,
         stats::SPECS,
@@ -201,6 +203,7 @@ fn all_tables() -> [&'static [FnSpec]; 10] {
         finance::SPECS,
         info::SPECS,
         ext::SPECS,
+        more::SPECS,
     ]
 }
 

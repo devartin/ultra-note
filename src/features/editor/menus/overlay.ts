@@ -10,9 +10,11 @@ export type OverlayKind =
   | 'mathInline'
   | 'date'
   | 'link'
+  | 'linkCard'
   | 'blockMenu'
   | 'tableMenu'
-  | 'pastePrompt';
+  | 'pastePrompt'
+  | 'sheetRange';
 
 export interface OverlayRequest {
   kind: OverlayKind;

@@ -2,11 +2,12 @@
  * Renders a page `Icon` (§11.2): emoji, lucide (optionally tinted with a block colour or the accent) or an uploaded
  * asset. Pages without an icon get a kind-specific default glyph in tertiary colour.
  */
-import { Database, FileText, LayoutDashboard, LayoutGrid, Sheet } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Database, FileText, FolderKanban, LayoutDashboard, LayoutGrid, Sheet } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { api } from "@/backend";
-import type { Icon, Id, PageKind } from "@/backend/types";
+import type { Icon, Id, PageFlags, PageKind } from "@/backend/types";
 import { cn } from "@/lib/cn";
+import { projectHue } from "@/ui/habitHue";
 import { PageGlyphWith, requestedGlyph } from "@/ui/icons/glyphCore";
 import { iconSetPending, lucideByName, useLucide } from "./icons";
 
@@ -41,8 +42,8 @@ function AssetIcon({ assetId, size }: { assetId: Id; size: number }) {
       live = false;
     };
   }, [assetId, url]);
-  if (!url) return <span className="inline-block rounded-[4px] bg-surface-3" style={{ width: size, height: size }} aria-hidden />;
-  return <img src={url} alt="" width={size} height={size} className="rounded-[4px] object-cover" style={{ width: size, height: size }} draggable={false} />;
+  if (!url) return <span className="inline-block rounded-xs bg-surface-3" style={{ width: size, height: size }} aria-hidden />;
+  return <img src={url} alt="" width={size} height={size} className="rounded-xs object-cover" style={{ width: size, height: size }} draggable={false} />;
 }
 
 const KIND_ICON: Record<PageKind, typeof FileText> = {
@@ -54,11 +55,18 @@ const KIND_ICON: Record<PageKind, typeof FileText> = {
 };
 
 export interface PageIconProps {
+  /**
+   * The page itself (a `PageMeta`): its icon, kind and whether it is a project, so a project never shows the document
+   * glyph because a caller forgot `project`. Explicit `icon` / `kind` / `project` props win over it.
+   */
+  page?: { id?: Id; icon?: Icon; kind: PageKind; flags?: Partial<PageFlags> };
   icon?: Icon;
   kind?: PageKind;
   /** Glyph box size in px (sidebar 18, breadcrumbs 16, headers 20+). */
   size?: number;
   className?: string;
+  /** A project (brief §2.2): without an icon of its own it shows the project glyph. */
+  project?: boolean;
 }
 
 /**
@@ -67,8 +75,10 @@ export interface PageIconProps {
  * the sidebar, breadcrumbs or tabs. The lookup is the shell's boot set plus the lazily loaded kit registry, so the
  * boot chunk stays small; a named glyph that is still loading keeps its box empty rather than flash the kind glyph.
  */
-export function PageIcon({ icon, kind = "doc", size = 18, className }: PageIconProps) {
-  const box = { width: size, height: size };
+export function PageIcon({ page, icon = page?.icon, kind = page?.kind ?? "doc", size = 18, className, project = page?.kind === "doc" && !!page.flags?.project }: PageIconProps) {
+  // A project is the person's own thing: its glyph carries its colour wherever it stands (LOOK.md §6).
+  const hue = project && page?.id ? projectHue({ id: page.id, icon }) : undefined;
+  const box: CSSProperties = { width: size, height: size, ...(hue ? { ["--hue" as string]: `var(--c-${hue})` } : null) };
   const want = requestedGlyph(icon);
   const Named = useLucide(want ?? undefined);
   const px = Math.round(size * 0.89);
@@ -81,8 +91,8 @@ export function PageIcon({ icon, kind = "doc", size = 18, className }: PageIconP
   }
   const waiting = !!want && !Named && iconSetPending();
   return (
-    <span className={cn("emp-page-icon inline-flex flex-none items-center justify-center", className)} style={box} aria-hidden>
-      {waiting ? null : <PageGlyphWith icon={Named ? icon : null} context="row" size={px} fallback="file" lookup={lookup} kindFallback={KIND_ICON[kind] ?? FileText} />}
+    <span className={cn("emp-page-icon inline-flex flex-none items-center justify-center", className)} data-hue={hue ? "" : undefined} style={box} aria-hidden>
+      {waiting ? null : <PageGlyphWith icon={Named ? icon : null} context="row" size={px} fallback="file" lookup={lookup} kindFallback={project ? FolderKanban : (KIND_ICON[kind] ?? FileText)} />}
     </span>
   );
 }

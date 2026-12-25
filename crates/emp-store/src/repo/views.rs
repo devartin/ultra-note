@@ -6,12 +6,18 @@ use std::sync::Arc;
 
 use emp_crypto::TableTag;
 use rusqlite::{Connection, params};
+use serde_json::Value;
 
 use crate::codec::{Codec, RecordLoc};
 use crate::model::ids::new_id;
 use crate::model::validate_title;
+use crate::query::cells;
+use crate::query::config::HasConfig;
 use crate::query::filter;
-use crate::query::model::{CalendarSettings, Layout, PropType, View, ViewPatch, ViewPayload};
+use crate::query::model::{
+    CalendarSettings, Filter, FilterOp, GroupBy, Layout, PropType, Property, View, ViewPatch,
+    ViewPayload,
+};
 use crate::repo::databases::{bump, key_among, live_properties, load_db};
 use crate::{Result, Store, StoreError};
 
@@ -193,6 +199,31 @@ fn strip_filter(f: crate::query::model::Filter, prop: &str) -> Option<crate::que
     }
 }
 
+/// Shows a property created outside a view (the other side of a two-way relation, a column added by an import) in
+/// the database's table views, after the columns already shown.
+pub(crate) fn show_in_table_views(
+    tx: &Connection,
+    codec: &Codec,
+    db_id: &str,
+    prop: &str,
+) -> Result<()> {
+    let ids: Vec<String> = load_views(tx, codec, db_id)?
+        .into_iter()
+        .filter(|v| v.layout == crate::query::model::Layout::Table)
+        .map(|v| v.id)
+        .collect();
+    for id in ids {
+        let r = load_view_row(tx, codec, &id)?;
+        if r.payload.visible_props.iter().any(|x| x == prop) {
+            continue;
+        }
+        let mut p = r.payload.clone();
+        p.visible_props.push(prop.to_owned());
+        save_view(tx, codec, &r, &p)?;
+    }
+    Ok(())
+}
+
 /// Removes every reference to a deleted property from the database's views.
 pub(crate) fn forget_property(
     tx: &Connection,
@@ -221,6 +252,269 @@ pub(crate) fn forget_property(
         }
     }
     Ok(())
+}
+
+/// A view filter before and after a column changed type (kept in the conversion's version, so undoing it puts the
+/// filter back).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FilterChange {
+    before: Option<Filter>,
+    after: Option<Filter>,
+}
+
+/// Rewrites the filters on a column that changes type so that they keep meaning the same rows: a condition on an
+/// option becomes one on its name (`Stage is not Lost`), and back. Conditions the new type can't express go. Returns
+/// what changed, by view.
+pub(crate) fn convert_property_filters(
+    tx: &Connection,
+    codec: &Codec,
+    db_id: &str,
+    from: &Property,
+    to: &Property,
+) -> Result<BTreeMap<String, FilterChange>> {
+    rewrite_filters(tx, codec, db_id, |_, f| convert_filter(f, from, to, 0))
+}
+
+/// Undoes [`convert_property_filters`]: a filter that is still as the conversion left it gets its old form back, one
+/// edited since is converted like any other.
+pub(crate) fn restore_property_filters(
+    tx: &Connection,
+    codec: &Codec,
+    db_id: &str,
+    from: &Property,
+    to: &Property,
+    changes: &BTreeMap<String, FilterChange>,
+) -> Result<BTreeMap<String, FilterChange>> {
+    rewrite_filters(tx, codec, db_id, |view, f| match changes.get(view) {
+        Some(c) if c.after == f => c.before.clone(),
+        _ => convert_filter(f, from, to, 0),
+    })
+}
+
+fn rewrite_filters(
+    tx: &Connection,
+    codec: &Codec,
+    db_id: &str,
+    next: impl Fn(&str, Option<Filter>) -> Option<Filter>,
+) -> Result<BTreeMap<String, FilterChange>> {
+    let mut out = BTreeMap::new();
+    for v in load_views(tx, codec, db_id)? {
+        let after = next(&v.id, v.filter.clone());
+        if after == v.filter {
+            continue;
+        }
+        let r = load_view_row(tx, codec, &v.id)?;
+        let mut p = r.payload.clone();
+        p.filter.clone_from(&after);
+        save_view(tx, codec, &r, &p)?;
+        out.insert(
+            v.id,
+            FilterChange {
+                before: v.filter,
+                after,
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn convert_filter(
+    f: Option<Filter>,
+    from: &Property,
+    to: &Property,
+    depth: usize,
+) -> Option<Filter> {
+    let group = |kids: Vec<Filter>| -> Vec<Filter> {
+        kids.into_iter()
+            .filter_map(|k| convert_filter(Some(k), from, to, depth + 1))
+            .collect()
+    };
+    match f? {
+        Filter::And { and } => {
+            let and = group(and);
+            (!and.is_empty()).then_some(Filter::And { and })
+        }
+        Filter::Or { or } => {
+            let or = group(or);
+            (!or.is_empty()).then_some(Filter::Or { or })
+        }
+        Filter::Cond { prop, op, value } if prop == from.id => {
+            convert_condition(from, to, op, value, depth)
+        }
+        other => Some(other),
+    }
+}
+
+/// One condition on a column of type `from` as a condition on it as `to`.
+fn convert_condition(
+    from: &Property,
+    to: &Property,
+    op: FilterOp,
+    value: Option<Value>,
+    depth: usize,
+) -> Option<Filter> {
+    use FilterOp as O;
+    use filter::Class;
+    let (was, now) = (filter::class_of(from.kind), filter::class_of(to.kind));
+    let cond = |op: O, value: Option<Value>| {
+        filter::ops_for(now)
+            .contains(&op)
+            .then(|| Filter::cond(&to.id, op, value))
+    };
+    // A rule still being written, or one about being empty, says the same of any type.
+    if filter::incomplete(op, value.as_ref()) || matches!(op, O::Empty | O::NotEmpty) {
+        return cond(op, value);
+    }
+    let choice = |c: Class| matches!(c, Class::Select | Class::Multi);
+    if was == now && !choice(was) {
+        return cond(op, value);
+    }
+    // What the condition compares with, as the text a person sees.
+    let options = from.select_options();
+    let texts: Vec<String> = match (op, &value) {
+        (O::Checked, _) => vec!["Yes".into()],
+        (O::Unchecked, _) => vec!["No".into()],
+        (O::GroupEq, Some(Value::String(g))) => options
+            .iter()
+            .filter(|o| {
+                o.group
+                    .and_then(|x| serde_json::to_value(x).ok())
+                    .is_some_and(|x| x == *g)
+            })
+            .map(|o| o.name.clone())
+            .collect(),
+        (_, Some(v)) => filter::str_list(Some(v))
+            .into_iter()
+            .chain(v.as_f64().map(cells::fmt_num))
+            .chain(v.as_bool().map(|b| if b { "Yes" } else { "No" }.to_owned()))
+            .map(|x| match options.iter().find(|o| o.id == x) {
+                Some(o) => o.name.clone(),
+                None => x,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let negative = matches!(op, O::Neq | O::NoneOf | O::NotContains);
+    if choice(now) {
+        // By name: a condition between choice types finds its options again (they keep their ids).
+        if matches!(
+            op,
+            O::Contains | O::NotContains | O::StartsWith | O::EndsWith
+        ) && !choice(was)
+        {
+            return None;
+        }
+        let ids: Vec<Value> = texts
+            .iter()
+            .filter_map(|t| {
+                (to.select_options().iter())
+                    .find(|o| o.name.trim().eq_ignore_ascii_case(t.trim()))
+                    .map(|o| Value::String(o.id.clone()))
+            })
+            .collect();
+        return match (ids.len(), now) {
+            (0, _) => None,
+            (_, Class::Multi) if op == O::AllOf => cond(op, Some(ids.into())),
+            (1, Class::Select) if op != O::AllOf => cond(
+                if negative { O::Neq } else { O::Eq },
+                ids.into_iter().next(),
+            ),
+            _ if op == O::AllOf => None,
+            _ => cond(
+                if negative { O::NoneOf } else { O::AnyOf },
+                Some(ids.into()),
+            ),
+        };
+    }
+    // Tags read "Red, Blue" as text: a condition on one of them looks inside it.
+    let one = match (was, negative) {
+        (Class::Multi, false) => O::Contains,
+        (Class::Multi, true) => O::NotContains,
+        (_, true) => O::Neq,
+        (_, false) => O::Eq,
+    };
+    // `contains`, `before`, `more than`: only between types that share them, with a value the new type reads.
+    let one = match op {
+        O::Eq
+        | O::Neq
+        | O::AnyOf
+        | O::NoneOf
+        | O::AllOf
+        | O::GroupEq
+        | O::Checked
+        | O::Unchecked => one,
+        _ if choice(was) => one,
+        _ => op,
+    };
+    let mut conds: Vec<Filter> = Vec::new();
+    for t in texts {
+        let c = match now {
+            Class::Text => cond(one, Some(Value::String(t))),
+            Class::Number => cells::parse_number(&t).and_then(|n| cond(one, Some(n.into()))),
+            Class::Date => cells::parse_date_text(&t).and_then(|d| cond(one, Some(d.start.into()))),
+            Class::Check => match (cells::parse_bool(&t)?, one) {
+                (true, O::Eq) | (false, O::Neq) => cond(O::Checked, None),
+                (false, O::Eq) | (true, O::Neq) => cond(O::Unchecked, None),
+                _ => None,
+            },
+            _ => None,
+        };
+        // One alternative lost would let too few rows through (or too many): the whole condition goes.
+        conds.push(c?);
+    }
+    match conds.len() {
+        0 => None,
+        1 => conds.pop(),
+        _ if depth >= filter::MAX_FILTER_DEPTH => None,
+        _ if negative || op == O::AllOf => Some(Filter::And { and: conds }),
+        _ => Some(Filter::Or { or: conds }),
+    }
+}
+
+/// What a layout needs to show something, taken from the database's columns: a board groups by a status, select or
+/// checkbox, a calendar places rows by a date, a chart counts or adds up something. What the view has already stays.
+fn fill_layout(p: &mut ViewPayload, props: &[Property]) {
+    let first = |kinds: &[PropType]| {
+        kinds
+            .iter()
+            .find_map(|k| props.iter().find(|x| x.kind == *k && !x.hidden))
+            .or_else(|| {
+                kinds
+                    .iter()
+                    .find_map(|k| props.iter().find(|x| x.kind == *k))
+            })
+    };
+    match p.layout {
+        Layout::Board => {
+            let grouped =
+                (p.group_by.as_ref()).is_some_and(|g| props.iter().any(|x| x.id == g.prop));
+            if !grouped
+                && let Some(x) = first(&[PropType::Status, PropType::Select, PropType::Checkbox])
+            {
+                p.group_by = Some(GroupBy {
+                    prop: x.id.clone(),
+                    date_bucket: None,
+                    by_status_group: None,
+                    hide_empty: None,
+                    order: None,
+                });
+            }
+        }
+        Layout::Calendar => {
+            let dated = p.calendar.as_ref().is_some_and(|c| {
+                props
+                    .iter()
+                    .any(|x| x.id == c.date_prop && filter::class_of(x.kind) == filter::Class::Date)
+            });
+            if !dated && let Some(x) = first(&[PropType::Date]) {
+                p.calendar = Some(CalendarSettings {
+                    date_prop: x.id.clone(),
+                    show_weekends: p.calendar.as_ref().is_none_or(|c| c.show_weekends),
+                });
+            }
+        }
+        _ => {}
+    }
 }
 
 fn validate_view(p: &ViewPayload, props: &[crate::query::model::Property]) -> Result<()> {
@@ -267,8 +561,18 @@ fn validate_view(p: &ViewPayload, props: &[crate::query::model::Property]) -> Re
 }
 
 impl Store {
-    /// `db_view_create`: a new view (copied from `from_view_id` when given). Calendar views default to the first
-    /// date property; board views group by the first select / status property.
+    /// Shows a property in the database's table views (see [`show_in_table_views`]).
+    pub(crate) fn db_show_in_table_views(&self, db_id: &str, prop: &str) -> Result<()> {
+        let s = self.session()?;
+        let (db, prop) = (db_id.to_owned(), prop.to_owned());
+        self.write(move |tx| {
+            show_in_table_views(tx, &s.codec, &db, &prop)?;
+            bump(tx, &db, true, false)
+        })?;
+        Ok(())
+    }
+
+    /// `db_view_create`: a new view (copied from `from_view_id` when given), ready to show rows ([`fill_layout`]).
     pub fn db_view_create(
         &self,
         database_id: &str,
@@ -298,38 +602,27 @@ impl Store {
                     p.layout = layout;
                     p
                 }
-                None => ViewPayload::new(
-                    &name,
-                    layout,
-                    props
-                        .iter()
-                        .filter(|p| !p.hidden)
-                        .map(|p| p.id.clone())
-                        .collect(),
-                ),
+                None => {
+                    // Tables show every column; lists, cards and calendars stay readable with the title and the
+                    // first few properties (the rest are one click away in Properties).
+                    let limit = if layout == Layout::Table {
+                        usize::MAX
+                    } else {
+                        4
+                    };
+                    ViewPayload::new(
+                        &name,
+                        layout,
+                        props
+                            .iter()
+                            .filter(|p| !p.hidden)
+                            .take(limit)
+                            .map(|p| p.id.clone())
+                            .collect(),
+                    )
+                }
             };
-            if layout == Layout::Calendar && p.calendar.is_none() {
-                p.calendar =
-                    props
-                        .iter()
-                        .find(|x| x.kind == PropType::Date)
-                        .map(|x| CalendarSettings {
-                            date_prop: x.id.clone(),
-                            show_weekends: true,
-                        });
-            }
-            if layout == Layout::Board && p.group_by.is_none() {
-                p.group_by = props
-                    .iter()
-                    .find(|x| matches!(x.kind, PropType::Status | PropType::Select))
-                    .map(|x| crate::query::model::GroupBy {
-                        prop: x.id.clone(),
-                        date_bucket: None,
-                        by_status_group: None,
-                        hide_empty: None,
-                        order: None,
-                    });
-            }
+            fill_layout(&mut p, &props);
             validate_view(&p, &props)?;
             let sibs: Vec<(String, String)> = existing
                 .iter()
@@ -346,7 +639,7 @@ impl Store {
         Ok(view)
     }
 
-    /// `db_view_update`.
+    /// `db_view_update`. A view that changes layout gets what the new one needs ([`fill_layout`]).
     pub fn db_view_update(&self, id: &str, patch: ViewPatch) -> Result<View> {
         let s = self.session()?;
         let sess = Arc::clone(&s);
@@ -355,6 +648,7 @@ impl Store {
             let codec = &sess.codec;
             let r = load_view_row(tx, codec, &id_owned)?;
             let mut p = r.payload.clone();
+            let (grouped, dated) = (patch.group_by.is_some(), patch.calendar.is_some());
             macro_rules! set {
                 ($($f:ident),*) => { $( if let Some(x) = patch.$f { p.$f = x; } )* };
             }
@@ -376,6 +670,17 @@ impl Store {
                 open_in
             );
             let props = live_properties(tx, codec, &r.database_id)?;
+            if p.layout != r.payload.layout {
+                // The patch's own choice wins, `null` included.
+                let (group_by, calendar) = (p.group_by.clone(), p.calendar.clone());
+                fill_layout(&mut p, &props);
+                if grouped {
+                    p.group_by = group_by;
+                }
+                if dated {
+                    p.calendar = calendar;
+                }
+            }
             validate_view(&p, &props)?;
             save_view(tx, codec, &r, &p)?;
             bump(tx, &r.database_id, true, false)?;
@@ -404,6 +709,41 @@ impl Store {
         })?;
         self.db_changed(&db);
         Ok(())
+    }
+
+    /// `db_view_restore`: puts back a view that [`Self::db_view_delete`] took away, at its old place among the tabs
+    /// and with its old id, so blocks that show it find it again. Properties deleted meanwhile are left out of it.
+    pub fn db_view_restore(&self, id: &str) -> Result<View> {
+        let s = self.session()?;
+        let sess = Arc::clone(&s);
+        let id_owned = id.to_owned();
+        let (view, db) = self.write(move |tx| {
+            let codec = &sess.codec;
+            tx.prepare_cached("UPDATE db_views SET deleted_at = NULL WHERE id = ?1")?
+                .execute([&id_owned])?;
+            let r = load_view_row(tx, codec, &id_owned)?;
+            load_db(tx, codec, &r.database_id)?;
+            if load_views(tx, codec, &r.database_id)?.len() > MAX_VIEWS {
+                return Err(StoreError::TooLarge("views"));
+            }
+            let props = live_properties(tx, codec, &r.database_id)?;
+            let known = |p: &str| p.starts_with('$') || props.iter().any(|x| x.id == p);
+            let mut p = r.payload.clone();
+            p.visible_props.retain(|x| known(x));
+            p.sorts.retain(|x| known(&x.prop));
+            p.group_by = p.group_by.take().filter(|g| known(&g.prop));
+            p.filter = p
+                .filter
+                .take()
+                .filter(|f| filter::validate(f, &props).is_ok());
+            if p != r.payload {
+                save_view(tx, codec, &r, &p)?;
+            }
+            bump(tx, &r.database_id, true, false)?;
+            Ok((p.into_view(&r.id, &r.sort_key), r.database_id))
+        })?;
+        self.db_changed(&db);
+        Ok(view)
     }
 
     /// `db_view_reorder`.

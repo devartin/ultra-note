@@ -20,7 +20,7 @@ export interface KpiTileProps {
   noCents?: boolean;
   delta?: { value: number; label?: ReactNode; invert?: boolean; format?: "percent" | ((v: number) => string) };
   spark?: readonly number[];
-  /** Sparkline colour: "ink" (default, §5.6 single-series trend lines are ink), "trend", "accent" or any CSS colour. */
+  /** Sparkline colour: "ink" (default: the chart line, which is the accent), "trend", "accent" or any CSS colour. */
   sparkColor?: "ink" | "trend" | "accent" | string;
   /** @deprecated count-up is retired; ignored. */
   countUpKey?: string;
@@ -38,16 +38,17 @@ export interface KpiTileProps {
 }
 
 /**
- * KPI figure (docs/DESIGN.md §6.3): a labelled figure, not a tile — label 12/16 secondary in sentence case, value
- * num-lg 20/26 w500 (xl = the one hero, 32/38 w600), the currency symbol at full size, a text delta, an optional ink
- * sparkline. The value is in the DOM from the first frame (no count-up); stale → secondary value + clock.
+ * KPI figure (LOOK.md §4): a labelled figure, not a tile. Label 13/20 quiet in sentence case, value 28/36 600 (xl = the
+ * one headline figure of the screen, 40/44), the currency symbol at full size, a text delta, an optional accent sparkline.
+ * Calm rule: at most one xl per screen, and at most three of these in a row. The value is in the DOM from the first frame (no count-up); stale → secondary value and a clock with the
+ * reason written under it ("Prices from 14 min ago").
  */
 export function KpiTile({ label, value, format, noCents, delta, spark, sparkColor = "ink", info, stale, loading, size = "md", sensitive, footer, onClick, className }: KpiTileProps) {
   const isMoney = value !== null && typeof value === "object";
   const sens = sensitive ?? isMoney;
   let body: ReactNode;
   if (loading || value === null) {
-    body = <Skeleton width="62%" height={size === "xl" ? 32 : 22} radius={4} />;
+    body = <Skeleton width="62%" height={size === "xl" ? 40 : 28} radius={5} />;
   } else if (isMoney) {
     const m = value as Money;
     const digits = noCents ? 0 : currencyDecimals(m.currency);
@@ -88,19 +89,12 @@ export function KpiTile({ label, value, format, noCents, delta, spark, sparkColo
               </span>
             </Tooltip>
           ) : null}
-          {stale ? (
-            <Tooltip content={staleText}>
-              <span tabIndex={0} className="inline-flex ml-auto" aria-label={staleText}>
-                <Clock aria-hidden />
-              </span>
-            </Tooltip>
-          ) : null}
         </div>
         <div className="emp-kpi-value" data-size={size === "xl" ? "xl" : undefined} data-stale={stale ? "" : undefined} data-sensitive={sens && !loading ? "" : undefined}>
           {body}
         </div>
       </div>
-      {delta || footer ? (
+      {delta || footer || stale ? (
         <div className="emp-kpi-foot">
           {delta && !loading ? (
             <Delta
@@ -110,8 +104,15 @@ export function KpiTile({ label, value, format, noCents, delta, spark, sparkColo
               label={delta.label ?? "vs last month"}
             />
           ) : null}
-          {loading && delta ? <Skeleton width={110} height={14} radius={4} /> : null}
+          {loading && delta ? <Skeleton width={110} height={14} radius={5} /> : null}
           {footer}
+          {/* Stale figures say so in words, not only in a tooltip (docs-x-kpitile). */}
+          {stale && !loading ? (
+            <span className="emp-kpi-stale">
+              <Clock aria-hidden />
+              {staleText}
+            </span>
+          ) : null}
         </div>
       ) : null}
       {spark ? <div className="emp-kpi-spark">{loading ? <Skeleton height={24} /> : <Sparkline data={spark} height={32} color={sparkColor === "ink" ? "var(--chart-line)" : sparkColor} />}</div> : null}

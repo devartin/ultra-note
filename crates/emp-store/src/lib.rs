@@ -91,6 +91,9 @@ pub use import::zipfs::ZipLimits;
 pub use life::scheduler::Scheduler;
 pub use query::model as dbmodel;
 
+/// Time zones as the store reads them (the `timezone` setting), for callers that compute local days.
+pub use chrono_tz;
+
 // ── Life apps (SPEC §16): the `lifeapp_*` commands are `Store` methods in `repo::lifeapps`; manifests, plans,
 //    metrics and insights live in `lifeapps::*`.
 pub use lifeapps::advisor::Insight;

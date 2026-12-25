@@ -2,7 +2,8 @@
  * Block ids and structural invariants (§7.1), in `appendTransaction`:
  *   - every blockContainer has a unique 12-char id (duplicates are regenerated, the first occurrence keeps its id);
  *   - leaf blocks never have children (children are lifted out after the block);
- *   - no columnList inside a column (the nested columns are flattened into the column).
+ *   - no columnList inside a column (the nested columns are flattened into the column);
+ *   - every row of a table has as many cells as the widest one.
  * Pure text edits skip the scan, so typing stays cheap.
  */
 import { Extension } from '@tiptap/core';
@@ -11,8 +12,9 @@ import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
 import { ReplaceStep, AttrStep } from '@tiptap/pm/transform';
 import { allowsChildren, CONTAINER } from '../lib/blockTypes';
 import { BLOCK_ID_RE, newBlockId } from '../lib/ids';
+import { padded } from '../lib/tables';
 
-const STRUCTURAL = new Set([CONTAINER, 'blockGroup', 'column', 'columnList']);
+const STRUCTURAL = new Set([CONTAINER, 'blockGroup', 'column', 'columnList', 'table', 'tableRow', 'tableCell']);
 
 function sliceHasStructure(slice: Slice): boolean {
   let found = false;
@@ -24,8 +26,13 @@ function sliceHasStructure(slice: Slice): boolean {
   return found;
 }
 
+/** Text typed or deleted inside one block. A deletion that reaches into another block can take structure with it. */
 function trivial(tr: Transaction): boolean {
-  return tr.steps.every((s) => (s instanceof ReplaceStep && !sliceHasStructure(s.slice) && (s as unknown as { structure?: boolean }).structure !== true) || s instanceof AttrStep);
+  return tr.steps.every((s, i) => {
+    if (s instanceof AttrStep) return true;
+    if (!(s instanceof ReplaceStep) || (s as unknown as { structure?: boolean }).structure === true || sliceHasStructure(s.slice)) return false;
+    return s.from === s.to || tr.docs[i].resolve(s.from).sameParent(tr.docs[i].resolve(s.to));
+  });
 }
 
 export const blockIdKey = new PluginKey('empBlockIds');
@@ -37,6 +44,7 @@ export function fixDocument(tr: Transaction): Transaction | null {
   let changed = false;
   const lifts: { pos: number; node: PMNode }[] = [];
   const flattens: { pos: number; node: PMNode }[] = [];
+  const pads: { pos: number; node: PMNode }[] = [];
   const visit = (node: PMNode, pos: number, inColumn: boolean): void => {
     if (node.type.name === CONTAINER) {
       const id = node.attrs.id as string | null;
@@ -51,6 +59,10 @@ export function fixDocument(tr: Transaction): Transaction | null {
       if (content?.type.name === 'columnList' && inColumn) flattens.push({ pos, node });
     }
     if (node.isTextblock || node.isAtom) return;
+    if (node.type.name === 'table') {
+      if (padded(node)) pads.push({ pos, node });
+      return;
+    }
     let childPos = pos + 1;
     const childInColumn = inColumn || node.type.name === 'column';
     node.forEach((child) => {
@@ -63,12 +75,21 @@ export function fixDocument(tr: Transaction): Transaction | null {
     visit(child, p, false);
     p += child.nodeSize;
   });
-  const structural = [...lifts.map((l) => ({ ...l, kind: 'lift' as const })), ...flattens.map((f) => ({ ...f, kind: 'flatten' as const }))].sort(
-    (a, b) => b.pos - a.pos,
-  );
+  const structural = [
+    ...lifts.map((l) => ({ ...l, kind: 'lift' as const })),
+    ...flattens.map((f) => ({ ...f, kind: 'flatten' as const })),
+    ...pads.map((t) => ({ ...t, kind: 'pad' as const })),
+  ].sort((a, b) => b.pos - a.pos);
   for (const fix of structural) {
     const pos = tr.mapping.map(fix.pos);
     const node = tr.doc.nodeAt(pos);
+    if (fix.kind === 'pad') {
+      const whole = node?.type.name === 'table' ? padded(node) : null;
+      if (!node || !whole) continue;
+      tr.replaceWith(pos, pos + node.nodeSize, whole);
+      changed = true;
+      continue;
+    }
     if (!node || node.type.name !== CONTAINER) continue;
     const content = node.firstChild as PMNode;
     if (fix.kind === 'lift') {

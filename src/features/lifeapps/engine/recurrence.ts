@@ -1,7 +1,9 @@
 /**
  * Minimal RRULE stepping for the common life-app rules (§15.8): FREQ=DAILY|WEEKLY|MONTHLY|YEARLY with INTERVAL,
- * BYDAY (incl. "1SA" ordinals for monthly) and BYMONTHDAY. Days are 'YYYY-MM-DD' (UTC calendar).
+ * BYDAY (incl. "1SA" ordinals for monthly), BYMONTHDAY and UNTIL. Days are 'YYYY-MM-DD' (UTC calendar).
  */
+import { dayText } from '@/lib/dates';
+
 const DAY = 86_400_000;
 const CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 
@@ -23,7 +25,9 @@ function matches(r: Record<string, string>, t: number): boolean {
   const bymd = r.BYMONTHDAY?.split(',').map(Number).filter(Number.isFinite) ?? [];
   if (bymd.length) {
     const dim = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
-    if (!bymd.some((n) => (n > 0 ? Math.min(n, dim) : dim + n + 1) === d.getUTCDate())) return false;
+    const days = bymd.map((n) => (n > 0 ? Math.min(n, dim) : dim + n + 1));
+    // "28,29,30;BYSETPOS=-1": the 30th, or the last day of a February.
+    if (!(r.BYSETPOS === '-1' ? [Math.max(...days)] : days).includes(d.getUTCDate())) return false;
   }
   if (byday.length) {
     const ok = byday.some((code) => {
@@ -42,9 +46,18 @@ function matches(r: Record<string, string>, t: number): boolean {
   return true;
 }
 
-/** The first occurrence strictly after `after` (null if none within 3 years). */
+/** The last day of a rule that ends (`UNTIL=20270301`), as 'YYYY-MM-DD'. */
+const untilOf = (r: Record<string, string>) => (/^\d{8}/.test(r.UNTIL ?? '') ? `${r.UNTIL.slice(0, 4)}-${r.UNTIL.slice(4, 6)}-${r.UNTIL.slice(6, 8)}` : null);
+
+/** The first occurrence strictly after `after` (null if none within 3 years, or when the rule has ended). */
 export function nextOccurrence(rrule: string, after: string): string | null {
   const r = parse(rrule);
+  const next = stepped(r, after);
+  const until = untilOf(r);
+  return next && until && next > until ? null : next;
+}
+
+function stepped(r: Record<string, string>, after: string): string | null {
   const freq = r.FREQ ?? 'DAILY';
   const interval = Math.max(1, Number(r.INTERVAL ?? 1) || 1);
   const start = ms(after);
@@ -54,13 +67,24 @@ export function nextOccurrence(rrule: string, after: string): string | null {
     const d = new Date(start);
     if (freq === 'DAILY') return iso(start + interval * DAY);
     if (freq === 'WEEKLY') return iso(start + interval * 7 * DAY);
-    if (freq === 'MONTHLY') return iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + interval, d.getUTCDate()));
-    if (freq === 'YEARLY') return iso(Date.UTC(d.getUTCFullYear() + interval, d.getUTCMonth(), d.getUTCDate()));
+    if (freq === 'MONTHLY' || freq === 'YEARLY') {
+      // A month without that day (the 31st, February 29) is left out, as in RFC 5545 and Rust: it never runs into the next.
+      const step = freq === 'YEARLY' ? interval * 12 : interval;
+      for (let k = step; k <= step * 48; k += step) {
+        const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + k, d.getUTCDate());
+        if (new Date(t).getUTCDate() === d.getUTCDate()) return iso(t);
+      }
+      return null;
+    }
   }
   for (let i = 1; i <= 366 * 3; i++) {
     const t = start + i * DAY;
     if (!matches(r, t)) continue;
     if (interval > 1 && freq === 'WEEKLY' && Math.floor((t - start) / (7 * DAY)) % interval !== 0) continue;
+    if (interval > 1 && freq === 'MONTHLY') {
+      const [a, b] = [new Date(start), new Date(t)];
+      if (((b.getUTCFullYear() - a.getUTCFullYear()) * 12 + b.getUTCMonth() - a.getUTCMonth()) % interval !== 0) continue;
+    }
     return iso(t);
   }
   return null;
@@ -85,6 +109,12 @@ const SHORT: Record<string, string> = { MO: 'Mon', TU: 'Tue', WE: 'Wed', TH: 'Th
 /** "Every weekday", "Every Friday", "First Saturday of the month", "Monthly on the 1st" … */
 export function describeRRule(rrule: string): string {
   const r = parse(rrule);
+  const until = untilOf(r);
+  const far = !!until && ms(until) - Date.now() > 335 * DAY;
+  return `${describeRule(r)}${until ? ` until ${dayText(until, { month: 'short', day: 'numeric', ...(far ? { year: 'numeric' } : {}) })}` : ''}`;
+}
+
+function describeRule(r: Record<string, string>): string {
   const freq = r.FREQ ?? 'DAILY';
   const days = r.BYDAY?.split(',').filter(Boolean) ?? [];
   if (freq === 'DAILY' && !days.length) return Number(r.INTERVAL ?? 1) > 1 ? `Every ${r.INTERVAL} days` : 'Every day';
@@ -101,9 +131,12 @@ export function describeRRule(rrule: string): string {
       return `${ord} ${DAY_NAMES[m[2]] ?? m[2]} of the month`;
     }
     if (r.BYMONTHDAY) {
-      const n = Number(r.BYMONTHDAY);
-      const sfx = n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th';
-      return `Monthly on the ${n}${sfx}`;
+      const names = r.BYMONTHDAY.split(',').map((d) => {
+        const n = Number(d);
+        if (n < 0) return 'last day';
+        return `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
+      });
+      return `Monthly on the ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}`;
     }
     return 'Every month';
   }

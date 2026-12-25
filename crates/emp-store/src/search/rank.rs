@@ -8,6 +8,12 @@ pub const B: f64 = 0.75;
 pub const TITLE_BOOST: f64 = 3.0;
 /// Weight of a prefix-expanded term relative to an exact one.
 pub const PREFIX_WEIGHT: f64 = 0.8;
+/// Weight of a word with another plural ending ("hotels" for "hotel").
+pub const PLURAL_WEIGHT: f64 = 0.8;
+/// Weight of a word one slip of the keys away ("lisbon" for "lisbn").
+pub const SLIP_WEIGHT: f64 = 0.4;
+/// Score factor of an item that misses one word of the query.
+pub const NEAR_WEIGHT: f64 = 0.5;
 /// Divisor turning a nucleo score into a ranking bonus.
 pub const FUZZY_DIVISOR: f64 = 40.0;
 /// Maximum recency bonus.

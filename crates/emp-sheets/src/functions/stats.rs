@@ -857,13 +857,13 @@ fn mode_fn(ctx: &mut EvalCtx, a: &[Ev]) -> R {
 fn stdev_s(ctx: &mut EvalCtx, a: &[Ev]) -> R {
     num(stdev(&nums(ctx, a)?, true)?)
 }
-fn stdev_p(ctx: &mut EvalCtx, a: &[Ev]) -> R {
+pub(super) fn stdev_p(ctx: &mut EvalCtx, a: &[Ev]) -> R {
     num(stdev(&nums(ctx, a)?, false)?)
 }
 fn var_s(ctx: &mut EvalCtx, a: &[Ev]) -> R {
     num(variance(&nums(ctx, a)?, true)?)
 }
-fn var_p(ctx: &mut EvalCtx, a: &[Ev]) -> R {
+pub(super) fn var_p(ctx: &mut EvalCtx, a: &[Ev]) -> R {
     num(variance(&nums(ctx, a)?, false)?)
 }
 fn kth(ctx: &mut EvalCtx, a: &[Ev], largest: bool) -> R {

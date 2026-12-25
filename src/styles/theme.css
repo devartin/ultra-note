@@ -6,11 +6,17 @@
  *   text      text-primary text-secondary text-tertiary text-disabled text-on-inverse
  *   borders   border-subtle border-default border-strong  (width utility stays `border`)
  *   accent    bg-accent bg-accent-hover text-accent-contrast text-accent bg-accent-soft border-accent ring-accent
+ *   planes    bg-floor bg-well bg-field bg-raised bg-raised-hover bg-raised-press     edges  shadow-sheet shadow-raised
+ *             shadow-pressed shadow-well shadow-field shadow-accent shadow-float
+ *   content   bg-c-blue text-c-blue-text bg-c-blue-wash … (blue teal green amber coral rose slate): the person's things only
+ *   late      text-late-text bg-late (late, over: coral)     icons  text-icon text-icon-strong (opaque)
+ *   area      text-area bg-area …  neutral since LOOK.md: --area is the accent, --area-text is ink
  *   finance   text-gain text-gain-text bg-gain-soft text-loss text-loss-text bg-loss-soft (+ warning/info/success/danger)
  *   blocks    text-block-red bg-block-red-bg …        data-vis  text-cat-1…8 fill-cat-1…
- *   type      text-display text-kpi-xl text-h1 text-kpi text-h2 text-h3 text-title text-body-lg text-body text-body-sm
- *             text-caption text-micro text-mono (size + line-height + tracking + weight)
- *   fonts     font-sans font-serif font-mono       radii rounded-xs…rounded-2xl     shadows shadow-elev-1…4
+ *   type      40/44 text-hero · 28/36 text-display text-doc text-figure text-kpi-xl · 20/28 text-app text-h1 text-h2 text-kpi
+ *             15/20 text-section text-h3 text-title · 16/26 text-body-lg · 14/20 text-body · 13/20 text-body-sm
+ *             12/16 text-caption text-micro · text-mono   (also .t-* in components.css and <Text v>)
+ *   fonts     font-sans font-display font-serif font-mono     radii rounded-xs…rounded-2xl     shadows shadow-elev-1…4
  *   motion    ease-out ease-out-expo ease-in ease-in-out ease-spring   duration-120 etc.
  *   z-index   use the numbers in §3.7 (z-40 menus, z-60 dialogs, z-80 toasts, z-90 tooltips)
  */
@@ -33,63 +39,99 @@
   --breakpoint-wide: 1280px;
   --breakpoint-ultra: 1680px;
 
-  /* Type scale (v3, docs/DESIGN.md §2.3) — rem relative to the UI base (html font-size = --ui-base = 14px default).
-     Weights are 400/500/600/700 only. Tracking: 0 below 20px, −0.01em at 20–30px, −0.02em at 40px. */
-  --text-display: calc(40rem / 14);
-  --text-display--line-height: calc(48 / 40);
-  --text-display--letter-spacing: -0.02em;
-  --text-display--font-weight: 700;
-  --text-kpi-xl: calc(32rem / 14);
-  --text-kpi-xl--line-height: calc(38 / 32);
-  --text-kpi-xl--letter-spacing: -0.01em;
+  /* Type scale (LOOK.md §4): rem relative to the UI base (html font-size = --ui-base = 14px by default). One face.
+     400 text · 500 controls and row titles · 600 headings, figures and the current item. Seven sizes, several names. */
+  /* the one headline figure of a screen */
+  --text-hero: calc(40rem / 14);
+  --text-hero--line-height: calc(44 / 40);
+  --text-hero--letter-spacing: -0.026em;
+  --text-hero--font-weight: 600;
+  /* Home headline, document title, small figure */
+  --text-date: calc(28rem / 14);
+  --text-date--line-height: calc(36 / 28);
+  --text-date--letter-spacing: -0.018em;
+  --text-date--font-weight: 600;
+  --text-weekday: calc(28rem / 14);
+  --text-weekday--line-height: calc(36 / 28);
+  --text-weekday--letter-spacing: -0.018em;
+  --text-weekday--font-weight: 600;
+  --text-doc: calc(28rem / 14);
+  --text-doc--line-height: calc(36 / 28);
+  --text-doc--letter-spacing: -0.018em;
+  --text-doc--font-weight: 600;
+  --text-display: calc(28rem / 14);
+  --text-display--line-height: calc(36 / 28);
+  --text-display--letter-spacing: -0.018em;
+  --text-display--font-weight: 600;
+  --text-figure: calc(28rem / 14);
+  --text-figure--line-height: calc(36 / 28);
+  --text-figure--letter-spacing: -0.018em;
+  --text-figure--font-weight: 600;
+  --text-kpi-xl: calc(28rem / 14);
+  --text-kpi-xl--line-height: calc(36 / 28);
+  --text-kpi-xl--letter-spacing: -0.018em;
   --text-kpi-xl--font-weight: 600;
-  --text-h1: calc(30rem / 14);
-  --text-h1--line-height: calc(39 / 30);
-  --text-h1--letter-spacing: -0.01em;
+  /* page title, document H2 */
+  --text-app: calc(20rem / 14);
+  --text-app--line-height: calc(28 / 20);
+  --text-app--letter-spacing: -0.014em;
+  --text-app--font-weight: 600;
+  --text-h1: calc(20rem / 14);
+  --text-h1--line-height: calc(28 / 20);
+  --text-h1--letter-spacing: -0.014em;
   --text-h1--font-weight: 600;
-  --text-kpi: calc(20rem / 14);
-  --text-kpi--line-height: calc(26 / 20);
-  --text-kpi--letter-spacing: -0.01em;
-  --text-kpi--font-weight: 500;
-  --text-h2: calc(24rem / 14);
-  --text-h2--line-height: calc(31 / 24);
-  --text-h2--letter-spacing: -0.01em;
+  --text-h2: calc(20rem / 14);
+  --text-h2--line-height: calc(28 / 20);
+  --text-h2--letter-spacing: -0.014em;
   --text-h2--font-weight: 600;
-  --text-h3: calc(20rem / 14);
-  --text-h3--line-height: calc(26 / 20);
+  --text-kpi: calc(20rem / 14);
+  --text-kpi--line-height: calc(28 / 20);
+  --text-kpi--letter-spacing: -0.014em;
+  --text-kpi--font-weight: 600;
+  /* section head */
+  --text-section: calc(15rem / 14);
+  --text-section--line-height: calc(20 / 15);
+  --text-section--letter-spacing: -0.01em;
+  --text-section--font-weight: 600;
+  --text-h3: calc(15rem / 14);
+  --text-h3--line-height: calc(20 / 15);
   --text-h3--letter-spacing: -0.01em;
   --text-h3--font-weight: 600;
-  --text-title: calc(16rem / 14);
-  --text-title--line-height: calc(24 / 16);
-  --text-title--letter-spacing: 0;
+  --text-title: calc(15rem / 14);
+  --text-title--line-height: calc(20 / 15);
+  --text-title--letter-spacing: -0.01em;
   --text-title--font-weight: 600;
+  /* document text, capture, phone rows · base · meta, tabs, table cells · captions, axes, labels */
   --text-body-lg: calc(16rem / 14);
-  --text-body-lg--line-height: calc(24 / 16);
-  --text-body-lg--letter-spacing: 0;
+  --text-body-lg--line-height: calc(26 / 16);
+  --text-body-lg--letter-spacing: -0.006em;
   --text-body: 1rem;
   --text-body--line-height: calc(20 / 14);
-  --text-body--letter-spacing: 0;
+  --text-body--letter-spacing: -0.003em;
   --text-body-sm: calc(13rem / 14);
-  --text-body-sm--line-height: calc(18 / 13);
+  --text-body-sm--line-height: calc(20 / 13);
   --text-body-sm--letter-spacing: 0;
   --text-caption: calc(12rem / 14);
   --text-caption--line-height: calc(16 / 12);
   --text-caption--letter-spacing: 0;
   --text-caption--font-weight: 400;
-  --text-micro: calc(11rem / 14);
-  --text-micro--line-height: calc(14 / 11);
+  --text-micro: calc(12rem / 14);
+  --text-micro--line-height: calc(16 / 12);
   --text-micro--letter-spacing: 0;
   --text-micro--font-weight: 500;
   --text-mono: calc(13rem / 14);
   --text-mono--line-height: calc(20 / 13);
+  --text-mono--letter-spacing: 0;
   --text-mono--font-weight: 400;
 
-  --radius-xs: 4px;
+  --radius-bar: 3px;
+  --radius-xs: 5px;
   --radius-sm: 6px;
-  --radius-md: 6px;
+  --radius-md: 8px;
   --radius-lg: 10px;
   --radius-xl: 12px;
-  --radius-2xl: 12px;
+  --radius-2xl: 14px;
+  --radius-key: 15px;
   --radius-full: 9999px;
 
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
@@ -135,6 +177,49 @@
   --color-accent-soft: var(--accent-soft);
   --color-accent-border: var(--accent-border);
   --color-accent-ring: var(--accent-ring);
+
+  --color-floor: var(--bg-floor);
+  --color-field: var(--bg-field);
+  --color-raised: var(--bg-raised);
+  --color-raised-hover: var(--bg-raised-hover);
+  --color-raised-press: var(--bg-raised-press);
+  --color-icon: var(--icon);
+  --color-icon-strong: var(--icon-strong);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-late: var(--late);
+  --color-late-text: var(--late-text);
+  --color-late-wash: var(--late-wash);
+  --color-c-blue: var(--c-blue);
+  --color-c-blue-text: var(--c-blue-text);
+  --color-c-blue-wash: var(--c-blue-wash);
+  --color-c-teal: var(--c-teal);
+  --color-c-teal-text: var(--c-teal-text);
+  --color-c-teal-wash: var(--c-teal-wash);
+  --color-c-green: var(--c-green);
+  --color-c-green-text: var(--c-green-text);
+  --color-c-green-wash: var(--c-green-wash);
+  --color-c-amber: var(--c-amber);
+  --color-c-amber-text: var(--c-amber-text);
+  --color-c-amber-wash: var(--c-amber-wash);
+  --color-c-coral: var(--c-coral);
+  --color-c-coral-text: var(--c-coral-text);
+  --color-c-coral-wash: var(--c-coral-wash);
+  --color-c-rose: var(--c-rose);
+  --color-c-rose-text: var(--c-rose-text);
+  --color-c-rose-wash: var(--c-rose-wash);
+  --color-c-slate: var(--c-slate);
+  --color-c-slate-text: var(--c-slate-text);
+  --color-c-slate-wash: var(--c-slate-wash);
+
+  --color-area: var(--area);
+  --color-area-text: var(--area-text);
+  --color-area-wash: var(--area-wash);
+  --color-on-area: var(--on-area);
+  --color-now: var(--now);
+  --color-now-text: var(--now-text);
+  --color-now-wash: var(--now-wash);
+  --color-on-now: var(--on-now);
 
   --color-gain: var(--gain);
   --color-gain-text: var(--gain-text);
@@ -185,6 +270,7 @@
   --color-cat-other: var(--cat-other);
 
   --font-sans: var(--font-ui);
+  --font-display: var(--font-display);
   --font-serif: var(--font-serif-page);
   --font-mono: var(--font-mono-code);
 
@@ -193,11 +279,17 @@
   --shadow-elev-3: var(--elev-3);
   --shadow-elev-4: var(--elev-4);
   --shadow-primary-btn: var(--elev-primary-btn);
+  --shadow-sheet: var(--edge-sheet);
+  --shadow-raised: var(--edge-raised);
+  --shadow-pressed: var(--edge-pressed);
+  --shadow-field: var(--edge-field);
+  --shadow-accent: var(--edge-accent);
+  --shadow-float: var(--edge-float);
   --shadow-none: none;
 
   --ease-spring: var(--ease-spring-ui);
 
-  /* Design v2 materials (docs/DESIGN.md §4) — bg-well, bg-panel, shadow-panel, ease-release, duration-press … */
+  /* Material names (material.css) */
   --color-well: var(--well-bg);
   --color-panel: var(--panel-top);
   --color-glass: var(--glass-solid);
@@ -210,7 +302,7 @@
   --shadow-raise: var(--panel-raise);
   --shadow-glass: var(--glass-shadow);
   --shadow-glass-1: var(--glass-1-shadow);
-  --shadow-well: inset 0 1px 2px var(--well-in), inset 0 0 0 1px var(--well-rim), 0 1px 0 var(--well-lip);
+  --shadow-well: var(--edge-well);
   --shadow-glow-gain: var(--glow-gain);
   --shadow-glow-loss: var(--glow-loss);
   --ease-release: var(--spring-release);
@@ -269,6 +361,8 @@
   }
   html {
     font-size: var(--ui-base);
+    /* The chassis, like the native window background (src-tauri window_background) and index.html's boot paint, so
+       nothing flashes another grey between the first paint and the first screen. The sheet lies on top of it. */
     background: var(--bg-window);
     color: var(--text-primary);
     font-family: var(--font-ui);
@@ -291,7 +385,7 @@
     min-height: 100vh;
     font-size: 1rem;
     line-height: calc(20 / 14);
-    letter-spacing: 0;
+    letter-spacing: -0.003em;
     background: var(--bg-window);
     color: var(--text-primary);
   }
@@ -300,14 +394,20 @@
   }
   :focus-visible {
     outline: var(--focus-width) solid var(--accent-ring);
-    outline-offset: var(--focus-offset, 1px);
+    outline-offset: var(--focus-offset, 2px);
   }
-  /* links are ink with a 40% underline (Notion), never blue */
+  /* links are ink with a hairline underline; inside documents (editor.css) they take the accent text */
   a[href]:not([class]) {
     color: inherit;
     text-decoration: underline;
     text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
     text-underline-offset: 3px;
+  }
+  /* stand-alone headline figures and titles use proportional figures; everything else is tabular */
+  .text-date, .text-weekday, .text-doc, .text-hero, .text-app, .text-figure, .text-display, .text-h1, .text-h2,
+  .text-kpi, .text-kpi-xl {
+    font-feature-settings: normal;
+    font-variant-numeric: lining-nums proportional-nums;
   }
   :focus:not(:focus-visible) {
     outline: none;
@@ -383,18 +483,6 @@
   }
 }
 
-/* Accent / theme colour crossfade (§3.2): one root View Transition (themeTransition.ts crossfadeColors), composited —
-   no per-element transition overrides, so in-flight transform transitions keep running. */
-:root.emp-vt-crossfade::view-transition-group(*) {
-  animation-duration: var(--emp-switch-ms, 240ms);
-  animation-timing-function: var(--ease-out);
-}
-:root.emp-vt-crossfade::view-transition-old(root),
-:root.emp-vt-crossfade::view-transition-new(root) {
-  animation-duration: var(--emp-switch-ms, 240ms);
-  animation-timing-function: var(--ease-out);
-}
-
 /* ─── Privacy: Hide numbers (§5.10). Real value is also removed from the a11y tree by <Sensitive>. ─── */
 :root[data-privacy="on"] [data-sensitive] {
   position: relative;
@@ -406,27 +494,28 @@
   visibility: hidden;
 }
 :root[data-privacy="on"] [data-sensitive]::after {
-  content: "•••••";
+  /* three dots: they fit "$742" as well as "$267,828", so no dot is ever cut in half */
+  content: "•••";
   visibility: visible;
   position: absolute;
   inset: 0.1em 0;
   display: flex;
   align-items: center;
-  justify-content: var(--mask-justify, flex-start);
+  justify-content: var(--mask-justify, center);
   overflow: hidden;
   padding-inline: 0.2em;
-  border-radius: 4px;
-  background: var(--bg-surface-2);
+  border-radius: var(--radius-xs);
+  background: var(--state-hover);
   color: var(--text-tertiary);
   font-weight: 500;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   white-space: nowrap;
 }
 :root[data-privacy="on"] [data-sensitive][data-align="end"] {
   --mask-justify: flex-end;
 }
 
-/* ─── Aurora + grain: retired in v3 (no gradient decoration). The class stays as plain window paper so old markup renders. ─── */
+/* ─── The full-window backdrop: the chassis, nothing on it. ─── */
 .emp-aurora {
   position: relative;
   isolation: isolate;
@@ -460,19 +549,13 @@
 @keyframes emp-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.97);
+    transform: translate3d(0, -3px, 0) scale(0.985);
   }
 }
 @keyframes emp-pop-out {
   to {
     opacity: 0;
-    transform: scale(0.98);
-  }
-}
-@keyframes emp-tip-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97);
+    transform: scale(0.985);
   }
 }
 @keyframes emp-sub-in {
@@ -546,9 +629,24 @@
   z-index: 2;
 }
 
-/* Reduced motion: no transforms anywhere in our keyframes (§4.3) */
-:root[data-motion="reduced"] *,
+/* Reduced motion (1.0 brief §4): everything is instant (or, in a few signature places, an opacity fade of at most
+   80ms set from TS). One clamp covers every stylesheet, including feature CSS and inline transitions; delays stay, so
+   a late reveal still appears late, at once. Loading spinners keep turning: they report work, they don't decorate.
+   motion's JS animations are made instant by MotionProvider (MotionGlobalConfig.instantAnimations). */
+:root[data-motion="reduced"] *:not(.emp-spinner, .emp-spin, .st-job-spin, .animate-spin),
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after {
+  animation-duration: 0s !important;
+  transition-duration: 0s !important;
   scroll-behavior: auto !important;
+}
+
+/* Theme, accent, contrast and number-colour switches (brief §4, register themeSwitch C0): for the one frame in which
+   the colours change, nothing transitions, so buttons, rows and keycaps flip with the canvas instead of cross-fading
+   over their hover transitions (ui/motion/themeTransition.ts withoutTransitions). */
+:root[data-color-switch],
+:root[data-color-switch] *,
+:root[data-color-switch] *::before,
+:root[data-color-switch] *::after {
+  transition: none !important;
 }

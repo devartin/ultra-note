@@ -319,6 +319,8 @@ impl Store {
             relations: Vec<usize>,
         }
         let mut pending_dbs: Vec<DbPending> = Vec::new();
+        // Notion writes numbers with a decimal point wherever it runs.
+        let rules = self.table_rules()?.with_decimal_point();
         let total = (nodes.len() * 2) as u64;
         // Pass 1: pages and databases, parents first.
         for (i, (key, kind)) in nodes.iter().enumerate() {
@@ -388,6 +390,7 @@ impl Store {
                             parent_id: parent.clone(),
                             title: title.clone(),
                         },
+                        &rules,
                         &guard,
                     )?;
                     report.warnings.extend(res.warnings);
@@ -506,9 +509,11 @@ impl Store {
                             self.db_rows_update(chunk.to_vec())?;
                         }
                         if misses > 0 {
+                            // "1 link", "3 links" (fv-ee#11).
+                            let links = if misses == 1 { "link" } else { "links" };
                             report
                                 .warnings
-                                .push(format!("{misses} links in {name} could not be resolved."));
+                                .push(format!("{misses} {links} in {name} couldn’t be matched."));
                         }
                     }
                     None => {
@@ -537,7 +542,7 @@ impl Store {
                             self.db_rows_update(chunk.to_vec())?;
                         }
                         report.warnings.push(format!(
-                            "The links in {name} could not be matched and were kept as text."
+                            "The links in {name} couldn’t be matched and were kept as text."
                         ));
                     }
                 }

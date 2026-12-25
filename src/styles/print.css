@@ -1,22 +1,22 @@
-/* Print / PDF export: light theme, no chrome, no motion. */
+/* Print / PDF export: the light theme whatever the screen shows (the dark token blocks are `@media not print`), no chrome,
+   no motion. */
 @media print {
-  :root {
+  :root,
+  :root[data-theme] {
     --bg-window: #fff;
     --bg-canvas: #fff;
-    --text-primary: #18181b;
-    --text-secondary: #52525b;
-    color-scheme: light;
+    color-scheme: light !important; /* bootPrefs sets the screen's on <html> */
   }
   html,
-  body { background: #fff !important; color: #18181b !important; }
-  [data-print-hide],
+  body { background: #fff !important; color: var(--text-primary) !important; }
   .emp-toaster,
   .emp-tip,
+  .emp-thumb,
   .emp-scrim { display: none !important; }
-  .emp-card { box-shadow: none !important; border: 1px solid #e4e4e7 !important; break-inside: avoid; }
+  .emp-card { box-shadow: none !important; border: 1px solid #dfe7ee !important; break-inside: avoid; }
   .emp-prose { max-width: none; }
   .emp-prose pre { white-space: pre-wrap; }
   * { animation: none !important; transition: none !important; }
-  :root[data-privacy="on"] [data-sensitive]::after { background: #f4f4f5; }
-  a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 0.8em; color: #6e6e77; }
+  :root[data-privacy="on"] [data-sensitive]::after { background: #ecf1f5; }
+  a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 0.8em; color: #5a6b83; }
 }
