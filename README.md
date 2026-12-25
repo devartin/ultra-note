@@ -22,23 +22,10 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-262624?style=flat-square&labelColor=1a1a19"></a>
 </p>
 
-<!--
-Pictures. Every image and clip under docs/assets, docs/screenshots and docs/media still shows version 0.3: the old look, the
-name "Ultra Note", and app names that no longer exist. They are left out on purpose until they are taken again:
-  npm run media:art        the banner, the feature strip and the preview picture (about a minute; try it with "-- --out /tmp/art")
-  npm run media:capture    screenshots and clips (about ten minutes)
-Then move these two blocks out of this comment, the first to the top of the page, the second under "What is in it":
-
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png">
-  <img src="docs/assets/banner.png" alt="Ultranote: Home with today's plan, habits and money" width="100%">
+  <img src="docs/assets/banner.png" alt="Ultranote open on Home: today's plan, habits and money" width="100%">
 </picture></p>
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/features-dark.png">
-  <img src="docs/assets/features.png" alt="Home with the Today list, Money with spending by month, and a database as a table" width="100%">
-</picture></p>
--->
 
 ## Download
 
@@ -47,9 +34,6 @@ Then move these two blocks out of this comment, the first to the top of the page
 | Mac, macOS 12 or later, Apple silicon or Intel | the one ending in `.dmg` |
 | Windows 10 or 11, 64-bit | the one ending in `-setup.exe` (or `.msi`) |
 | Linux, 64-bit | `.AppImage`, `.deb` or `.rpm` |
-
-This page describes version 1.0. If the Releases page still offers 0.3, version 1.0 is not out yet: you can
-[build it yourself](#build-it-yourself) or wait. 0.3 is called "Ultra Note" and looks different.
 
 **Coming from 0.3?** Install Ultranote, then delete the old "Ultra Note" app. Your workspace opens in the new one. Save a
 backup file first; once 1.0 has opened a workspace, 0.3 may no longer be able to.
@@ -90,12 +74,33 @@ lock everything with a password. You can change both later. Then you are on Home
 
 ## What is in it
 
-The sidebar has Search, Home and Calendar, then your **Projects**, **Documents**, **Spreadsheets** and **Apps**. You can hide
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/features-dark.png">
+  <img src="docs/assets/features.png" alt="Home with the Today list, Money with spending by month, and a database as a table" width="100%">
+</picture></p>
+
+The sidebar has Search, Home and Calendar, then your **Apps**, **Projects**, **Documents** and **Spreadsheets**. You can hide
 it. A project is a page that holds everything about one thing, apps included.
+
+| | |
+|---|---|
+| ![A document with headings, a callout and a table](docs/screenshots/document-light.png) | ![A spreadsheet of a household budget, month by month](docs/screenshots/spreadsheet-dark.png) |
+| **Documents** | **Spreadsheets** |
+| ![A month of events, tasks and bills in the calendar](docs/screenshots/calendar-light.png) | ![A database shown as a board with a column for each stage](docs/screenshots/board-dark.png) |
+| **Calendar** | **Databases**, here as a board |
+| ![A monthly budget with what is assigned, spent and left](docs/screenshots/budget-light.png) | ![Investments with their value over a year, gains and dividends](docs/screenshots/investments-dark.png) |
+| **Money** | **Investments** |
+
+The names and amounts in these pictures are made up.
 
 ### Home
 Today on one page: what is on, what is due, your habits and one line about money. The field at the top takes tasks, notes and
 expenses: `call mum tomorrow 5pm` becomes a task with a day and a time, `-12.50 coffee` becomes an expense.
+
+![Typing a task and an expense on Home; the task gets its day and time, and the budget goes down](docs/media/capture.gif)
+
+### Search
+<kbd>⌘K</kbd> finds pages, tasks, transactions, amounts, dates, settings and commands. It forgives typing mistakes.
 
 ### Documents
 - Headings, lists, to-dos, tables, columns, callouts, toggles, code, equations, pictures and files. Drag blocks to move them.
@@ -104,16 +109,17 @@ expenses: `call mum tomorrow 5pm` becomes a task with a day and a time, `-12.50 
 
 ### Databases
 - One set of rows as a **table, board, list, gallery, calendar or chart**, with filters, sorting, grouping and totals.
-- More than 20 kinds of column, among them money, dates, files, links to other databases and formulas. Every row is also a page.
+- 25 kinds of column, among them money, dates, files, links to other databases and formulas. Every row is also a page.
+- Select a block of cells to copy, clear or fill it.
 
 ### Spreadsheets
-- 238 functions, including `XLOOKUP`, `FILTER`, `SORT`, `LET` and `XIRR`, with results that spill into the cells beside them.
-- Charts, conditional formatting, frozen and merged cells, number formats, find and replace.
+- 270 functions, including `XLOOKUP`, `FILTER`, `SORT`, `LET` and `XIRR`, with results that spill into the cells beside them.
+- Charts, filters, dropdown lists, conditional formatting, frozen and merged cells, number formats, version history.
 - Opens Excel (`.xlsx`, `.xls`), OpenDocument (`.ods`) and CSV files. Saves Excel and CSV.
 
 ### Calendar
 Your own events, tasks with a day, dates from your databases, calendar files (`.ics`) and, if you connect it, Google Calendar.
-Month, week and agenda. Reminders appear while Ultranote is running.
+Month, week and agenda. Your bills show up too. Events and reminders can repeat; reminders appear while Ultranote is running.
 
 ### Apps
 Each app asks a few questions, shows what it will make, and then makes it. What it makes is ordinary databases and pages, so you
@@ -123,8 +129,8 @@ can open and change all of it.
 |---|---|
 | **Tasks** | Inbox, today, next, scheduled, waiting and someday; lists, repeating tasks and a weekly review |
 | **Habits** | Daily check-in for yes-or-no habits and amounts, streaks, a history grid and statistics |
-| **Money** | Transactions from bank files, budget, accounts and net worth, bills, goals, a cash forecast and a debt plan |
-| **Investments** | Holdings and purchases, gains, returns against a benchmark, dividends, and a plan to get back to your target mix |
+| **Money** | Transactions from bank files, receipts, budget, accounts and net worth, bills, goals, a cash forecast and a debt plan |
+| **Investments** | Holdings, trades by hand or from a broker file, stock splits, gains, returns against a benchmark, dividends, and a plan to get back to your target mix |
 | **Taxes** | A document checklist, deductions, deadlines and an estimate of US federal tax. Outside the US: the organizer without the estimate |
 | **Spreadsheet Studio** | Ready-made sheets: loan, budget, decision, timesheet, inventory, shared expenses, savings |
 
@@ -133,22 +139,26 @@ can open and change all of it.
 ### Keyboard
 You can find almost everything by name with <kbd>⌘K</kbd>. Some keys worth knowing: <kbd>⌘N</kbd> new document,
 <kbd>⌘P</kbd> find a page, <kbd>⌘J</kbd> today's note, <kbd>⌘\</kbd> hide the sidebar, <kbd>⌘⇧H</kbd> hide amounts,
-<kbd>⌘/</kbd> all shortcuts.
+<kbd>⌘+</kbd> and <kbd>⌘−</kbd> zoom, <kbd>⌘/</kbd> all shortcuts.
 
 ## Import and export
 
-**Import** (New, then Import, or drop a file on the window) reads one file or folder at a time:
+**Import** (New, then Import, or drop files on the window) reads files and whole folders on your computer. Nothing is uploaded.
 
 | From | What comes across |
 |---|---|
 | Notion (export as a zip) | Pages, simple databases and pictures. Relations and formulas may not survive |
 | Obsidian or a folder of Markdown | Every file becomes a page, folders become parent pages, links are kept |
+| Word (`.docx`) and saved web pages (`.html`) | A page with its headings, lists, tables, links and pictures |
 | Excel, OpenDocument, CSV | A spreadsheet, or a database from CSV |
 | Calendar file (`.ics`) | Events |
 | Bank file (OFX, QFX, QIF, CSV) | Transactions in Money. You download the file from your bank; Ultranote never signs in to it |
 | Google Docs and Sheets | By link, once Google is connected |
 
-Word, PDF, HTML and Evernote files cannot be imported. A PDF can be attached to a page.
+PDF and Evernote files cannot be imported. A PDF can be attached to a page.
+
+Check your first import from a bank, a broker, Excel or Word before you rely on it. So far these were tested with sample files
+made for the tests, and real files vary.
 
 **Export** one page from its menu (Markdown or JSON; databases and spreadsheets as Excel or CSV), or everything at once under
 Settings, Backups & data: Markdown, CSV and Excel files that other programs can read.
@@ -157,7 +167,8 @@ Settings, Backups & data: Markdown, CSV and Excel files that other programs can 
 
 **Backups start switched off if you did not set a password.** Turn them on under Settings, Backups & data. Ultranote then makes
 a copy every day and when you quit, and keeps as many as you choose. Backups are always encrypted: with your password, or with a
-separate backup password if the workspace has none. Put the backup folder on another disk or in a synced folder if you can, because
+separate backup password that Ultranote makes for you if the workspace has none. Keep that password: a backup cannot be opened
+without it. Put the backup folder on another disk or in a synced folder if you can, because
 a copy on the same disk does not help when the disk fails.
 
 To move to a new computer:
@@ -167,7 +178,7 @@ To move to a new computer:
 3. Go through the two first questions, then Settings, Backups & data, **Restore from a backup**, and choose the file. It opens as a
    separate workspace, so nothing is overwritten.
 
-Deleted pages wait in Trash for 30 days (you can change that) before they are gone.
+Deleted pages, tasks, transactions and rows wait in Trash for 30 days (you can change that) before they are gone.
 
 ## Privacy and security
 
@@ -188,7 +199,7 @@ Deleted pages wait in Trash for 30 days (you can change that) before they are go
 So you do not find out later:
 
 - No syncing between computers, no sharing and no working together on one page.
-- No version in the App Store. An iPhone app is being built in this repository, but it is not released.
+- No iPhone app to download yet. A first version is in this repository and runs in Apple's simulator only.
 - No connection to your bank, and it never moves money or places trades.
 - No AI.
 - Google needs a client you make yourself in the Google Cloud console. The app shows the steps; it takes about ten minutes.

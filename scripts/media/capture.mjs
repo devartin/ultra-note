@@ -362,13 +362,14 @@ const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
  * part of a default run or the `stills` group and are captured only when named in --only.
  */
 const STILLS = [
-  { name: 'home', theme: 'light', route: () => '/home' },
-  { name: 'money-hq', theme: 'dark', route: (ids) => `/app/${ids.app('money-hq')}` },
-  { name: 'money-budget', theme: 'light', route: (ids) => `/app/${ids.app('money-hq')}/budget` },
-  { name: 'portfolio', theme: 'dark', route: (ids) => `/app/${ids.app('portfolio')}` },
+  { name: 'home', theme: 'light', optional: true, route: () => '/home' },
+  { name: 'money', theme: 'dark', optional: true, route: (ids) => `/app/${ids.app('money-hq')}` },
+  { name: 'budget', theme: 'light', route: (ids) => `/app/${ids.app('money-hq')}/budget` },
+  { name: 'investments', theme: 'dark', route: (ids) => `/app/${ids.app('portfolio')}` },
   {
     name: 'markets',
     theme: 'light',
+    optional: true,
     route: () => '/markets/NOVA:XNAS',
     async prepare(page) {
       // The ink line chart (the default); select it explicitly in case the default changes.
@@ -376,12 +377,12 @@ const STILLS = [
       if ((await line.count()) && (await line.first().getAttribute('aria-checked')) !== 'true') await line.first().click();
     },
   },
-  { name: 'tax-estimator', theme: 'dark', route: (ids) => `/app/${ids.app('tax-organizer')}/estimator` },
-  { name: 'database-table', theme: 'light', route: (ids) => `/page/${ids.page('Client CRM')}` },
-  { name: 'database-board', theme: 'dark', route: (ids) => `/page/${ids.page('Project tracker')}` },
-  { name: 'page', theme: 'light', route: (ids) => `/page/${ids.page('Website relaunch')}` },
+  { name: 'taxes', theme: 'dark', optional: true, route: (ids) => `/app/${ids.app('tax-organizer')}/estimator` },
+  { name: 'database', theme: 'light', optional: true, route: (ids) => `/page/${ids.page('Client CRM')}` },
+  { name: 'board', theme: 'dark', route: (ids) => `/page/${ids.page('Project tracker')}` },
+  { name: 'document', theme: 'light', route: (ids) => `/page/${ids.page('Website relaunch')}` },
   {
-    name: 'sheet',
+    name: 'spreadsheet',
     theme: 'dark',
     route: (ids) => `/page/${ids.page('Household budget 2026')}`,
     async prepare(page) {
@@ -399,12 +400,13 @@ const STILLS = [
     },
   },
   { name: 'calendar', theme: 'light', route: () => '/calendar' },
-  { name: 'life-os', theme: 'dark', route: (ids) => `/app/${ids.app('life-os')}` },
-  { name: 'habits', theme: 'light', route: (ids) => `/app/${ids.app('habits')}` },
-  { name: 'life-apps', theme: 'dark', route: () => '/lifeapps' },
+  { name: 'tasks', theme: 'dark', optional: true, route: (ids) => `/app/${ids.app('life-os')}` },
+  { name: 'habits', theme: 'light', optional: true, route: (ids) => `/app/${ids.app('habits')}` },
+  { name: 'apps', theme: 'dark', optional: true, route: () => '/lifeapps' },
   {
-    name: 'command-palette',
+    name: 'search',
     theme: 'light',
+    optional: true,
     route: () => '/home',
     async prepare(page) {
       await page.keyboard.press(`${MOD}+k`);
@@ -416,6 +418,7 @@ const STILLS = [
   {
     name: 'first-run',
     theme: 'dark',
+    optional: true,
     seed: 'empty',
     route: () => '/home',
     async ready(page) {
@@ -423,7 +426,6 @@ const STILLS = [
     },
   },
   {
-    // Not in the README (the unlock clip shows this screen); capture with --only lock-screen.
     name: 'lock-screen',
     theme: 'light',
     optional: true,
@@ -436,12 +438,13 @@ const STILLS = [
 ];
 
 /**
- * Clips. `setup(h)` runs at normal speed before recording; `run(h)` is recorded. Times passed to h.* are page time
+ * Clips. `optional` ones are not in the README. `setup(h)` runs at normal speed before recording; `run(h)` is recorded. Times passed to h.* are page time
  * (what the viewer sees), independent of --slowmo.
  */
 const CLIPS = [
   {
     name: 'unlock',
+    optional: true,
     params: { locked: '1' },
     route: () => '/home',
     async setup(h) {
@@ -460,57 +463,6 @@ const CLIPS = [
     },
   },
   {
-    name: 'life-app-build',
-    params: { persist: '1' },
-    route: () => '/home',
-    warm: () => ['/lifeapps'],
-    async setup(h) {
-      // Every life app is installed in the demo seed: remove Habits (persisted in this throwaway context) and reload,
-      // so the clip can set it up from scratch.
-      const page = h.page;
-      await page.waitForFunction(() => window.__EMP_MOCK__, null, { timeout: 30000 });
-      await waitRouteReady(page);
-      await page.evaluate(async () => {
-        const m = window.__EMP_MOCK__;
-        const ws = await m.call('workspace_list');
-        const inst = await m.call('lifeapp_instances', { workspaceId: ws[0].id });
-        const habits = inst.find((i) => i.appId === 'habits' && !i.detached);
-        if (habits) await m.call('lifeapp_uninstall', { instanceId: habits.id });
-      });
-      await page.waitForTimeout(1200); // the mock persists 400 ms after the last change
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await waitRouteReady(page);
-      await settle(page, { extra: 400 });
-      if (await page.getByRole('button', { name: 'Habits', exact: true }).count()) throw new Error('Habits is still installed after the reset');
-    },
-    async run(h) {
-      const page = h.page;
-      const t = { travel: 320 };
-      await h.hold(250);
-      await h.click(page.getByRole('button', { name: 'Add a life app' }), t);
-      await h.routeReady(1);
-      await h.hold(300);
-      const row = page.locator('li').filter({ hasText: 'Habits' }).filter({ hasText: 'Daily habits' });
-      await h.click(row.getByRole('button', { name: 'Set up' }), t);
-      const dlg = page.getByRole('dialog');
-      await dlg.getByText('Meditate', { exact: true }).waitFor({ state: 'visible', timeout: 20000 * h.slowmo });
-      await h.hold(450);
-      await h.click(dlg.getByText('Meditate', { exact: true }), t);
-      await h.hold(400);
-      // Later steps keep their recommended answers: Continue until the review step offers Create.
-      const create = dlg.getByRole('button', { name: /^Create Habits/ });
-      for (let i = 0; i < 6 && !(await create.isVisible().catch(() => false)); i++) {
-        await h.click(dlg.getByRole('button', { name: /^Continue/ }), t);
-        await h.hold(650);
-      }
-      await h.click(create, t);
-      // The build stage runs the real install job, then hands off to the new hub.
-      await h.routeReady(2);
-      await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 20000 * h.slowmo }).catch(() => undefined);
-      await h.hold(1300);
-    },
-  },
-  {
     name: 'capture',
     route: () => '/home',
     async setup(h) {
@@ -518,11 +470,12 @@ const CLIPS = [
       await settle(h.page, { extra: 300 });
     },
     async run(h) {
-      const field = h.page.getByPlaceholder(/Add a task, note or expense/);
+      const field = h.page.getByPlaceholder(/Add a task/).first();
       await h.hold(500);
       await h.click(field);
-      await h.hold(250);
-      await h.type('t call mum fri');
+      await h.moveTo({ x: 1120, y: 105 }, 350); // off the words being typed
+      await h.hold(150);
+      await h.type('call mum tomorrow 5pm');
       await h.hold(700);
       await h.press('Enter');
       await h.hold(1300);
@@ -534,6 +487,7 @@ const CLIPS = [
   },
   {
     name: 'command-palette',
+    optional: true,
     route: () => '/home',
     warm: (ids) => [`/page/${ids.page('Website relaunch')}`],
     async setup(h) {
@@ -570,6 +524,7 @@ const CLIPS = [
   },
   {
     name: 'money',
+    optional: true,
     route: (ids) => `/app/${ids.app('money-hq')}`,
     async setup(h) {
       await waitRouteReady(h.page);
@@ -597,6 +552,7 @@ const CLIPS = [
   },
   {
     name: 'database',
+    optional: true,
     route: (ids) => `/page/${ids.page('Client CRM')}`,
     async setup(h) {
       const page = h.page;
@@ -980,10 +936,10 @@ function encodeClip(rec, dir, name) {
 // ───────────────────────────────────────────────────────────────────────────── main
 
 function select(opts) {
-  if (!opts.only) return { stills: STILLS.filter((s) => !s.optional), clips: CLIPS };
+  if (!opts.only) return { stills: STILLS.filter((s) => !s.optional), clips: CLIPS.filter((c) => !c.optional) };
   const want = new Set(opts.only);
   const stills = STILLS.filter((s) => (want.has('stills') && !s.optional) || want.has(s.name) || want.has(`still:${s.name}`));
-  const clips = CLIPS.filter((c) => want.has('clips') || want.has(c.name) || want.has(`clip:${c.name}`));
+  const clips = CLIPS.filter((c) => (want.has('clips') && !c.optional) || want.has(c.name) || want.has(`clip:${c.name}`));
   const known = new Set(['stills', 'clips', ...STILLS.flatMap((s) => [s.name, `still:${s.name}`]), ...CLIPS.flatMap((c) => [c.name, `clip:${c.name}`])]);
   const unknown = opts.only.filter((n) => !known.has(n));
   if (unknown.length) fail(`unknown shot name(s): ${unknown.join(', ')} (see --list)`);
@@ -995,7 +951,7 @@ async function main() {
   if (opts.list) {
     const themeOf = (s) => (opts.themes || [s.theme]).join(' + ');
     console.log(`stills:\n  ${STILLS.map((s) => `${s.name.padEnd(18)} ${themeOf(s)}${s.optional ? '  (optional: only with --only)' : ''}`).join('\n  ')}`);
-    console.log(`clips (gif + mp4):\n  ${CLIPS.map((c) => c.name).join('\n  ')}`);
+    console.log(`clips (gif + mp4):\n  ${CLIPS.map((c) => `${c.name}${c.optional ? '  (optional)' : ''}`).join('\n  ')}`);
     return 0;
   }
   const { stills, clips } = select(opts);

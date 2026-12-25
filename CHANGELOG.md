@@ -5,7 +5,7 @@ What changed in Ultranote, newest first. The format follows
 
 ## [Unreleased]
 
-## [1.0.0] (not released yet)
+## [1.0.0] — 2026-12-25
 
 The app is now called **Ultranote** and was rebuilt to be understood at first sight. Workspaces from 0.3 open in 1.0. Save a
 backup first: a workspace opened in 1.0 may not open in 0.3 again.
@@ -202,7 +202,7 @@ First public release, as Ultra Note (developed under the codename EMP). Local-fi
   glass overlays, one spring system for all motion, and signature moments such as the vault unlock, life-app build
   and rolling numbers. Reduced-motion, reduced-transparency and higher-contrast modes are honoured throughout.
 
-[Unreleased]: https://github.com/devartin/ultra-note/compare/v0.3.0...HEAD
-[1.0.0]: https://github.com/devartin/ultra-note/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/devartin/ultra-note/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/devartin/ultra-note/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/devartin/ultra-note/releases/tag/v0.3.0
 [0.1.0]: https://github.com/devartin/ultra-note/blob/main/CHANGELOG.md#010--2026-11-26

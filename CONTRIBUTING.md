@@ -6,8 +6,9 @@ Thanks for helping. Bug reports, fixes and focused improvements are all welcome.
 
 - **Security problems:** please don't open a public issue. Follow [SECURITY.md](SECURITY.md).
 - **Bigger changes** (new features, data-format or IPC changes, design changes): open an issue first so we can agree
-  on the approach. [docs/SPEC.md](docs/SPEC.md) is the build spec and [docs/DESIGN.md](docs/DESIGN.md) is the visual
-  language; changes should fit both.
+  on the approach. [docs/design/ULTRANOTE-1.0.md](docs/design/ULTRANOTE-1.0.md) says what the product is,
+  [docs/design/LOOK.md](docs/design/LOOK.md) how it looks, and [docs/SPEC.md](docs/SPEC.md) covers data, commands and
+  security. Changes should fit all three.
 
 ## Setup
 

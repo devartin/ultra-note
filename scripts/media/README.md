@@ -5,14 +5,14 @@ browser-mock app, so the README always shows the current UI.
 
 ```bash
 npm run media:capture                              # everything, into docs/screenshots and docs/media
-npm run media:capture -- --only home,money         # only these shots (see --list)
+npm run media:capture -- --only board,budget       # only these shots (see --list)
 npm run media:capture -- --only stills --theme both # every still in both themes
 npm run media:capture -- --out-dir /tmp/media      # write somewhere else (screenshots/ and media/ inside it)
 npm run media:capture -- --list
 ```
 
 It starts its own mock dev server (`VITE_ALLOW_MOCK=1 vite --port 1490 --strictPort`) unless something already
-answers on `--port`, and stops it when done. A full run takes about ten minutes.
+answers on `--port`, and stops it when done. A default run takes about a minute.
 
 ## Requirements
 
@@ -29,23 +29,21 @@ answers on `--port`, and stops it when done. A full run takes about ten minutes.
 | `docs/media/<clip>.gif` | 960px wide, 18 fps, looping, palettegen/paletteuse; steps down (15 fps, fewer colours, 880px) until it fits 3 MB |
 | `docs/media/<clip>.mp4` | 1920px wide, 30 fps, H.264, yuv420p, `+faststart`, no audio |
 
-Stills: `home`, `money-hq`, `money-budget`, `portfolio`, `markets`, `tax-estimator`, `database-table`,
-`database-board`, `page`, `sheet`, `calendar`, `life-os`, `habits`, `life-apps`, `command-palette`, `first-run`. Each
-is captured only in the theme the README shows it in (the screenshot table is light on the left, dark on the right),
-so a default run writes exactly the 16 files the README uses. `lock-screen` is optional: it is captured only when
-named in `--only`, since the `unlock` clip already shows that screen.
+A default run writes exactly what the README uses: the stills `document`, `spreadsheet`, `calendar`, `board`, `budget` and
+`investments`, each in one theme (light on the left of the README's table, dark on the right), and the clip `capture`.
 
-Clips: `unlock`, `life-app-build`, `capture`, `command-palette`, `money`, `database`. Each is 6 to 12 seconds,
-recorded in the light theme (`--clip-theme dark` for dark).
+The rest is optional and taken only when named in `--only`: the stills `home`, `money`, `markets`, `taxes`, `database`, `tasks`,
+`habits`, `apps`, `search`, `first-run` and `lock-screen`, and the clips `unlock`, `command-palette`, `money` and `database`.
+Clips are 6 to 12 seconds, recorded in the light theme (`--clip-theme dark` for dark, which the README uses).
 
-`command-palette` is both a still and a clip; use `still:command-palette` or `clip:command-palette` to pick one.
+`money` and `database` are both a still and a clip; use `still:money` or `clip:money` to pick one.
 
 ## How it stays deterministic
 
 - `?seed=demo&freeze=2026-11-26T15:30:00Z` (the `empty` seed for first run, `&locked=1` for the lock screen, password
   `demo`), UTC time zone, `en-US` locale, a seeded `Math.random`, a fresh browser context for every shot.
 - Page and app ids are looked up by title from the seed (`Client CRM`, `Project tracker`, `Website relaunch`,
-  `Household budget 2026`, life apps by app id), not hard-coded.
+  `Household budget 2026`, apps by app id), not hard-coded.
 - Every still waits for the app's `emp:route-ready` event (`src/app/routeReady.ts`), web fonts, no loading markers
   (`.emp-skeleton`, `[aria-busy]` and friends) and no running finite animation; the text caret and selection are hidden.
 - A still of a route fails when the screen is an error, a missing page or an app that isn't set up (`deadReason` in
@@ -65,7 +63,7 @@ Stills live in the `STILLS` array in `capture.mjs`:
 ```
 
 - `theme` is the theme the README shows the still in (`light` or `dark`); `--theme` overrides it.
-- `optional: true` leaves the still out of a default run and the `stills` group.
+- `optional: true` leaves the shot out of a default run and out of the groups `stills` and `clips`.
 
 - `route(ids)` returns the hash route; `ids.page(title)` and `ids.app(appId)` resolve seed ids.
 - `seed: 'empty'` or `params: { locked: '1' }` change the query string.
