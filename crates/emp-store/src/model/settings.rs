@@ -130,7 +130,7 @@ impl DeviceSettings {
             ],
         )?;
         one_of("density", &self.density, &["comfortable", "compact"])?;
-        one_of("textSize", &self.text_size, &["s", "m", "l"])?;
+        one_of("textSize", &self.text_size, &["s", "m", "l", "xl"])?;
         one_of("motion", &self.motion, &["system", "reduced", "full"])?;
         one_of("effects", &self.effects, &["auto", "full", "reduced"])?;
         one_of("contrast", &self.contrast, &["system", "more"])?;
@@ -507,6 +507,22 @@ mod tests {
         DeviceSettings::default().validate().unwrap();
         VaultSettings::default().validate().unwrap();
         assert!(VaultSettings::default().region_is_untouched());
+    }
+
+    #[test]
+    fn every_text_size_the_app_offers_is_stored() {
+        for size in ["s", "m", "l", "xl"] {
+            let d = DeviceSettings {
+                text_size: size.into(),
+                ..DeviceSettings::default()
+            };
+            assert!(d.validate().is_ok(), "{size}");
+        }
+        let d = DeviceSettings {
+            text_size: "xxl".into(),
+            ..DeviceSettings::default()
+        };
+        assert!(d.validate().is_err());
     }
 
     #[test]

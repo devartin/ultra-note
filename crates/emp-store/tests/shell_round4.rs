@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 
 use common::{Env, env};
 use emp_store::NoProgress;
-use emp_store::import::table::{TableTarget, infer_type};
+use emp_store::import::table::{TableRules, TableTarget, infer_column, infer_type};
+use emp_store::query::amount::{TextRules, region_decimal_comma};
 use emp_store::query::cells;
 use emp_store::query::config::HasConfig;
 use emp_store::query::model::*;
@@ -75,23 +76,28 @@ fn every_value_a_property_cannot_hold_is_left_empty_and_counted() {
             TableTarget::Existing {
                 database_id: db.page.id.clone(),
                 mapping,
+                match_by: None,
             },
             None,
             &NoProgress,
         )
         .unwrap();
     assert_eq!(r.inserted, 4);
-    // Emma's row: abc, maybe, Poem, Poetry, not a url, someday, cheap, 9 stars (of 5), lots, "BRK B", weekly (11);
+    // A new kind and a new tag become choices (Poem, Poetry), as in a new database: nothing is dropped.
+    // Emma's row: abc, maybe, not a url, someday, cheap, 9 stars (of 5), lots, "BRK B", weekly (9);
     // Hamlet's 0 stars (below one star, so not a rating: fix round 5); Ulysses's row: example.com (no scheme) and a
     // price with 9 decimals (2).
     assert_eq!(
         r.warnings,
-        vec!["14 values couldn’t be converted and were left empty.".to_owned()]
+        vec!["12 values couldn’t be converted and were left empty.".to_owned()]
     );
 
     let after = e.store.db_get_schema(&db.page.id).unwrap();
-    assert_eq!(option_names(&after, "Kind"), ["Novel"]);
-    assert_eq!(option_names(&after, "Tags"), ["Fiction", "Classic"]);
+    assert_eq!(option_names(&after, "Kind"), ["Novel", "Poem"]);
+    assert_eq!(
+        option_names(&after, "Tags"),
+        ["Fiction", "Classic", "Poetry"]
+    );
 
     let rows = match e
         .store
@@ -124,16 +130,15 @@ fn every_value_a_property_cannot_hold_is_left_empty_and_counted() {
         ]))
     );
 
-    // Emma: only the title and the email (any text is an email) are kept.
+    // Emma: the title, the new choices and the email (any text is an email) are kept.
     for p in [
-        "Pages", "Done", "Kind", "Tags", "Site", "When", "Price", "Stars", "Read", "Symbol",
-        "Repeat",
+        "Pages", "Done", "Site", "When", "Price", "Stars", "Read", "Symbol", "Repeat",
     ] {
         assert_eq!(cell(1, p), None, "Emma's {p} should be empty");
     }
     assert_eq!(cell(1, "Mail"), Some(json!("anything")));
 
-    // Hamlet: (3) is minus three, "novel" matches Novel, the unknown tag is dropped, 0 stars is left empty.
+    // Hamlet: (3) is minus three, "novel" matches Novel, 0 stars is left empty.
     assert_eq!(cell(2, "Pages"), Some(json!(-3.0)));
     assert_eq!(cell(2, "Done"), Some(json!(false)));
     assert_eq!(
@@ -142,7 +147,10 @@ fn every_value_a_property_cannot_hold_is_left_empty_and_counted() {
     );
     assert_eq!(
         cell(2, "Tags"),
-        Some(json!([option_id(&after, "Tags", "Fiction")]))
+        Some(json!([
+            option_id(&after, "Tags", "Fiction"),
+            option_id(&after, "Tags", "Poetry")
+        ]))
     );
     assert_eq!(cell(2, "Site"), Some(json!("mailto:x@example.com")));
     assert_eq!(
@@ -195,11 +203,11 @@ fn norm_cell(p: &Property, v: &CellValue) -> Value {
 }
 
 /// One cell as `import_rows` treats it: skipped (read-only, secret, blank), stored, or left empty and counted.
-fn import_cell(p: &Property, text: &str, day_first: bool) -> Value {
+fn import_cell(p: &Property, text: &str, rules: &TextRules) -> Value {
     if p.kind.is_read_only() || p.kind == PropType::Secret || text.trim().is_empty() {
         return json!("skip");
     }
-    match cells::from_text_order(p, text, day_first).map(|v| cells::validate(p, v)) {
+    match cells::from_text_rules(p, text, rules).map(|v| cells::validate(p, v)) {
         Some(Ok(Some(v))) => norm_cell(p, &v),
         Some(Ok(None)) => json!("none"),
         _ => json!("bad"),
@@ -252,6 +260,7 @@ fn run_import(e: &Env, ws: &str, name: &str, csv: &str, target: &Value) -> Value
         TableTarget::Existing {
             database_id: db.page.id.clone(),
             mapping,
+            match_by: None,
         }
     };
     let r = e
@@ -264,6 +273,10 @@ fn run_import(e: &Env, ws: &str, name: &str, csv: &str, target: &Value) -> Value
         .iter()
         .map(|p| {
             let mut c = json!({ "name": p.name, "type": p.kind.as_str() });
+            if p.kind == PropType::Money {
+                c["currency"] = p.config["currency"].clone();
+                c["perRowCurrency"] = json!(p.money().per_row_currency);
+            }
             if matches!(
                 p.kind,
                 PropType::Select | PropType::MultiSelect | PropType::Status
@@ -341,10 +354,14 @@ fn import_parity_fixture_matches_rust() {
             "id": "p1", "name": "P", "type": g["type"], "config": g["config"], "hidden": false, "sortKey": "a",
         }))
         .unwrap();
-        let day_first = g["dayFirst"].as_bool().unwrap();
+        let rules = TextRules {
+            day_first: g["dayFirst"].as_bool().unwrap(),
+            decimal_comma: g["decimalComma"].as_bool().unwrap_or(false),
+            tz: g["tz"].as_str().map(|t| t.parse().unwrap()),
+        };
         for c in g["cases"].as_array_mut().unwrap() {
             let input = c[0].as_str().unwrap().to_owned();
-            let got = import_cell(&p, &input, day_first);
+            let got = import_cell(&p, &input, &rules);
             settle(
                 &mut diffs,
                 update,
@@ -358,7 +375,21 @@ fn import_parity_fixture_matches_rust() {
     for (i, case) in doc["infer"].as_array_mut().unwrap().iter_mut().enumerate() {
         let values: Vec<String> = serde_json::from_value(case["values"].clone()).unwrap();
         let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-        let got = json!(infer_type(&refs).as_str());
+        // "region": "de-DE EUR" reads the column in that workspace instead of an American one.
+        let got = match case["region"].as_str().and_then(|r| r.split_once(' ')) {
+            Some((locale, currency)) => infer_column(
+                &refs,
+                &TableRules {
+                    text: TextRules {
+                        decimal_comma: region_decimal_comma(locale),
+                        ..TextRules::default()
+                    },
+                    currency: currency.to_owned(),
+                },
+            ),
+            None => infer_type(&refs),
+        };
+        let got = json!(got.as_str());
         settle(
             &mut diffs,
             update,
@@ -373,6 +404,13 @@ fn import_parity_fixture_matches_rust() {
     for imp in doc["imports"].as_array_mut().unwrap() {
         let name = imp["name"].as_str().unwrap().to_owned();
         let csv = imp["csv"].as_str().unwrap().to_owned();
+        // Settings of the workspace for this file (the default ones again afterwards).
+        let settings = imp["settings"].as_object().cloned().unwrap_or_default();
+        let mut patch = json!({ "locale": "en-US", "baseCurrency": "USD", "dateFormat": "full", "timezone": "UTC" });
+        for (k, v) in settings {
+            patch[&k] = v;
+        }
+        e.store.settings_set_vault(&patch).unwrap();
         let got = run_import(&e, &ws, &name, &csv, &imp["target"]);
         settle(&mut diffs, update, &mut imp["out"], got, &name);
     }

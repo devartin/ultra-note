@@ -6,6 +6,7 @@ import { IconButton } from "@/ui/IconButton";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 import { Skeleton } from "@/ui/Skeleton";
 import { MASK } from "./axis";
+import { vars } from "./vars";
 import { useChartTheme } from "./theme";
 
 export interface ChartTable {
@@ -17,7 +18,7 @@ export interface ChartTable {
 
 export interface ChartFrameProps {
   height: number;
-  /** Accessible summary (required: every chart is described, §13.5). */
+  /** Accessible summary (required: every chart is described). */
   summary: string;
   loading?: boolean;
   /** Insufficient data: true or custom copy. */
@@ -31,6 +32,8 @@ export interface ChartFrameProps {
   /** Header row above the plot (hero readouts, legends). */
   header?: ReactNode;
   footer?: ReactNode;
+  /** Something under the plot that depends on how wide it is (names that found no room beside the lines). */
+  below?: (width: number) => ReactNode;
   className?: string;
   /** Hero chart (220px, the one per view). The entry is the same 220ms first-load reveal as every chart. */
   hero?: boolean;
@@ -62,7 +65,7 @@ function inView(el: HTMLElement): boolean {
  * shared states — loading skeleton, insufficient data (ghost dashed line + copy), cached/offline chip, aria summary,
  * "View as table" toggle.
  */
-export function ChartFrame({ height, summary: rawSummary, title, loading, empty, cached, table: tableProp, header, footer, className, hero, children }: ChartFrameProps) {
+export function ChartFrame({ height, summary: rawSummary, title, loading, empty, cached, table: tableProp, header, footer, below, className, hero, children }: ChartFrameProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [phase, setPhase] = useState<"pending" | "entering" | "done">(() => (isReducedMotion() ? "done" : "pending"));
@@ -110,7 +113,7 @@ export function ChartFrame({ height, summary: rawSummary, title, loading, empty,
     return () => io.disconnect();
   }, [phase, loading, empty]);
 
-  // First data load only: the line reveals in 220ms (CSS on [data-entering]); then the chart is still. No pen dot.
+  // First data load only: the line reveals in 220ms (CSS on [data-entering]); then the chart is still.
   useEffect(() => {
     if (phase !== "entering") return;
     const id = window.setTimeout(() => setPhase("done"), 230);
@@ -133,8 +136,9 @@ export function ChartFrame({ height, summary: rawSummary, title, loading, empty,
       ) : null}
       <div
         ref={ref}
-        className="relative"
-        style={{ height: asTable ? undefined : height, minHeight: asTable ? height : undefined }}
+        className="ch-frame"
+        data-table={asTable ? "" : undefined}
+        style={vars({ "--h": `${height}px` })}
         data-entering={phase === "entering" ? "" : undefined}
       >
         {hasTable ? (
@@ -144,7 +148,7 @@ export function ChartFrame({ height, summary: rawSummary, title, loading, empty,
           // pointer can travel from the chart to the chip without the chip switching off on the way.
           // Showing the table, the chip ("View as chart") takes its own row above it, always visible: floating over the
           // table it covered the last column's header ("Debts" read "De").
-          <div className={cn("emp-chart-chip pointer-events-none flex items-center gap-1", asTable && "justify-end mb-1")} style={asTable ? { position: "static" } : undefined}>
+          <div className={cn("emp-chart-chip pointer-events-none flex items-center gap-1", asTable && "ch-chip-row")}>
             {hasTable ? (
               <span className={cn(asTable ? "pointer-events-auto" : "pointer-events-none opacity-0 group-hover/chart:pointer-events-auto group-hover/chart:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 transition-opacity duration-150", hero && !asTable && "pb-2")}>
                 <IconButton size="xs" icon={Table2} label={asTable ? "View as chart" : "View as table"} active={asTable} onClick={() => setAsTable((v) => !v)} />
@@ -154,27 +158,18 @@ export function ChartFrame({ height, summary: rawSummary, title, loading, empty,
         ) : null}
         {loading ? (
           <div className="absolute inset-0 flex flex-col justify-end gap-2 pb-6">
-            <Skeleton height="100%" radius={10} />
+            <Skeleton height="100%" radius={4} />
           </div>
         ) : empty ? (
           <div className="absolute inset-0">
-            <svg width="100%" height="100%" aria-hidden>
-              <path
-                d={`M0 ${height * 0.72} C ${width * 0.25} ${height * 0.62}, ${width * 0.45} ${height * 0.78}, ${width * 0.7} ${height * 0.5} S ${width} ${height * 0.38}, ${width} ${height * 0.38}`}
-                fill="none"
-                stroke={t.border}
-                strokeWidth={1.5}
-                strokeDasharray="4 4"
-              />
-            </svg>
+            {/* The base line is already ruled; the sentence says what will stand on it. */}
+            <div className="ch-empty-rule" aria-hidden="true" />
             <div className="emp-chart-empty">
-              <span className="px-3 py-1.5 rounded-lg glass-faux">
-                {emptyText}
-              </span>
+              <span className="ch-empty-text">{emptyText}</span>
             </div>
           </div>
         ) : asTable && table ? (
-          <div className="overflow-auto" style={{ maxHeight: height * 1.6 }}>
+          <div className="ch-table">
             <table className="emp-chart-table">
               <thead>
                 <tr>
@@ -195,11 +190,12 @@ export function ChartFrame({ height, summary: rawSummary, title, loading, empty,
             </table>
           </div>
         ) : width > 0 ? (
-          <div style={{ visibility: phase === "pending" ? "hidden" : undefined, height: "100%" }}>
+          <div className={phase === "pending" ? "ch-body invisible" : "ch-body"}>
             {children({ width, height })}
           </div>
         ) : null}
       </div>
+      {below && width > 0 && !loading && !empty && !asTable ? below(width) : null}
       {footer}
     </figure>
   );

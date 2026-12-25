@@ -1,5 +1,6 @@
 {
   "name": "ultra-note",
+  "description": "Ultranote: documents, databases, spreadsheets, a calendar and your money, in one app on your own computer.",
   "private": true,
   "version": "1.0.0",
   "type": "module",

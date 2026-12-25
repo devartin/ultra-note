@@ -49,7 +49,7 @@ import { ui } from '../lib/ui.mjs';
 import { endSession, onboardPlain, waitBoot } from '../lib/flows.mjs';
 import { setWindowSize } from '../lib/shell.mjs';
 import { idleWindow } from '../../gates/idle-probe.mjs';
-import { grab, sel, type, input, cell, gtkFile, headerMenu, toasts, toolbarGroups, newSpreadsheet, wdActions } from './sheets-grid.mjs';
+import { grab, sel, type, input, cell, gtkFile, MORE, toolMenu, toasts, newSpreadsheet, wdActions } from './sheets-grid.mjs';
 
 export const name = 'sheets-charts';
 const here = dirname(fileURLToPath(import.meta.url));
@@ -136,16 +136,12 @@ async function clickAt(s, port, css) {
   await mouse(s, port, [{ type: 'pointerMove', x: p.x, y: p.y, duration: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }]);
 }
 const sameRect = (a, b) => !!a && !!b && a.r0 === b.r0 && a.c0 === b.c0 && a.r1 === b.r1 && a.c1 === b.c1;
-/** Insert chart from the toolbar (or its More tools menu at narrow widths); resolves to the new chart. */
+/** Insert > Chart from the toolbar; resolves to the new chart. */
 async function insertFromToolbar(s, ms = 15000) {
   const before = new Set((await charts(s)).map((c) => c.id));
-  const g = await toolbarGroups(s);
-  if (g?.shown.includes('insert')) await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Insert chart"]'));
-  else {
-    await s.click(await s.find('.emp-sheet-toolbar button[aria-label="More tools"]'));
-    await sleep(600);
-    await clickText(s, '[role=menu]', 'Chart', '[role=menuitem]');
-  }
+  await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Insert"]'));
+  await sleep(600);
+  await clickText(s, '[role=menu]', 'Chart', '[role=menuitem]');
   return until(async () => (await charts(s)).find((c) => !before.has(c.id)) || null, ms);
 }
 /** A cell as the backend has it (not limited to the tiles the grid has loaded). */
@@ -237,20 +233,16 @@ export default async function run({ shots }) {
       await s.chord([KEY.shift], '\uE03A');
       await sleep(800);
       const menu = await s.exec(`return [...document.querySelectorAll('[role=menu] [role=menuitem]')].map(e=>e.textContent.trim())`);
-      expect(menu.some((m) => /^Insert chart/.test(m)) && menu.some((m) => /filter/i.test(m)), `the cell menu has no chart / filter items: ${menu.join(' | ')}`);
+      expect(menu.some((m) => /^Chart these cells/.test(m)) && menu.some((m) => /filter/i.test(m)), `the cell menu has no chart / filter items: ${menu.join(' | ')}`);
       await s.keys(KEY.escape);
       await sleep(400);
     });
 
     await step('insert from the toolbar', async () => {
       await sel(s, 'B3');
-      const g = await toolbarGroups(s);
-      if (g?.shown.includes('insert')) await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Insert chart"]'));
-      else {
-        await s.click(await s.find('.emp-sheet-toolbar button[aria-label="More tools"]'));
-        await sleep(600);
-        await clickText(s, '[role=menu]', 'Chart', '[role=menuitem]');
-      }
+      await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Insert"]'));
+      await sleep(600);
+      await clickText(s, '[role=menu]', 'Chart', '[role=menuitem]');
       const list = await until(async () => ((await charts(s)).length === 1 ? charts(s) : null));
       if (!list) throw new Error('Insert chart made no chart');
       const c = list[0];
@@ -391,13 +383,13 @@ export default async function run({ shots }) {
       expect(!!(await until(async () => (await toasts(s)).some((t) => /Chart deleted/.test(t)), 3000)), `no "Chart deleted" toast: ${(await toasts(s)).join(' | ')}`);
       await s.chord([KEY.ctrl], 'z');
       expect(!!(await until(async () => (await charts(s))[0]?.id === chartId, 10000)), 'Ctrl+Z did not bring the chart back');
-      // The chart menu, then the toast's Undo.
+      // Delete at the foot of the editor, then the toast's Undo.
       await s.exec(`window.__ctrl.selectChart(arguments[0])`, [chartId]);
       await sleep(400);
-      await clickAt(s, port, `.emp-chart-box[data-chart-id="${chartId}"] button[aria-label="Chart options"]`);
-      if (!(await until(() => s.exec(`return !!document.querySelector('[role=menu] [role=menuitem]')`), 3000))) throw new Error('clicking "Chart options" opened no menu');
-      await clickText(s, '[role=menu]', 'Delete chart', '[role=menuitem]');
-      expect(!!(await until(async () => (await charts(s)).length === 0)), 'Delete chart in the chart menu did nothing');
+      await clickAt(s, port, `.emp-chart-box[data-chart-id="${chartId}"] button[aria-label="Edit chart"]`);
+      if (!(await until(() => s.exec(`return !!document.querySelector('.emp-chart-editor')`), 3000))) throw new Error('clicking "Edit chart" opened no editor');
+      await clickText(s, '.emp-chart-editor', 'Delete chart', 'button');
+      expect(!!(await until(async () => (await charts(s)).length === 0)), 'Delete chart in the editor did nothing');
       await sleep(300);
       const undo = await s.exec(`const b=[...document.querySelectorAll('.emp-toast button')].find(b=>b.textContent.trim()==='Undo');if(!b)return false;b.click();return true`);
       expect(undo, 'the "Chart deleted" toast has no Undo');
@@ -464,10 +456,10 @@ export default async function run({ shots }) {
       expect((await input(s, 'A5')) === 'Apr', `A5 reads "${await input(s, 'A5')}" after undo`);
       await u.shot('filtered-light-1440');
       // The toolbar turns it off.
-      const g = await toolbarGroups(s);
-      if (g?.shown.includes('insert')) await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Turn filter off"]'));
-      else await s.exec('return window.__ctrl.toggleFilter()');
-      expect(!!(await until(async () => !(await filterState(s)) && (await s.exec('return window.__ctrl.rows.hiddenCount')) === 0)), 'the toolbar button did not turn the filter off');
+      await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Sort and filter"]'));
+      await sleep(600);
+      await clickText(s, '[role=menu]', 'Filter this table', '[role=menuitemcheckbox]');
+      expect(!!(await until(async () => !(await filterState(s)) && (await s.exec('return window.__ctrl.rows.hiddenCount')) === 0)), 'Filter this table did not turn the filter off');
       // On again for the rest of the run (setup).
       await sel(s, 'A1');
       await s.chord([KEY.ctrl, KEY.shift], 'f');
@@ -498,7 +490,7 @@ export default async function run({ shots }) {
       // the same cells and importing gives them back (fix round 2B).
       const exported = (await charts(s))[0]?.anchor;
       const xl = join(files, 'sales.xlsx');
-      await headerMenu(s, port, 'Export', 'Excel workbook');
+      await toolMenu(s, port, MORE, 'Export as Excel');
       await gtkFile(s, xl, { save: true });
       const t0 = Date.now();
       while (!existsSync(xl) && Date.now() - t0 < 10000) await sleep(300);
@@ -524,7 +516,7 @@ export default async function run({ shots }) {
       expect(!!exported && !!from && Number(from[1]) === exported.c0 && Number(from[2]) === exported.r0 && lastRow === exported.r1 && !/editAs="(oneCell|absolute)"/.test(drawing), `the drawing anchors the chart at ${from && from.slice(1).join(',')} → ${to && to.slice(1).join(',')} (${/editAs="\w+"/.exec(drawing)?.[0] ?? 'two-cell'}), expected rows ${exported?.r0}-${exported?.r1} from column ${exported?.c0}`);
       // Importing the file keeps both.
       const back = await u.hash();
-      await headerMenu(s, port, 'Import', 'as a new spreadsheet');
+      await toolMenu(s, port, MORE, 'as a new spreadsheet');
       await gtkFile(s, xl);
       await u.waitText('Created “sales”', 20000);
       await sleep(1500);
@@ -678,13 +670,13 @@ export default async function run({ shots }) {
       expect(!!f && sameRect(f.rect, { r0: 0, c0: 0, r1: 10000, c1: 1 }), `Ctrl+Shift+F from A7001 filtered ${JSON.stringify(f?.rect)}, expected A1:B10001`);
       await s.exec('return window.__ctrl.toggleFilter()');
       await until(async () => !(await filterState(s)));
-      // Sort Z → A from one deep cell: every row, the heading stays on top.
+      // Largest first from one deep cell: every row, the heading stays on top.
       await sel(s, 'B9000');
-      const g = await toolbarGroups(s);
-      if (g?.shown.includes('data')) await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Sort Z → A"]'));
-      else await s.exec(`return window.__ctrl.sort('desc')`);
+      await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Sort and filter"]'));
+      await sleep(600);
+      await clickText(s, '[role=menu]', 'Largest first', '[role=menuitem]');
       const sorted = await until(async () => ((await backendCell(s, 1, 1)) === '10000' ? true : null), 15000);
-      expect(!!sorted, `after Sort Z → A from B9000, B2 reads "${await backendCell(s, 1, 1)}"`);
+      expect(!!sorted, `after Largest first from B9000, B2 reads "${await backendCell(s, 1, 1)}"`);
       expect((await backendCell(s, 0, 1)) === 'Amount', `the heading moved: B1 reads "${await backendCell(s, 0, 1)}"`);
       expect((await backendCell(s, 10000, 0)) === 'Item 1', `the last row reads "${await backendCell(s, 10000, 0)}", expected "Item 1"`);
       // One Ctrl+Z puts every row back.

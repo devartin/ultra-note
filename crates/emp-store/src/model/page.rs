@@ -238,6 +238,12 @@ pub struct Backlink {
     pub block_id: Option<String>,
     /// ±60 characters around the link.
     pub snippet: String,
+    /// `row` when the link is in the note of a database row (`source_id` is the row).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+    /// Rows: the database (and the pages above it), root first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_path: Vec<String>,
 }
 
 /// One heading of `page_outline`.

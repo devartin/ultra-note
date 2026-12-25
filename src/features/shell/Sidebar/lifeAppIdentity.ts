@@ -3,7 +3,7 @@
  * (`@/features/lifeapps/identity`, 1.0 brief §1: Tasks, Money, Investments, Taxes, …) and a monochrome Lucide glyph
  * (no tiles). Older workspaces show the new names: nothing here reads a stored page title.
  */
-import { CandlestickChart, HeartPulse, Kanban, ReceiptText, LayoutGrid, Sheet, Wallet, type LucideIcon } from "lucide-react";
+import { ChartPie, CircleCheck, LayoutGrid, ReceiptText, Repeat, Sheet, Wallet, type LucideIcon } from "lucide-react";
 import { appName } from "@/features/lifeapps/identity";
 
 export interface LifeAppIdentity {
@@ -13,11 +13,11 @@ export interface LifeAppIdentity {
 
 const ICONS: Record<string, LucideIcon> = {
   "money-hq": Wallet,
-  portfolio: CandlestickChart,
+  portfolio: ChartPie,
   "tax-organizer": ReceiptText,
   "spreadsheet-studio": Sheet,
-  "life-os": Kanban,
-  habits: HeartPulse,
+  "life-os": CircleCheck,
+  habits: Repeat,
 };
 
 export function lifeAppIdentity(appId: string): LifeAppIdentity {

@@ -15,13 +15,19 @@ import { glyphName } from '@/ui/icons/Icon';
 import { motionMs } from '@/ui/motion/register';
 import { css as motionCss } from '@/ui/motion/tokens';
 import { isReducedMotion } from '@/ui/motion/useReducedEffects';
+import { isPhone } from '@/lib/phone';
 import { isToggleLike } from '../lib/blockTypes';
 import { allBlocks, infoAt, makeContainer } from '../lib/blocks';
 import { cachedAsset, loadAsset, pickFiles, uploadBlob } from '../lib/assets';
 import { editorContext } from '../lib/context';
+import { fillAsset } from '../lib/editorCommands';
 import { domIcon, el } from '../lib/domIcons';
+import { rings, subscribeRings } from '../lib/dateReminders';
 import { mentionDateText } from '../lib/dateText';
+import { changeTable, columnCount, selectCell, numberColumns } from '../lib/tables';
 import { pageInfo, subscribePageInfo } from '../lib/pageInfo';
+import { headingBlock, headingOf, rowInfo, subscribeRowInfo } from '../lib/rowInfo';
+import { useUi } from '@/stores/ui';
 import { openOverlay, rectOf } from '../menus/overlay';
 import { renderKatex } from '../lib/katex';
 import { languageLabel } from '../lib/languages';
@@ -258,10 +264,8 @@ function checkFace(box: HTMLElement) {
   box.append(cap, ind);
 }
 
-/**
- * To-do: the box is the kit checkbox (ink fill and a 120ms tick when done); the text strikes through and fades to
- * tertiary in 150ms (C1 feedback, editor.css).
- */
+let todoCount = 0;
+/** To-do: the box is the round check every task has; the words of a done one turn quiet (editor.css). */
 export const todoView: NodeViewRenderer = ({ node, getPos, editor }) => {
   const dom = el('div', 'emp-todo');
   dom.setAttribute('data-content-type', 'todoItem');
@@ -271,8 +275,13 @@ export const todoView: NodeViewRenderer = ({ node, getPos, editor }) => {
   const inline = el('span', 'emp-todo-inline');
   text.appendChild(inline);
   dom.append(box, text);
+  // Its own words name the box; an empty one is just a to-do.
+  inline.id = `emp-todo-${++todoCount}`;
+  box.setAttribute('aria-labelledby', inline.id);
   let current = node;
   const sync = () => {
+    if (current.content.size) box.removeAttribute('aria-label');
+    else box.setAttribute('aria-label', 'To-do');
     const on = !!current.attrs.checked;
     dom.setAttribute('data-checked', on ? 'true' : 'false');
     box.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -562,7 +571,7 @@ export const fileView: NodeViewRenderer = ({ node, editor, getPos }) => {
     dom.replaceChildren();
     if (!id) {
       const empty = el('button', 'emp-file-empty', { type: 'button' });
-      empty.append(domIcon('paperclip', 18), Object.assign(el('span'), { textContent: 'Upload or drop a file' }));
+      empty.append(domIcon('paperclip', 18), Object.assign(el('span'), { textContent: isPhone ? 'Choose a file' : 'Choose a file, or drop one here' }));
       empty.addEventListener('click', async () => {
         const [f] = await pickFiles('*/*');
         const pos = posOf(getPos);
@@ -570,11 +579,12 @@ export const fileView: NodeViewRenderer = ({ node, editor, getPos }) => {
         empty.setAttribute('data-busy', '');
         try {
           const a = await uploadBlob(editorContext(editor).workspaceId, f, f.name);
-          editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, assetId: a.id }));
+          const at = posOf(getPos);
+          if (at != null) fillAsset(editor, at, { assetId: a.id });
         } catch (err) {
           empty.removeAttribute('data-busy');
           const { notify } = await import('@/stores/toasts');
-          notify.fromError(err, "Couldn’t upload that file");
+          notify.fromError(err, "Couldn’t add that file");
         }
       });
       dom.appendChild(empty);
@@ -729,14 +739,24 @@ export const tableView: NodeViewRenderer = ({ node, editor, getPos }) => {
     table.toggleAttribute('data-header-row', !!current.attrs.headerRow);
     table.toggleAttribute('data-header-col', !!current.attrs.headerCol);
     const widths = (Array.isArray(current.attrs.colWidths) ? current.attrs.colWidths : []) as number[];
-    const cols = current.firstChild?.childCount ?? 0;
+    const cols = columnCount(current);
     colgroup.replaceChildren();
-    for (let i = 0; i < cols; i++) {
+    const px = Array.from({ length: cols }, (_, i) => (typeof widths[i] === 'number' && widths[i] > 40 ? widths[i] : 140));
+    const total = px.reduce((a, b) => a + b, 0);
+    // A table made for the reading column (720) is as wide as the page has room for, at any window size; a wider one
+    // keeps its widths and scrolls.
+    const fits = total <= 760;
+    table.style.width = fits ? '100%' : '';
+    // In a narrow place (page history, a side panel) it scrolls before its words and figures break apart.
+    table.style.minWidth = fits ? `max(100%, ${Math.round(total * 0.9)}px)` : '';
+    for (const w of px) {
       const c = el('col');
-      const w = widths[i];
-      c.style.width = `${typeof w === 'number' && w > 40 ? w : 140}px`;
+      c.style.width = fits ? `${((w / total) * 100).toFixed(3)}%` : `${w}px`;
       colgroup.appendChild(c);
     }
+    // Figures line up at the right, their head with them (editor.css).
+    const nums = numberColumns(current, !!current.attrs.headerRow).filter((c) => c > 0 && c < 12);
+    table.className = ['emp-table', ...nums.map((c) => `num-${c + 1}`)].join(' ');
     const ro = !editable(editor);
     addCol.hidden = ro;
     addRow.hidden = ro;
@@ -752,12 +772,8 @@ export const tableView: NodeViewRenderer = ({ node, editor, getPos }) => {
     mutate((pos) => {
       const t = editor.state.doc.nodeAt(pos);
       if (!t) return;
-      const { schema } = editor.state;
-      const cols = t.firstChild?.childCount ?? 1;
-      const row = schema.nodes.tableRow.create(null, Array.from({ length: cols }, () => schema.nodes.tableCell.create()));
-      const at = pos + t.nodeSize - 1;
-      editor.view.dispatch(editor.state.tr.insert(at, row));
-      editor.commands.setTextSelection(at + 2);
+      const tr = changeTable(editor.state, pos, { op: 'insertRow', at: t.childCount }, { row: t.childCount, col: 0 });
+      if (tr) editor.view.dispatch(tr);
       editor.view.focus();
     }),
   );
@@ -765,22 +781,70 @@ export const tableView: NodeViewRenderer = ({ node, editor, getPos }) => {
     mutate((pos) => {
       const t = editor.state.doc.nodeAt(pos);
       if (!t) return;
-      const { schema } = editor.state;
-      const tr = editor.state.tr;
-      let rowPos = pos + 1;
-      t.forEach((row) => {
-        const at = tr.mapping.map(rowPos + row.nodeSize - 1);
-        tr.insert(at, schema.nodes.tableCell.create());
-        rowPos += row.nodeSize;
-      });
-      const widths = [...((t.attrs.colWidths as number[]) ?? [])];
-      while (widths.length < (t.firstChild?.childCount ?? 0)) widths.push(140);
-      widths.push(140);
-      tr.setNodeMarkup(pos, undefined, { ...t.attrs, colWidths: widths });
-      editor.view.dispatch(tr);
+      const tr = changeTable(editor.state, pos, { op: 'insertColumn', at: columnCount(t) }, { row: 0, col: columnCount(t) });
+      if (tr) editor.view.dispatch(tr);
+      editor.view.focus();
       requestAnimationFrame(() => (scroller.scrollLeft = scroller.scrollWidth));
     }),
   );
+  // Rows and columns: a right-click in a cell, or the button in the corner of the cell under the pointer.
+  const cellMenu = el('button', 'emp-table-cell-menu', { type: 'button', contenteditable: 'false', tabindex: '-1', 'aria-label': 'Rows and columns' });
+  cellMenu.appendChild(domIcon('ellipsis', 14, 2));
+  cellMenu.hidden = true;
+  dom.appendChild(cellMenu);
+  let menuCell: HTMLTableCellElement | null = null;
+  const openMenu = (cell: HTMLTableCellElement, rect: { x: number; y: number; width: number; height: number }) =>
+    mutate((pos) => {
+      const row = (cell.parentElement as HTMLTableRowElement).rowIndex;
+      editor.view.dispatch(selectCell(editor.state.tr, pos, row, cell.cellIndex));
+      openOverlay({ kind: 'tableMenu', editorId: editor.instanceId, pos, rect, data: { row, col: cell.cellIndex } });
+    });
+  // A right-click selects the word under it on a Mac, so what was selected counts from before the press.
+  let hadText = false;
+  table.addEventListener(
+    'mousedown',
+    () => {
+      // Selected inside this table; a selection further up the page does not count.
+      const sel = window.getSelection();
+      hadText = !!sel && !sel.isCollapsed && table.contains(sel.anchorNode) && table.contains(sel.focusNode);
+    },
+    true,
+  );
+  table.addEventListener('contextmenu', (e) => {
+    const cell = (e.target as HTMLElement).closest('td');
+    // With text selected the system menu (Copy, Look Up, spelling) is the useful one.
+    if (!cell || !editable(editor) || hadText) return;
+    e.preventDefault();
+    openMenu(cell, { x: e.clientX, y: e.clientY, width: 0, height: 0 });
+  });
+  const placeMenu = (cell: HTMLTableCellElement | null) => {
+    if (cell === menuCell) return;
+    menuCell = cell;
+    cellMenu.hidden = !cell || !editable(editor);
+    if (!cell || cellMenu.hidden) return;
+    const r = cell.getBoundingClientRect();
+    const box = dom.getBoundingClientRect();
+    // On the side the text does not start from: a column of numbers is read from the right.
+    cellMenu.style.left = getComputedStyle(cell).textAlign === 'right' ? `${r.left - box.left + 4}px` : `${Math.min(r.right, scroller.getBoundingClientRect().right) - box.left - 24}px`;
+    cellMenu.style.top = `${r.top - box.top + 4}px`;
+  };
+  table.addEventListener('mousemove', (e) => placeMenu((e.target as HTMLElement).closest('td')));
+  scroller.addEventListener('scroll', () => placeMenu(null));
+  // On the iPhone there is no scroll bar: `data-wide` and `data-more` say that there is more at the right (notes.css).
+  const edge = () => {
+    const wide = table.offsetWidth > dom.clientWidth + 1;
+    scroller.toggleAttribute('data-wide', wide);
+    scroller.toggleAttribute('data-more', wide && scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+  };
+  const seen = isPhone ? new ResizeObserver(edge) : null;
+  seen?.observe(dom);
+  seen?.observe(table);
+  if (seen) scroller.addEventListener('scroll', edge, { passive: true });
+  dom.addEventListener('mouseleave', () => placeMenu(null));
+  cellMenu.addEventListener('mousedown', (e) => e.preventDefault());
+  cellMenu.addEventListener('click', () => {
+    if (menuCell?.isConnected) openMenu(menuCell, rectOf(cellMenu));
+  });
   // Column resize: drag near a cell's right edge.
   let drag: { col: number; startX: number; startW: number; colEl: HTMLTableColElement } | null = null;
   table.addEventListener('mousemove', (e) => {
@@ -815,9 +879,10 @@ export const tableView: NodeViewRenderer = ({ node, editor, getPos }) => {
       mutate((pos) => {
         const t = editor.state.doc.nodeAt(pos);
         if (!t) return;
-        const widths = [...((t.attrs.colWidths as number[]) ?? [])];
-        const cols = t.firstChild?.childCount ?? 0;
-        while (widths.length < cols) widths.push(140);
+        // Every column as it is on screen, so the others keep their place when this one is let go.
+        const cols = columnCount(t);
+        const cells = table.rows[0]?.cells;
+        const widths = Array.from({ length: cols }, (_, i) => Math.max(60, Math.round(cells?.[i]?.getBoundingClientRect().width ?? 140)));
         widths[d.col] = w;
         editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...t.attrs, colWidths: widths }));
       });
@@ -832,12 +897,12 @@ export const tableView: NodeViewRenderer = ({ node, editor, getPos }) => {
       if (next.type !== current.type) return false;
       current = next;
       sync();
+      placeMenu(null);
       return true;
     },
-    stopEvent: (e) => e.target instanceof Node && (addCol.contains(e.target) || addRow.contains(e.target)),
-    ignoreMutation: (m) =>
-      m.type === 'attributes' ||
-      (m.target instanceof Node && (colgroup.contains(m.target) || addCol.contains(m.target) || addRow.contains(m.target))),
+    stopEvent: (e) => e.target instanceof Node && [addCol, addRow, cellMenu].some((b) => b.contains(e.target as Node)),
+    destroy: () => seen?.disconnect(),
+    ignoreMutation: (m) => m.type === 'attributes' || (m.target instanceof Node && [colgroup, addCol, addRow, cellMenu].some((b) => b.contains(m.target))),
   };
 };
 
@@ -904,15 +969,23 @@ export const columnListView: NodeViewRenderer = ({ node, editor, getPos }) => {
 
 // ───────────────────────────────────────────────────────────────────────────── inline: mention, emoji, maths
 
-function mentionLabel(node: PMNode): { text: string; kind: 'page' | 'date' | 'missing' | 'loading'; icon?: Icon } {
+function mentionLabel(node: PMNode): { text: string; kind: 'page' | 'row' | 'date' | 'missing' | 'loading'; icon?: Icon; done?: boolean } {
   if (node.attrs.kind === 'date') {
     const d = node.attrs.date as DateValue | null;
     return { text: d?.start ? mentionDateText(d) : 'Date', kind: 'date' };
   }
-  const meta = pageInfo(node.attrs.pageId as string | null);
+  if (node.attrs.kind === 'row') {
+    const row = rowInfo(node.attrs.rowId as string | null);
+    if (row === undefined) return { text: String(node.attrs.label ?? '') || '…', kind: 'loading' };
+    if (!row) return { text: 'Deleted item', kind: 'missing' };
+    return { text: row.title || 'Untitled', kind: 'row', icon: row.icon, done: row.done };
+  }
+  const id = node.attrs.pageId as string | null;
+  const meta = pageInfo(id);
   if (meta === undefined) return { text: '…', kind: 'loading' };
-  if (!meta) return { text: 'Deleted page', kind: 'missing' };
-  return { text: meta.title || 'Untitled', kind: 'page', icon: meta.icon ?? undefined };
+  if (!id || !meta) return { text: 'Deleted page', kind: 'missing' };
+  const heading = headingOf(node.attrs);
+  return { text: `${meta.title || 'Untitled'}${heading ? `: ${heading}` : ''}`, kind: 'page', icon: meta.icon ?? undefined };
 }
 
 export const mentionView: NodeViewRenderer = ({ node, editor, getPos }) => {
@@ -924,21 +997,25 @@ export const mentionView: NodeViewRenderer = ({ node, editor, getPos }) => {
     dom.replaceChildren();
     if (l.kind === 'date') {
       const dateAttr = current.attrs.date as DateValue | null;
-      dom.append(domIcon(current.attrs.reminderId ? 'bell' : 'calendar', 14));
+      // A bell only while it will still ring.
+      dom.append(domIcon(dateAttr?.start && current.attrs.reminderId && rings(String(current.attrs.reminderId), editorContext(editor).ownerId) ? 'bell' : 'calendar', 14));
       const past = dateAttr?.start ? new Date(dateAttr.start).getTime() < Date.now() - 86_400_000 : false;
       dom.toggleAttribute('data-past', past);
     } else {
       // The page's own glyph (lucide, or a legacy emoji through the kit map), else the generic page icon.
       const g = el('span', 'emp-mention-glyph');
-      pageGlyphInto(g, l.icon, 14, () => domIcon('fileText', 14));
+      if (l.done !== undefined) g.append(domIcon(l.done ? 'circleCheck' : 'circle', 14));
+      else pageGlyphInto(g, l.icon, 14, () => domIcon(l.kind === 'row' ? 'database' : 'fileText', 14));
       dom.append(g);
     }
+    dom.toggleAttribute('data-done', !!l.done);
     const t = el('span', 'emp-mention-text');
     t.textContent = l.text;
     dom.append(t);
   };
   render();
-  const unsub = current.attrs.kind === 'page' ? subscribePageInfo(render) : () => undefined;
+  const unsubs = current.attrs.kind === 'date' ? [subscribeRings(render)] : [subscribePageInfo(render), ...(current.attrs.kind === 'row' || current.attrs.blockId ? [subscribeRowInfo(render)] : [])];
+  const unsub = () => unsubs.forEach((f) => f());
   dom.addEventListener('mousedown', (e) => {
     if (e.shiftKey) return;
     e.preventDefault();
@@ -947,7 +1024,14 @@ export const mentionView: NodeViewRenderer = ({ node, editor, getPos }) => {
     e.preventDefault();
     if (current.attrs.kind === 'page') {
       const id = current.attrs.pageId as string | null;
-      if (id && dom.getAttribute('data-kind') === 'page') navigate({ t: 'page', id });
+      if (!id || dom.getAttribute('data-kind') !== 'page') return;
+      if (current.attrs.heading) void headingBlock(current.attrs).then((blockId) => navigate({ t: 'page', id, ...(blockId ? { blockId } : {}) }));
+      else navigate({ t: 'page', id });
+      return;
+    }
+    if (current.attrs.kind === 'row') {
+      const id = current.attrs.rowId as string | null;
+      if (id && dom.getAttribute('data-kind') === 'row') useUi.getState().openPeek({ t: 'row', id });
       return;
     }
     const pos = posOf(getPos);
@@ -957,7 +1041,7 @@ export const mentionView: NodeViewRenderer = ({ node, editor, getPos }) => {
   return {
     dom,
     update(next) {
-      if (next.type !== current.type || next.attrs.kind !== current.attrs.kind) return false;
+      if (next.type !== current.type || next.attrs.kind !== current.attrs.kind || !next.attrs.blockId !== !current.attrs.blockId) return false;
       current = next;
       render();
       return true;

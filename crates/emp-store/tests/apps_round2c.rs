@@ -253,8 +253,8 @@ fn a_tune_up_to_another_country_takes_away_the_us_records() {
             .collect()
     };
     assert_eq!(
-        row_hits(&e, "Employers furnish"),
-        vec!["Employers furnish Form W-2"]
+        row_hits(&e, "wage statement"),
+        vec!["Your wage statement (W-2) from your employer is due"]
     );
 
     let diff = e
@@ -305,9 +305,9 @@ fn a_tune_up_to_another_country_takes_away_the_us_records() {
     assert!(row_titles(&e, &deadlines).is_empty(), "no US deadline rows");
     // fix2c-apps r3 #1: the rows it took away leave search at once (a hit opened "This row doesn't exist").
     assert!(
-        row_hits(&e, "Employers furnish").is_empty(),
+        row_hits(&e, "wage statement").is_empty(),
         "search still finds a deleted row: {:?}",
-        row_hits(&e, "Employers furnish")
+        row_hits(&e, "wage statement")
     );
     assert_eq!(row_titles(&e, &docs), vec!["Last year’s tax return"]);
     for gone in [
@@ -365,8 +365,8 @@ fn a_tune_up_to_another_country_takes_away_the_us_records() {
         .lifeapp_tuneup_apply(&res.instance_id, &obj(us), &[], &NoProgress)
         .unwrap();
     assert_eq!(
-        row_hits(&e, "Employers furnish"),
-        vec!["Employers furnish Form W-2"],
+        row_hits(&e, "wage statement"),
+        vec!["Your wage statement (W-2) from your employer is due"],
         "a row made again is found again"
     );
     for back in ["Estimator", "Quarterly payments", "Estimated payments"] {

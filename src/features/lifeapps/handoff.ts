@@ -1,33 +1,28 @@
 /**
  * S6 landing hand-off. The build stage lives inside the wizard, which unmounts with the route it was opened from, so
  * the last frame of the stage (its layer-3 veil and the app tile) is handed to a plain DOM layer that survives the
- * route change. The new app page then claims it: the tile flies into the AppHeader tile (FLIP, transform only) while
- * the veil lifts (opacity, 520ms expo). 1.0: the header no longer plays an edge-light sweep afterwards.
+ * route change. As soon as the new screen's own title is on the page the veil lifts (opacity, 500ms) and the tile fades.
+ * The layer watches for that title itself: Money, Investments and Taxes have routes of their own, so no one page could
+ * be trusted to say "I am here" (they stayed covered until the timer below).
  *
- *   beginHandoff({ instanceId, appId, rect, tile })   // just before navigate()
- *   claimHandoff(instanceId)                          // AppPage, once the hub has rendered
+ *   beginHandoff({ appId, tile, veil })   // just before navigate()
  *
- * Unclaimed hand-offs lift on their own after 2.4s, so nothing can be left covering the app.
+ * Whatever happens it lifts after 2.4s, so nothing can be left covering the app.
  */
-import { motionMs, motionOutMs } from "@/ui/motion/register";
+import { motionOutMs } from "@/ui/motion/register";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 
 interface Pending {
-  instanceId: string;
-  appId: string;
   veil: HTMLDivElement | null;
   tile: HTMLElement | null;
   timer: number;
 }
 
 let pending: Pending | null = null;
+/** The title of a screen, whichever header it has. */
+const TITLE = ".emp-band h1, .fh-head h1";
 
-function cssVar(name: string, fallback: string): string {
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v || fallback;
-}
-
-function lift(p: Pending, target: HTMLElement | null) {
+function lift(p: Pending) {
   window.clearTimeout(p.timer);
   if (pending === p) pending = null;
   const reduced = isReducedMotion();
@@ -39,39 +34,17 @@ function lift(p: Pending, target: HTMLElement | null) {
   }
   const tile = p.tile;
   if (!tile) return;
-  if (reduced || !target) {
-    // Reduced motion (brief §4): an opacity fade of at most 80 ms; with nowhere to land, the C1 row-remove fade.
-    tile.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? motionOutMs("lifeAppBuild", true) : motionOutMs("rowRemove"), fill: "forwards" }).finished.catch(() => undefined).finally(() => tile.remove());
-    return;
-  }
-  const from = tile.getBoundingClientRect();
-  const to = target.getBoundingClientRect();
-  const s = to.width / Math.max(1, from.width);
-  const dx = to.left - from.left;
-  const dy = to.top - from.top;
-  target.style.visibility = "hidden";
-  // motion: lifeAppBuild
-  const a = tile.animate([{ transform: "translate(0,0) scale(1)" }, { transform: `translate(${dx}px, ${dy}px) scale(${s})` }], {
-    // The signature's flight: inside the C3 budget (motion: lifeAppBuild, in 600 ms).
-    duration: Math.min(520, motionMs("lifeAppBuild")),
-    easing: cssVar("--spring-settle", "cubic-bezier(.16,1,.3,1)"),
-    fill: "forwards",
-  });
-  a.finished
-    .catch(() => undefined)
-    .finally(() => {
-      target.style.visibility = "";
-      tile.remove();
-    });
+  tile.animate([{ opacity: 1 }, { opacity: 0 }], { duration: reduced ? motionOutMs("lifeAppBuild", true) : motionOutMs("rowRemove"), fill: "forwards" }).finished.catch(() => undefined).finally(() => tile.remove());
 }
 
 /**
  * Freeze a tile (and, for installs, the stage's veil) into a layer that outlives the route. Call right before
- * navigating. Without `veil` it is a plain shared-element flight (gallery card → app header).
+ * navigating.
  */
-export function beginHandoff({ instanceId, appId, tile, veil: v }: { instanceId: string; appId: string; tile: HTMLElement | null; veil?: { rect: DOMRect; app: string }; install?: boolean }): void {
+export function beginHandoff({ tile, veil: v }: { tile: HTMLElement | null; veil?: { rect: DOMRect; app: string } }): void {
   if (typeof document === "undefined") return;
-  if (pending) lift(pending, null);
+  if (pending) lift(pending);
+  const before = document.querySelector(TITLE);
   let veil: HTMLDivElement | null = null;
   if (v) {
     veil = document.createElement("div");
@@ -93,21 +66,15 @@ export function beginHandoff({ instanceId, appId, tile, veil: v }: { instanceId:
     clone.removeAttribute("id");
     document.body.appendChild(clone);
   }
-  const p: Pending = { instanceId, appId, veil, tile: clone, timer: 0 };
-  p.timer = window.setTimeout(() => lift(p, null), 2400);
+  const p: Pending = { veil, tile: clone, timer: 0 };
+  p.timer = window.setTimeout(() => lift(p), 2400);
   pending = p;
+  const watch = () => {
+    if (pending !== p) return;
+    const now = document.querySelector(TITLE);
+    // One frame more, so the title is painted when the veil starts to go.
+    if (now && now !== before) requestAnimationFrame(() => pending === p && lift(p));
+    else requestAnimationFrame(watch);
+  };
+  requestAnimationFrame(watch);
 }
-
-/** The app page has rendered: fly the tile into `[data-app-tile=<appId>]` (if present) and lift the veil. */
-export function claimHandoff(instanceId: string): boolean {
-  const p = pending;
-  if (!p || p.instanceId !== instanceId) return false;
-  const target = document.querySelector<HTMLElement>(`[data-app-tile="${CSS.escape(p.appId)}"]`);
-  lift(p, target);
-  return true;
-}
-
-export function hasPendingHandoff(instanceId: string): boolean {
-  return !!pending && pending.instanceId === instanceId;
-}
-

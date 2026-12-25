@@ -50,7 +50,7 @@ import { desktopSession, sleep, KEY } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { waitBoot, onboardPlain, onboardEncrypted, endSession, waitHome } from '../lib/flows.mjs';
 import { fakeCommand } from '../lib/ipc.mjs';
-import { setWindowSize } from '../lib/shell.mjs';
+import { openTuneUp, setWindowSize } from '../lib/shell.mjs';
 
 export const name = 'crosslane-apps';
 
@@ -485,7 +485,8 @@ export default async function run({ shots }) {
       check(!sm.some((t) => /sample data/i.test(t)) && sm.includes('Detach from app…') && sm.some((t) => /^Uninstall Spreadsheet Studio/.test(t)), `Studio app menu: ${JSON.stringify(sm)}`);
       await escape(s);
     }
-    await u.click('Google Sheets', { selector: 'button', ms: 15000 });
+    await s.exec(`[...document.querySelectorAll('main button')].find(b=>b.textContent.trim()==='Import').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`);
+    await u.click('Google Sheets…', { selector: '[role=menuitem]', ms: 15000 });
     const gs = await waitFor(async () => {
       const t = await dialogText(s);
       return /Import from Google Sheets/.test(t) && !/Checking your Google connection/.test(t) ? t : null;
@@ -613,7 +614,8 @@ export default async function run({ shots }) {
       const dupKey = async () => (await u.errors()).filter((e) => /same key/i.test(e));
       const tuneReflection = async (on, label) => {
         await u.route(`#/app/${habits.id}`);
-        await u.click('Tune up', { ms: 20000 });
+        await waitFor(async () => ((await s.exec(`return !!document.querySelector('main [aria-label="App menu"]')`)) ? true : null), 20000, 'the Habits header');
+        await openTuneUp(s);
         let at = false;
         for (let i = 0; i < 10 && !at; i++) {
           await sleep(500);
@@ -704,7 +706,8 @@ export default async function run({ shots }) {
 
     const tasks = byApp('life-os');
     await u.route(`#/app/${tasks.id}`);
-    await u.click('Tune up', { ms: 20000 });
+    await waitFor(async () => ((await s.exec(`return !!document.querySelector('main [aria-label="App menu"]')`)) ? true : null), 20000, 'the Tasks header');
+    await openTuneUp(s);
     await sleep(1200);
     const steps = [];
     const wizText = () => s.exec(`return document.querySelector('.la-wiz')?.innerText ?? [...document.querySelectorAll('[role=dialog]')].pop()?.innerText ?? ''`);
@@ -1054,7 +1057,7 @@ export default async function run({ shots }) {
       // fix2c-apps r3 #1: the deadline rows it deleted leave search at once (a hit opened "This row doesn't exist"
       // until the next launch), in the backend and in the palette.
       const rowHits = async (q) => (await call(s, 'search_query', { q, limit: 20, reqId: 7 })).hits.filter((h) => h.kind === 'row').map((h) => h.title);
-      const staleHits = await rowHits('Employers furnish');
+      const staleHits = await rowHits('wage statement');
       check(!staleHits.length, `search still finds deleted Taxes rows after the tune-up to Canada: ${JSON.stringify(staleHits)}`);
       // The palette, opened as a person does (Ctrl+K, type), as calendar-search-find's palette().
       const paletteItems = async (q) => {
@@ -1073,9 +1076,9 @@ export default async function run({ shots }) {
         if (await s.exec(`return !!document.querySelector('.cmdk-input')`)) await s.keys(KEY.escape);
         await sleep(300);
       };
-      const pal = await paletteItems('Employers furnish');
+      const pal = await paletteItems('wage statement');
       check(Array.isArray(pal), 'the palette did not open (Ctrl+K)');
-      check(!(pal ?? []).some((t) => /Employers furnish Form W-2/.test(t)), `the palette still lists a deleted Taxes row: ${JSON.stringify(pal)}`);
+      check(!(pal ?? []).some((t) => /Your wage statement \(W-2\)/.test(t)), `the palette still lists a deleted Taxes row: ${JSON.stringify(pal)}`);
       await u.shot('fix2c-r3-palette-after-canada');
       await closePalette();
 
@@ -1125,12 +1128,12 @@ export default async function run({ shots }) {
         check(remBack === first + second, `the review said ${first} + ${second} reminders; the tune-up made ${remBack}`);
         const usCats2 = await dedCats();
         check(JSON.stringify(usCats2) === JSON.stringify(usCats), `deduction categories back in the US: ${JSON.stringify(usCats2)} (were ${JSON.stringify(usCats)})`);
-        check((await rowHits('Employers furnish')).includes('Employers furnish Form W-2'), 'search does not find the deadline row the tune-up made again');
+        check((await rowHits('wage statement')).includes('Your wage statement (W-2) from your employer is due'), 'search does not find the deadline row the tune-up made again');
         await s.keys(KEY.escape).catch(() => undefined);
         await sleep(400);
         const palBack = await waitFor(async () => {
-          const items = await paletteItems('Employers furnish');
-          const hit = (items ?? []).some((x) => /Employers furnish Form W-2/.test(x));
+          const items = await paletteItems('wage statement');
+          const hit = (items ?? []).some((x) => /Your wage statement \(W-2\)/.test(x));
           if (!hit) await closePalette();
           return hit ? items : null;
         }, 15000, 'the palette to list the row again').catch(() => null);

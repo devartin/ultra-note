@@ -155,6 +155,13 @@ fn allowed_href(u: &str) -> bool {
     crate::query::cells::url_allowed(u)
 }
 
+/// The name of a file as our own export wrote it into `assets/` (`<its id>-<name>`), without the id.
+pub(crate) fn exported_name(file: &str) -> Option<&str> {
+    let (id, name) = file.split_once('-')?;
+    (id.len() == 32 && !name.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(name)
+}
+
 fn is_remote(u: &str) -> bool {
     let l = u.to_ascii_lowercase();
     l.starts_with("http://") || l.starts_with("https://")
@@ -189,10 +196,20 @@ enum LinkState {
     Page {
         id: Option<String>,
         target: String,
+        /// `[[Page#Heading]]`: the heading's words (the page opens there; a block reference `#^id` names none).
+        heading: Option<String>,
         start: usize,
     },
     Image {
         src: String,
+        /// The words between the brackets.
+        alt: String,
+    },
+    /// A link to a file that comes with the page: the file becomes a block of its own.
+    File {
+        asset: String,
+        name: String,
+        start: usize,
     },
     /// `emp://page/<id>[#block]` to a page that is there: a link mark while its text is read; a mention when the text
     /// is the page's name (as the export writes a mention) and the link names no block (fix round 5).
@@ -212,6 +229,8 @@ enum LinkState {
 
 struct Builder<'r> {
     r: &'r mut dyn Resolve,
+    /// The text event being read follows a backslash in the source.
+    escaped: bool,
     frames: Vec<Frame>,
     inline: Vec<TipTapNode>,
     marks: Vec<TipTapMark>,
@@ -227,6 +246,8 @@ struct Builder<'r> {
     /// export writes spaces that lead a line, or `&nbsp;`): it is the text's own, not trimmed (fix round 2B r2).
     ref_lead: bool,
     pending: Vec<TipTapNode>,
+    /// The words of a file link just read, when they are only the file's name.
+    file_label: Option<String>,
     front: Option<String>,
     front_done: Option<String>,
     title: Option<String>,
@@ -491,6 +512,11 @@ impl Builder<'_> {
     fn flush_inline(&mut self) -> Result<()> {
         self.end_underline();
         let keep_lead = std::mem::take(&mut self.ref_lead);
+        if let Some(l) = self.file_label.take()
+            && plain(&self.inline).trim() == l.trim()
+        {
+            self.inline.clear();
+        }
         if self
             .inline
             .iter()
@@ -518,7 +544,8 @@ impl Builder<'_> {
         if t.is_empty() {
             return;
         }
-        if matches!(self.links.last(), Some(LinkState::Image { .. })) {
+        if let Some(LinkState::Image { alt, .. }) = self.links.last_mut() {
+            alt.push_str(t);
             return;
         }
         let mut n = TipTapNode::text(t);
@@ -646,7 +673,13 @@ impl Builder<'_> {
         match ev {
             Event::Start(tag) => self.start(tag)?,
             Event::End(tag) => self.end(tag)?,
-            Event::Text(t) => self.text(&t),
+            Event::Text(t) => {
+                if self.escaped && t.starts_with('=') {
+                    self.text(&format!("{ESCAPED}{t}"));
+                } else {
+                    self.text(&t);
+                }
+            }
             Event::Code(t) => {
                 let mut n = TipTapNode::text(&t);
                 let mut m = self.marks.clone();
@@ -839,10 +872,28 @@ impl Builder<'_> {
                     } else {
                         self.r.page(&target)
                     };
-                    self.links.push(LinkState::Page {
-                        id,
-                        target,
-                        start: self.inline.len(),
+                    let heading = decoded
+                        .split_once('#')
+                        .and_then(|(_, h)| h.rsplit('#').next())
+                        .map(str::trim)
+                        .filter(|h| wiki && !h.is_empty() && !h.starts_with('^'))
+                        .map(str::to_owned);
+                    let file = (id.is_none() && local && !target.is_empty())
+                        .then(|| self.r.asset(&target))
+                        .flatten();
+                    let start = self.inline.len();
+                    self.links.push(match file {
+                        Some(asset) => LinkState::File {
+                            asset,
+                            name: target.rsplit('/').next().unwrap_or(&target).to_owned(),
+                            start,
+                        },
+                        None => LinkState::Page {
+                            id,
+                            target,
+                            heading,
+                            start,
+                        },
                     });
                 } else if allowed_href(&dest) {
                     self.marks.push(TipTapMark {
@@ -876,6 +927,7 @@ impl Builder<'_> {
                     self.links.push(LinkState::Page {
                         id: None,
                         target: String::new(),
+                        heading: None,
                         start: self.inline.len(),
                     });
                 }
@@ -883,6 +935,7 @@ impl Builder<'_> {
             Tag::Image { dest_url, .. } => {
                 self.links.push(LinkState::Image {
                     src: percent_decode(&dest_url),
+                    alt: String::new(),
                 });
             }
             Tag::MetadataBlock(_) => self.front = Some(String::new()),
@@ -1051,16 +1104,25 @@ impl Builder<'_> {
                         self.marks.remove(i);
                     }
                 }
-                Some(LinkState::Page { id, target, start }) => {
+                Some(LinkState::Page {
+                    id,
+                    target,
+                    heading,
+                    start,
+                }) => {
                     let label_nodes: Vec<TipTapNode> =
                         self.inline.drain(start.min(self.inline.len())..).collect();
                     let label = plain(&label_nodes);
                     match id {
-                        Some(id) => self.inline.push(
-                            TipTapNode::new("mention")
+                        Some(id) => {
+                            let mut m = TipTapNode::new("mention")
                                 .with_attr("kind", json!("page"))
-                                .with_attr("pageId", json!(id)),
-                        ),
+                                .with_attr("pageId", json!(id));
+                            if let Some(h) = heading {
+                                m = m.with_attr("heading", json!(h));
+                            }
+                            self.inline.push(m);
+                        }
                         None => {
                             if !target.is_empty() {
                                 self.unresolved.push(target.clone());
@@ -1069,6 +1131,20 @@ impl Builder<'_> {
                             self.text(&t);
                         }
                     }
+                }
+                Some(LinkState::File { asset, name, start }) => {
+                    let label = plain(&self.inline[start.min(self.inline.len())..]);
+                    // Its own name is on the block already, when nothing else is said beside it.
+                    let plain_name = exported_name(&name).unwrap_or(&name);
+                    self.file_label = [name.as_str(), plain_name]
+                        .iter()
+                        .any(|n| {
+                            label.trim() == *n
+                                || crate::backup::export::safe_file_name(label.trim()) == *n
+                        })
+                        .then_some(label);
+                    self.pending
+                        .push(TipTapNode::new("file").with_attr("assetId", json!(asset)));
                 }
                 Some(LinkState::Internal {
                     id,
@@ -1113,13 +1189,20 @@ impl Builder<'_> {
                 _ => {}
             },
             TagEnd::Image => {
-                if let Some(LinkState::Image { src }) = self.links.pop() {
+                if let Some(LinkState::Image { src, alt }) = self.links.pop() {
                     let block = if is_remote(&src) {
                         Some(TipTapNode::new("image").with_attr("pendingUrl", json!(src)))
                     } else {
-                        self.r
-                            .asset(&src)
-                            .map(|a| TipTapNode::new("image").with_attr("assetId", json!(a)))
+                        // Our own export writes the caption there; elsewhere it is mostly the name of the file.
+                        let ours = exported_name(src.rsplit('/').next().unwrap_or(&src)).is_some();
+                        self.r.asset(&src).map(|a| {
+                            let b = TipTapNode::new("image").with_attr("assetId", json!(a));
+                            if ours && !alt.trim().is_empty() {
+                                b.with_attr("caption", json!(alt.trim()))
+                            } else {
+                                b
+                            }
+                        })
                     };
                     match block {
                         Some(b) => self.pending.push(b),
@@ -1139,6 +1222,112 @@ impl Builder<'_> {
             TagEnd::MetadataBlock(_) => {}
         }
         Ok(())
+    }
+}
+
+/// Stands before a `=` that was written `\=` until [`highlights`] has read the text, so `\==word==` stays as it is.
+const ESCAPED: char = '\u{E00F}';
+
+/// `==words==` (as Obsidian and others write it, and as the export writes the mark) becomes highlighted text, also
+/// around bold or a link. Nothing but a letter, a digit or a sign may stand just inside the marks: `a == b == c` is
+/// text.
+fn highlights(nodes: &mut Vec<TipTapNode>) {
+    let plain =
+        |n: &TipTapNode| n.kind == "text" && !n.marks.iter().flatten().any(|m| m.kind == "code");
+    if !nodes.iter().any(|n| {
+        plain(n)
+            && n.text
+                .as_deref()
+                .is_some_and(|t| t.contains("==") || t.contains(ESCAPED))
+    }) {
+        return;
+    }
+    // The text as one row of characters, each knowing its node; anything else is one character that closes nothing.
+    let mut row: Vec<(char, usize)> = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        match (plain(n), n.kind.as_str()) {
+            (true, _) => row.extend(n.text.as_deref().unwrap_or("").chars().map(|c| (c, i))),
+            (false, "hardBreak") => row.push(('\n', i)),
+            _ => row.push(('\u{FFFC}', i)),
+        }
+    }
+    let at = |i: usize| row.get(i).map(|(c, _)| *c);
+    let pair = |i: usize| {
+        at(i) == Some('=')
+            && at(i + 1) == Some('=')
+            && at(i + 2) != Some('=')
+            && (i == 0 || !matches!(at(i - 1), Some('=' | ESCAPED)))
+    };
+    let mut lit = vec![false; row.len()];
+    let mut gone = vec![false; row.len()];
+    let mut i = 0;
+    while i < row.len() {
+        if !pair(i) || at(i + 2).is_none_or(char::is_whitespace) {
+            i += 1;
+            continue;
+        }
+        let end = (i + 3..row.len())
+            .take_while(|j| at(*j) != Some('\n'))
+            .find(|j| at(*j) == Some('='))
+            .filter(|j| pair(*j) && !at(*j - 1).is_none_or(char::is_whitespace));
+        let Some(end) = end else {
+            i += 2;
+            continue;
+        };
+        for k in [i, i + 1, end, end + 1] {
+            gone[k] = true;
+        }
+        lit[i + 2..end].fill(true);
+        i = end + 2;
+    }
+    let mut out: Vec<TipTapNode> = Vec::with_capacity(nodes.len());
+    let mut k = 0;
+    for (n, node) in nodes.drain(..).enumerate() {
+        let from = k;
+        while k < row.len() && row[k].1 == n {
+            k += 1;
+        }
+        if !plain(&node) {
+            out.push(node);
+            continue;
+        }
+        let mut j = from;
+        while j < k {
+            let on = lit[j];
+            let mut text = String::new();
+            while j < k && (gone[j] || lit[j] == on) {
+                if !gone[j] && row[j].0 != ESCAPED {
+                    text.push(row[j].0);
+                }
+                j += 1;
+            }
+            if text.is_empty() {
+                continue;
+            }
+            let mut piece = TipTapNode::text(&text);
+            let mut marks = node.marks.clone().unwrap_or_default();
+            if on {
+                marks.push(TipTapMark {
+                    kind: "highlight".into(),
+                    attrs: json!({ "color": "yellow" }).as_object().cloned(),
+                });
+            }
+            piece.marks = Some(marks).filter(|m| !m.is_empty());
+            out.push(piece);
+        }
+    }
+    *nodes = out;
+}
+
+/// [`highlights`] in every line of a document.
+fn highlight_all(nodes: &mut Vec<TipTapNode>) {
+    highlights(nodes);
+    for n in nodes {
+        if n.kind != "codeBlock"
+            && let Some(c) = &mut n.content
+        {
+            highlight_all(c);
+        }
     }
 }
 
@@ -1175,11 +1364,13 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         html_comment: false,
         ref_lead: false,
         pending: Vec::new(),
+        file_label: None,
         front: None,
         front_done: None,
         title: None,
         title_dropped: false,
         first_block: true,
+        escaped: false,
         opts,
         tags: Vec::new(),
         unresolved: Vec::new(),
@@ -1189,6 +1380,7 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
             && b.reads_text()
         {
             let as_written = md.get(range.clone()) == Some(t.as_ref());
+            b.escaped = as_written && md[..range.start].ends_with('\\');
             if as_written {
                 b.collect_tags(md, range.start, t);
             }
@@ -1214,7 +1406,7 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
         .filter(|(k, _)| {
             !matches!(
                 k.to_ascii_lowercase().as_str(),
-                "title" | "id" | "emp_id" | "created" | "updated" | "aliases"
+                "title" | "id" | "emp_id" | "created" | "updated" | "aliases" | "ultranote"
             )
         })
         .collect();
@@ -1256,15 +1448,124 @@ pub fn convert(md: &str, opts: MdOptions, r: &mut dyn Resolve) -> Result<MdResul
     } else {
         TipTapDoc::from_blocks(blocks)
     };
+    highlight_all(&mut doc.content);
     normalize(&mut doc)?;
     Ok(MdResult {
         doc,
-        title: b.title,
+        title: b.title.map(|t| t.replace(ESCAPED, "")),
         title_dropped: b.title_dropped,
         front_matter,
         tags: b.tags,
         unresolved: b.unresolved,
     })
+}
+
+#[cfg(test)]
+mod highlight_tests {
+    use super::*;
+    use crate::doc::NoResolver;
+    use crate::doc::markdown::to_markdown;
+
+    fn marked(md: &str) -> Vec<(String, bool)> {
+        let doc = convert(md, MdOptions::default(), &mut NoResolve)
+            .unwrap()
+            .doc;
+        let mut out: Vec<(String, bool)> = Vec::new();
+        fn walk(n: &TipTapNode, out: &mut Vec<(String, bool)>) {
+            if n.kind == "text" {
+                let lit = n.marks.iter().flatten().any(|m| m.kind == "highlight");
+                let t = n.text.clone().unwrap_or_default();
+                match out.last_mut() {
+                    Some((s, l)) if *l == lit => s.push_str(&t),
+                    _ => out.push((t, lit)),
+                }
+            }
+            n.children().iter().for_each(|c| walk(c, out));
+        }
+        doc.content.iter().for_each(|n| walk(n, &mut out));
+        out
+    }
+    fn p(parts: &[(&str, bool)]) -> Vec<(String, bool)> {
+        parts.iter().map(|(t, l)| ((*t).to_owned(), *l)).collect()
+    }
+
+    struct Kitchen;
+    impl Resolve for Kitchen {
+        fn page(&mut self, target: &str) -> Option<String> {
+            (target == "Kitchen").then(|| "0190-kitchen".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_wiki_link_to_a_heading_keeps_the_heading() {
+        let heading = |md: &str| {
+            let doc = convert(md, MdOptions::default(), &mut Kitchen).unwrap().doc;
+            let p = &doc.content[0].children()[0].children()[0];
+            let m = p.children().iter().find(|n| n.kind == "mention").cloned();
+            m.map(|m| m.attr_str("heading").unwrap_or("").to_owned())
+        };
+        assert_eq!(heading("See [[Kitchen#Budget]]"), Some("Budget".into()));
+        assert_eq!(
+            heading("See [[Kitchen#Costs#Budget]]"),
+            Some("Budget".into())
+        );
+        assert_eq!(heading("See [[Kitchen]]"), Some(String::new()));
+        assert_eq!(heading("See [[Kitchen#^a1b2]]"), Some(String::new()));
+        assert_eq!(heading("See [[Attic#Budget]]"), None);
+    }
+
+    #[test]
+    fn two_equals_signs_mark_a_highlight() {
+        assert_eq!(
+            marked("Say ==Important== twice"),
+            p(&[("Say ", false), ("Important", true), (" twice", false)])
+        );
+        assert_eq!(
+            marked("- ==**Bold** and plain== after"),
+            p(&[("Bold and plain", true), (" after", false)])
+        );
+        assert_eq!(
+            marked("| a |\n|---|\n| ==b== |"),
+            p(&[("a", false), ("b", true)])
+        );
+        for text in [
+            "a == b == c",
+            "x ==",
+            "== y==",
+            "=====",
+            "if a==b",
+            "`==code==`",
+        ] {
+            assert!(marked(text).iter().all(|(_, lit)| !lit), "{text}");
+        }
+        assert_eq!(marked("\\==word=="), p(&[("==word==", false)]));
+    }
+
+    #[test]
+    fn a_round_trip_keeps_highlights_and_plain_signs() {
+        for md in [
+            "Say ==Important== twice",
+            "**==both==** here",
+            "a \\==word== b",
+        ] {
+            let doc = convert(md, MdOptions::default(), &mut NoResolve)
+                .unwrap()
+                .doc;
+            let back = to_markdown(&doc, &NoResolver);
+            assert_eq!(marked(&back), marked(md), "{md} -> {back}");
+        }
+        let md = to_markdown(
+            &convert(
+                "Say ==Important== twice",
+                MdOptions::default(),
+                &mut NoResolve,
+            )
+            .unwrap()
+            .doc,
+            &NoResolver,
+        );
+        assert_eq!(md.trim(), "Say ==Important== twice");
+    }
 }
 
 #[cfg(test)]

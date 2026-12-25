@@ -2,14 +2,19 @@ import type { HTMLAttributes, ReactNode, Ref } from "react";
 import { cn } from "@/lib/cn";
 
 /**
- * Text roles (docs/DESIGN.md §2.3). Four weights only (400/500/600/700); tracking 0 below 20px, −0.01em at 20–30px.
- *   title 30/39 600 · h1 24/31 600 · h2 20/26 600 · h3 16/24 600 · section 14/20 600 over a hairline (ruled, not boxed)
- *   body 14/20 400 (UI) · doc 16/24 400 (documents) · ui 13/18 · small 12/16 · micro 11/14 500 · mono 13/20
+ * Text roles (docs/design/LOOK.md §4). One face, seven sizes.
+ * 600: hero 40/44 (the one headline figure of a screen) · doctitle, figure 28/36 · title, h1, h2 20/28 · h3, section 15/20
+ * 400: doc 16/26 · body, lede 14/20 · ui 13/20 · small 12/16 · mono 13/20; micro is 12/16 at 500.
+ * Titles and stand-alone figures use proportional figures; everything else is tabular.
  */
-export type TextVariant = "title" | "h1" | "h2" | "h3" | "section" | "body" | "doc" | "ui" | "small" | "micro" | "mono";
+export type TextVariant = "title" | "doctitle" | "hero" | "figure" | "lede" | "h1" | "h2" | "h3" | "section" | "body" | "doc" | "ui" | "small" | "micro" | "mono";
 
 const DEFAULT_TAG: Record<TextVariant, "h1" | "h2" | "h3" | "h4" | "p" | "span" | "code"> = {
   title: "h1",
+  doctitle: "h1",
+  hero: "p",
+  figure: "p",
+  lede: "p",
   h1: "h2",
   h2: "h3",
   h3: "h4",
@@ -26,7 +31,8 @@ export interface TextProps extends HTMLAttributes<HTMLElement> {
   v?: TextVariant;
   /** Element to render; defaults by variant (title → h1, h1 → h2, body → p, small → span …). */
   as?: "h1" | "h2" | "h3" | "h4" | "p" | "span" | "div" | "label" | "code" | "strong";
-  tone?: "primary" | "secondary" | "tertiary";
+  /** `now` = late or over (coral); `area` is an alias of primary. */
+  tone?: "primary" | "secondary" | "tertiary" | "area" | "now";
   /** Override the variant's weight (on-scale only). */
   weight?: 400 | 500 | 600 | 700;
   /** Tabular figures (on by default app-wide; set to force inside overrides). */

@@ -9,10 +9,10 @@ import type { DbApi } from '@/backend/mock/commands/db';
 import { chosenCurrency, evalExpr, fmtMoney, fmtPct, interpolate, test } from '../engine/expr';
 import { vaultSettings } from '@/backend/mock/lib/settings';
 import { manifestById } from '../engine/manifests';
-import { streakStats, addDays } from '../engine/habitMath';
+import { streakStats, addDays, isExpected } from '../engine/habitMath';
 import { readHabits } from './habits';
 import { cellBool, cellDate, cellNum, cellOpt, cellRel, cellText, DAY, isoDay, type InstanceRecord } from './env';
-import { dayOf } from '../cells';
+import { dayOf, read } from '../cells';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -63,14 +63,6 @@ function lifeOsMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
     return !!d && d < today;
   }).length;
   const dueToday = open.filter((r) => dayOf(cellDate(r, t.role('task.due'))) === today).length;
-  let schedMin = 0;
-  for (const r of open) {
-    const s = cellDate(r, t.role('task.scheduled'));
-    if (!s?.start || dayOf(s) !== today) continue;
-    const est = cellNum(r, t.role('task.estimate'));
-    if (est) schedMin += est;
-    else if (s.end) schedMin += Math.max(0, (Date.parse(s.end) - Date.parse(s.start)) / 60_000);
-  }
   const done7 = t.rows.filter((r) => {
     const d = dayOf(cellDate(r, t.role('task.completed')));
     return status(r) === 'Done' && !!d && d >= addDays(today, -6);
@@ -82,16 +74,15 @@ function lifeOsMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
     for (const r of open) if (status(r) === 'Next' || status(r) === 'Scheduled') for (const pid of cellRel(r, t.role('task.project'))) nextByProject.add(pid);
     noNext = p.rows.filter((r) => cellOpt(r, p.role('project.status')) === 'Active' && !nextByProject.has(r.id)).length;
   }
-  const hours = (inst.answers.hours ?? {}) as { start?: string; end?: string };
-  const toMin = (s: string | undefined, d: number) => (s && /^\d{2}:\d{2}$/.test(s) ? Number(s.slice(0, 2)) * 60 + Number(s.slice(3)) : d);
-  const working = Math.max(60, toMin(hours.end, 17 * 60 + 30) - toMin(hours.start, 9 * 60) - 60);
-  const last = inst.lastReviewAt ? isoDay(inst.lastReviewAt) : null;
+  // The newest daily note with "Weekly review done" ticked (Rust `life.last_review_date`); the seeded demo keeps its date.
+  const daily = table(ctx, db, inst, 'daily');
+  const flag = daily?.role('daily.weekly_review');
+  const reviews = (daily?.rows ?? []).filter((r) => read.bool(r, flag)).map((r) => dayOf(cellDate(r, daily?.role('daily.date'))) ?? '');
+  const last = [...reviews, inst.lastReviewAt ? isoDay(inst.lastReviewAt) : ''].sort().at(-1) || null;
   const daysSince = last ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${last}T00:00:00Z`)) / DAY) : 0;
   out.inbox_count = { value: inbox, display: String(inbox), math: [{ label: 'Tasks with status Inbox', value: String(inbox), source: 'Tasks' }] };
   out.overdue_count = { value: overdue, display: String(overdue), math: [{ label: 'Open tasks due before today', value: String(overdue), source: 'Tasks' }] };
   out.due_today = { value: dueToday, display: String(dueToday) };
-  out.today_scheduled_min = { value: Math.round(schedMin), display: `${Math.round(schedMin)} min`, math: [{ label: 'Scheduled today', value: `${Math.round(schedMin)} min`, source: 'Tasks · Scheduled + Estimate' }] };
-  out.working_min = { value: working, display: `${working} min`, math: [{ label: 'Working minutes (minus a lunch hour)', value: String(working), source: 'Your hours' }] };
   out.projects_without_next = { value: noNext, display: String(noNext), math: [{ label: 'Active projects without a Next or Scheduled task', value: String(noNext), source: 'Projects' }] };
   out.last_review_date = { value: last, display: last ? fmtDay(last) : 'Not yet' };
   out.days_since_review = { value: daysSince, display: `${daysSince} days` };
@@ -113,8 +104,8 @@ function habitsMetrics(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Raw {
   const avg = stats.length ? stats.reduce((s, x) => s + x.s.rate30, 0) / stats.length : 0;
   const yesterday = addDays(today, -1);
   const missed = stats.filter((x) => {
-    if (x.d.schedule === 'x_per_week' || yesterday < x.d.started) return false;
-    return !data.entries.some((e) => e.habitId === x.d.id && e.date === yesterday && (e.status === 'done' || e.status === 'partial' || e.status === 'frozen'));
+    if (x.d.schedule === 'x_per_week' || !isExpected(x.d, yesterday)) return false;
+    return !data.entries.some((e) => e.habitId === x.d.id && e.date === yesterday && e.status !== 'missed');
   });
   const struggling = stats.filter((x) => x.s.rate30 < 0.4 && x.d.started < addDays(today, -21));
   const thriving = stats.filter((x) => x.s.rate30 >= 0.9 && x.s.current >= 21);

@@ -191,12 +191,14 @@ export default async function run({ shots }) {
         const done = await waitFor(async () => (await toastsNow()).find((t) => /Export complete/.test(t)) ?? null, 8000);
         check(!!done, `encrypted spreadsheet export: no "Export complete" toast (${JSON.stringify(await toastsNow())})`);
       }
-      // A database with one row: More › Export as CSV, within the five minutes: no second ask; "Exported 1 row".
+      // A database with one row: View › Export this view, CSV, within the five minutes: no second ask; "Exported 1 row".
       const db = await invoke(s, 'db_create', { workspaceId: ws, parentId: null, title: 'Secret list', inline: false });
       await invoke(s, 'db_row_create', { databaseId: db.page.id });
       await u.route(`#/db/${db.page.id}`);
       await sleep(2500);
-      await menuPick('.edb-tool-icon[aria-label="More"]', '^Export as CSV$');
+      // View › Export this view: CSV (updated with the 1.0 header, not run on this machine).
+      await u.click('View', { within: 'main', selector: '.edb-view-key' });
+      await u.click('CSV', { within: '.edb-view-panel', selector: 'button' });
       await sleep(900);
       check(!(await asking()), 'encrypted database export: asked for the password again within five minutes');
       const dbCsv = join(scratch, 'Secret list.csv');

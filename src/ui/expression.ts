@@ -3,6 +3,8 @@
  * App-core should route this to the Rust engine: `setExpressionEvaluator(f => api.sheet.eval({ formula: f }))`.
  * Until then (and in the component gallery) a small safe arithmetic evaluator is used — never `eval`.
  */
+import { decimalMark, readTypedNumber } from "@/lib/numberInput";
+
 export type ExpressionEvaluator = (formula: string) => Promise<{ value: unknown; display?: string; error?: string }>;
 
 let evaluator: ExpressionEvaluator | null = null;
@@ -26,9 +28,21 @@ export async function evaluateExpression(formula: string): Promise<number | null
   return evalArithmetic(f.slice(1));
 }
 
-/** + − * / ^ %, parentheses, unary minus, thousands separators. Returns null on any error. */
+/** Numbers written in the region ("1.234,50" in Germany) as plain ones, or null when one of them cannot be read. */
+function plainOperands(src: string): string | null {
+  let ok = true;
+  const out = src.replace(/[−]/g, "-").replace(/\s+/g, "").replace(/[\d.,]*\d[\d.,]*(?:e[+-]?\d+)?/gi, (n) => {
+    const t = readTypedNumber(n, decimalMark());
+    if (!t) ok = false;
+    return t?.plain ?? n;
+  });
+  return ok ? out : null;
+}
+
+/** + − * / ^ %, parentheses, unary minus, thousands separators and the region's decimal mark. Returns null on any error. */
 export function evalArithmetic(src: string): number | null {
-  const s = src.replace(/[−]/g, "-").replace(/,/g, "").replace(/\s+/g, "");
+  const s = plainOperands(src);
+  if (s === null) return null;
   let i = 0;
   const peek = () => s[i];
   const num = (): number => {

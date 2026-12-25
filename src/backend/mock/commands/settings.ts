@@ -12,7 +12,7 @@ const DEVICE_ENUMS: { [K in keyof DeviceSettings]?: readonly unknown[] } = {
   theme: ['system', 'light', 'dark', 'midnight'],
   accent: ['iris', 'ocean', 'jade', 'amber', 'ruby', 'orchid', 'graphite'],
   density: ['comfortable', 'compact'],
-  textSize: ['s', 'm', 'l'],
+  textSize: ['s', 'm', 'l', 'xl'],
   motion: ['system', 'reduced', 'full'],
   effects: ['auto', 'full', 'reduced'],
   contrast: ['system', 'more'],

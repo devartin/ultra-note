@@ -30,7 +30,7 @@
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, onboardEncrypted, onboardPlain, waitBoot } from '../lib/flows.mjs';
-import { setWindowSize } from '../lib/shell.mjs';
+import { openExport, openTuneUp, setWindowSize } from '../lib/shell.mjs';
 import { fakeCommand } from '../lib/ipc.mjs';
 
 export const name = 'integrations';
@@ -99,10 +99,9 @@ export default async function run({ shots }) {
     const p = (await ipc('page_create', { workspaceId: w, parentId: null, kind: 'doc', title })).ok?.meta;
     if (!check(!!p, `could not create "${title}"`)) return false;
     await u.route(`#/page/${p.id}`);
-    await waitFor(`!!document.querySelector('button[aria-label="Export"]')`, 15000, 'the page Export button');
+    await waitFor(`!!document.querySelector('button[aria-label="Page options"]')`, 15000, 'the page menu');
     await sleep(400);
-    // Radix menus open on pointerdown (a plain click() does not).
-    await s.exec(`document.querySelector('button[aria-label="Export"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`);
+    await openExport(s);
     if (!(await waitFor(`[...document.querySelectorAll('[role=menuitem]')].some(e=>e.textContent.trim()==='Google Docs…')`, 5000, '"Google Docs…" in the page Export menu'))) return false;
     await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Google Docs…').click()`);
     return true;
@@ -112,6 +111,17 @@ export default async function run({ shots }) {
     await waitBoot(s, u);
     await onboardPlain(s, u, { name: 'Robin', apps: [], tasks: true });
 
+    // Importing by link: the Google row's Import… once connected, its "…" before that (Settings, Connections).
+    const openImports = async () => {
+      await s.exec(`const r=document.querySelector('[data-setting="google"]');const b=[...(r?.querySelectorAll('button')??[])].find(x=>x.textContent.trim()==='Import…')??r?.querySelector('[aria-label="More for Google"]');b?.focus()`);
+      await s.keys('\uE007');
+      await sleep(400);
+    };
+    const importDoc = async () => {
+      await openImports();
+      await u.click('A document from a link', { selector: '[role=menuitem]' });
+    };
+
     // ── Connections, first screen (EE-N06)
     await u.route('#/settings/connections');
     await waitFor(`!!document.querySelector('.st-pane [data-setting="google"]')`, 15000, 'Connections did not open');
@@ -119,8 +129,11 @@ export default async function run({ shots }) {
     const first = await u.text('.st-pane');
     await u.shot('1-connections');
     check(/Google\s/.test(first) && first.includes('Connect Google'), `Google row with Connect missing: ${first.slice(0, 300)}`);
-    check(first.includes('Google Docs and Google Sheets') && first.includes('Import a document') && first.includes('Import a spreadsheet'), 'Docs and Sheets import row missing');
-    check(/Market data\s+Prices come from Frankfurter \(ECB\), Stooq and CoinGecko\. Free, no key needed\./.test(first), `market data line: ${first.match(/Market data[^\n]*\n[^\n]*/)?.[0]}`);
+    check(first.includes('Google Docs and Sheets'), 'the Google row does not say Docs and Sheets');
+    await openImports();
+    check(/A document from a link[\s\S]*A spreadsheet from a link/.test(await u.text('[role=menu]')), 'importing by link is not in the Google row’s menu');
+    await s.keys('\uE00C');
+    check(/Market data\s+Free prices are on\. A key adds live stock prices\./.test(first), `market data line: ${first.match(/Market data[^\n]*\n[^\n]*/)?.[0]}`);
     check(!/Higher priority|Lower priority|60\/min|30\/min|Terms|Test connection/.test(first), 'EE-N06: provider plumbing on the first screen');
     check(!first.includes('Finnhub'), 'a source without a key is listed as giving prices');
 
@@ -134,6 +147,7 @@ export default async function run({ shots }) {
     check(!(await s.exec(`return !!document.querySelector('[aria-label="Higher priority"],[aria-label="Lower priority"]')`)), 'priority arrows still present');
 
     // A key of the wrong shape: refused in plain words and not stored (EE-29).
+    await u.click('Add key…', { within: '[data-provider="finnhub"]' });
     await u.fill('Finnhub key', 'garbage');
     await u.click('Save key', { within: '[data-provider="finnhub"]' });
     await waitFor(`document.querySelector('[data-provider="finnhub"]')?.innerText.includes('look like a Finnhub key')`, 10000, 'garbage key was not refused');
@@ -152,6 +166,8 @@ export default async function run({ shots }) {
     if (/not checked yet/.test(fin)) {
       check(stored && /Couldn.t reach Finnhub\. Check your internet connection/.test(fin), `unchecked key: ${fin}`);
       check((await u.text('[data-setting="market-data"]')).includes('Finnhub (your key)'), 'the market line does not mention the saved key');
+      await u.click('Saved keys', { within: '.st-pane' });
+      await sleep(400);
       check((await u.text('[data-setting="api-keys"]')).includes('Finnhub key'), 'saved keys list did not refresh');
     } else {
       check(!stored && /Finnhub didn.t accept the key/.test(fin), `refused key: ${fin}`);
@@ -186,7 +202,7 @@ export default async function run({ shots }) {
 
     // ── Import a document without a connection: one step, then the connect dialog.
     await s.exec(`document.querySelector('.st-pane').scrollTop=0`);
-    await u.click('Import a document');
+    await importDoc();
     await waitFor(`/First, connect your Google account/.test(document.body.innerText)`, 10000, 'import: not-connected guidance');
     const imp = await dialogText();
     check(imp.includes('Import from Google Docs') && imp.includes('Connect Google'), `import dialog: ${imp}`);
@@ -199,7 +215,7 @@ export default async function run({ shots }) {
     }
     await waitFor(`/sign-in client you create in your own Google Cloud account/.test(document.body.innerText)`, 10000, 'connect dialog: two sentences');
     const conn = await dialogText();
-    check(conn.includes('How to create a client') && conn.includes('Client ID') && conn.includes('Client secret'), `connect dialog: ${conn}`);
+    check(conn.includes('Show me how') && conn.includes('Client ID') && conn.includes('Client secret'), `connect dialog: ${conn}`);
     await u.shot('4-connect');
     await u.fill('Client ID', 'not-a-client');
     await u.click('Save and connect');
@@ -253,10 +269,10 @@ export default async function run({ shots }) {
     // The first screen now offers Connect (client saved, no account).
     await u.route('#/settings/connections');
     await sleep(800);
-    check((await u.text('[data-setting="google"]')).includes('Your Google client is saved. Connect to sign in'), 'Google row after saving a client');
+    check((await u.text('[data-setting="google"]')).includes('Connect Google'), 'Google row after saving a client');
     // "Change client…" with the secret left empty keeps it (the form promises so).
-    await u.click('More options');
-    await u.click('Change client…', { ms: 10000 });
+    await s.exec(`document.querySelector('[data-setting="google"] [aria-label="More for Google"]')?.click()`);
+    await u.click('Change client ID…', { ms: 10000 });
     await waitFor(`/Leave empty to keep the saved one/.test([...document.querySelectorAll('[role=dialog] input')].map(i=>i.placeholder).join(' '))`, 10000, 'change client form');
     await u.fill('Client ID', CLIENT_ID);
     await u.click('Save and connect');
@@ -265,7 +281,6 @@ export default async function run({ shots }) {
     await cancelSignIn('change client');
     await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='Not now').forEach(b=>b.click())`);
     await sleep(400);
-    await u.click('More options').catch(() => undefined);
 
     // r3-x-gcancel: Cancel pressed the moment Connect is clicked, while "Opening Google in your browser" and before the
     // sign-in job exists, goes back to the form at once, stays there (later progress is ignored) and leaves no sign-in
@@ -273,7 +288,7 @@ export default async function run({ shots }) {
     {
       await u.route('#/settings/connections');
       await sleep(800);
-      await s.exec(`[...document.querySelectorAll('[data-setting="google"] button')].find(b=>b.textContent.trim()==='Connect')?.click()`);
+      await s.exec(`[...document.querySelectorAll('[data-setting="google"] button')].find(b=>/^Connect/.test(b.textContent.trim()))?.click()`);
       // Connect is enabled once the Google status has loaded.
       const atForm = await waitFor(`!!document.querySelector('.ig-connect[data-phase="form"]') && [...document.querySelectorAll('[role=dialog] .ig-connect ~ * button, [role=dialog] button')].some(b=>b.textContent.trim()==='Connect'&&!b.disabled)`, 10000, 'early cancel: the connect step');
       if (atForm) {
@@ -297,23 +312,15 @@ export default async function run({ shots }) {
       await sleep(400);
     }
 
-    // Docs and Sheets row: stacked, so the label keeps its width at the 800 px minimum window.
-    await s.exec(`document.querySelector('.st-pane').scrollTop=0`);
-    const row = await s.exec(
-      `const r=document.querySelector('[data-setting="google-docs-sheets"]');const t=r?.querySelector('.st-row-text');return r?{stacked:r.classList.contains('is-stacked'),labelW:t.getBoundingClientRect().width,rowW:r.getBoundingClientRect().width,text:r.innerText}:null`,
-    );
-    check(!!row && row.stacked && row.labelW > row.rowW * 0.8, `Docs and Sheets row layout: ${JSON.stringify(row)}`);
-    check(!!row && !row.text.includes('Send to Google') && /choose Export at the top/.test(row.text), `Docs and Sheets row: ${row?.text}`);
-
     // The import dialog starts empty each time (it kept the last link: one click imported a duplicate).
-    await u.click('Import a document');
+    await importDoc();
     await waitFor(`!!document.querySelector('[data-google-import="doc"]')`, 10000, 'import dialog');
     const typed2 = await s.exec(`const i=document.querySelector('[data-google-import="doc"] input');return i?i.value:null`);
     if (typed2 !== null) {
       await u.fill('Document link', DOC_URL);
       await s.exec(`[...document.querySelectorAll('[role=dialog] button')].filter(b=>b.textContent.trim()==='Cancel').pop()?.click()`);
       await sleep(500);
-      await u.click('Import a document');
+      await importDoc();
       await sleep(600);
       check((await s.exec(`return document.querySelector('[data-google-import="doc"] input')?.value ?? ''`)) === '', 'the import dialog kept the last link');
     }
@@ -352,7 +359,8 @@ export default async function run({ shots }) {
     const inst = ((await ipc('lifeapp_instances', { workspaceId: ws })).ok ?? []).find((i) => i.appId === 'life-os');
     if (check(!!inst, 'Tasks is not installed')) {
       await u.route(`#/app/${inst.id}`);
-      await u.click('Tune up', { ms: 20000 });
+      await waitFor(`!!document.querySelector('main [aria-label="App menu"]')`, 20000, 'the Tasks header');
+      await openTuneUp(s);
       let found = false;
       const seen = [];
       await waitFor(`[...document.querySelectorAll('.la-wiz button')].some(b=>b.textContent.trim().startsWith('Continue'))`, 20000, 'Tune up did not open');
@@ -432,9 +440,9 @@ async function encrypted({ app, port, shots, check, problems }) {
     const p = (await call('page_create', { workspaceId: w, parentId: null, kind: 'doc', title }))?.meta;
     if (!check(!!p, `encrypted: could not create "${title}"`)) return false;
     await u.route(`#/page/${p.id}`);
-    await waitFor(`!!document.querySelector('button[aria-label="Export"]')`, 15000, 'the page Export button');
+    await waitFor(`!!document.querySelector('button[aria-label="Page options"]')`, 15000, 'the page menu');
     await sleep(400);
-    await s.exec(`document.querySelector('button[aria-label="Export"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`);
+    await openExport(s);
     if (!(await waitFor(`[...document.querySelectorAll('[role=menuitem]')].some(e=>e.textContent.trim()==='Google Docs…')`, 5000, '"Google Docs…" in the page Export menu'))) return false;
     await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Google Docs…').click()`);
     return true;
@@ -457,8 +465,8 @@ async function encrypted({ app, port, shots, check, problems }) {
     const faked = await fakeStatus({ clientConfigured: true, accounts: [account([CAL])], kept: [] });
     check(faked === true, `could not answer google_status in the page: ${faked}`);
     await u.route('#/settings/connections');
-    await waitFor(`/Connected as robin@example.com/.test(document.querySelector('[data-setting="google"]')?.innerText ?? '')`, 15000, 'faked Google row');
-    await u.click('Import a document');
+    await waitFor(`/robin@example.com/.test(document.querySelector('[data-setting="google"]')?.innerText ?? '')`, 15000, 'faked Google row');
+    await importDoc();
     await waitFor(`!!document.querySelector('[data-google-import="doc"] input')`, 10000, 'import form');
     await u.fill('Document link', DOC_URL);
     await press('Import');
@@ -496,10 +504,10 @@ async function encrypted({ app, port, shots, check, problems }) {
     await u.route('#/settings/security');
     await sleep(400);
     await u.route('#/settings/connections');
-    await waitFor(`/sign-in client was deleted/.test(document.querySelector('[data-setting="google"]')?.innerText ?? '')`, 15000, 'client-deleted Google row');
+    await waitFor(`/client ID was deleted/.test(document.querySelector('[data-setting="google"]')?.innerText ?? '')`, 15000, 'client-deleted Google row');
     const row = await u.text('[data-setting="google"]');
-    check(row.includes('Add client') && !/Connected as/.test(row), `client-deleted row: ${row}`);
-    await u.click('Import a document');
+    check(row.includes('Add client ID') && !/Import…/.test(row), `client-deleted row: ${row}`);
+    await importDoc();
     await waitFor(`!!document.querySelector('[data-google-import="connect"]')`, 10000, 'import: client deleted');
     t = await dialogText();
     check(/sign-in client was deleted/.test(t) && t.includes('Set up Google'), `import dialog, client deleted: ${t}`);

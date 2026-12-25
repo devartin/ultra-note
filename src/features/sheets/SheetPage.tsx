@@ -1,42 +1,48 @@
 /**
- * Workbook page (route entry for `kind: 'sheet'` pages and `{t:'sheet'}` routes): header (icon, title, find,
- * import / export), toolbar, formula bar, the canvas grid and the sheet tabs with the selection status.
+ * Workbook page (route entry for `kind: 'sheet'` pages and `{t:'sheet'}` routes): the band (icon, title, Find), the
+ * tools, the formula bar, the canvas grid and the sheet tabs with the selection's sums.
  */
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronDown, Download, FileSpreadsheet, FileText, FileUp, Search, Sheet as SheetIcon, TableProperties } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { Search, Sheet as SheetIcon } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { registerFlush } from '@/app/boot';
-import { registerCommands } from '@/app/commands';
-import { navigate } from '@/app/router';
-import { api, hasCode } from '@/backend';
+import { installedApp, registerCommands } from '@/app/commands';
+import { navigate, type AppRoute } from '@/app/router';
 import type { Id } from '@/backend/types';
-import { ensureReauth, withReauth } from '@/features/settings/reauthStore';
+import { PageBand } from '@/features/shell/PageBand';
+import { PageIcon } from '@/features/shell/PageIcon';
 import { RouteSkeleton } from '@/features/shell/RouteSkeleton';
-import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui/Menu';
-import { transitions } from '@/ui/motion/presets';
 import { glyphName, PageGlyph } from '@/ui/icons/Icon';
-import { PageIcon } from '@/features/shell/PageIcon';
+import { useScreenKeys } from '@/ui/lists/useScreenKeys';
+import { transitions } from '@/ui/motion/presets';
+import { entry } from '@/app/entry';
 import { FindPanel } from './FindPanel';
 import { FormulaBar } from './FormulaBar';
+import { isBlankFile } from './sheetActions';
 import { GridController, useGridSelector } from './GridController';
 import { GridView } from './GridView';
+import { activeGrid, mountGrid, touchGrid, type SheetUi } from './openGrids';
 import { SheetTabs } from './SheetTabs';
 import { Toolbar } from './Toolbar';
+import { ChecksWatcher } from './useChecks';
 // Spreadsheet chrome loads with the spreadsheet, not with every screen (3c perf P1-8; shared rules: grid-shared.css).
 import '@/styles/grid.css';
 import './sheets.css';
+
+// Rare dialogs load the first time they are asked for.
+const NamesDialog = entry(() => import('./NamesDialog'));
+const ListDialog = entry(() => import('./ListDialog'));
+const SummaryDialog = entry(() => import('./SummaryDialog'));
+const SheetHistory = entry(() => import('./SheetHistory'));
 
 export interface SheetPageProps {
   pageId: Id;
   sheetId?: Id;
 }
-
-const safeName = (s: string) => (s || 'Untitled').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'Untitled';
 
 export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
   const ctrl = useMemo(() => new GridController(pageId, sheetId), [pageId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -44,7 +50,7 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
   // (formula bar, grid, status), not the whole workbook chrome.
   useGridSelector(ctrl, (c) => `${c.loaded ? 1 : 0}|${c.loadError ?? ''}`);
   const barRef = useRef<HTMLTextAreaElement | null>(null);
-  const [cfOpen, setCfOpen] = useState(false);
+  const [cfOpen, setCfOpen] = useState<boolean | 'cell'>(false);
 
   useEffect(() => {
     void ctrl.load();
@@ -62,27 +68,44 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
     if (sheetId && ctrl.loaded) void ctrl.setSheet(sheetId);
   }, [sheetId, ctrl]);
 
-  // Palette commands while a spreadsheet is open.
-  useEffect(
-    () =>
-      registerCommands([
-        { id: 'sheet.insertChart', title: 'Insert chart', section: 'Spreadsheet', icon: 'sheet', keywords: ['chart', 'graph', 'plot', 'bar', 'line', 'pie'], when: () => ctrl.loaded, run: () => ctrl.insertChart() },
-        { id: 'sheet.filter', title: 'Turn filter on or off', section: 'Spreadsheet', icon: 'sheet', shortcut: 'mod+shift+f', keywords: ['filter', 'autofilter', 'hide rows'], when: () => ctrl.loaded, run: () => ctrl.toggleFilter() },
-      ]),
-    [ctrl],
-  );
-
-  const ui = useMemo(
+  const renameRef = useRef<(() => void) | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [names, setNames] = useState(false);
+  const [ask, setAsk] = useState<'list' | 'summary' | 'history' | null>(null);
+  const ui = useMemo<SheetUi>(
     () => ({
       openFind: (replace?: boolean) => {
         ctrl.setFind({ open: true, replace: !!replace || ctrl.find.replace });
       },
-      openCondFormat: () => setCfOpen(true),
+      openCondFormat: (at) => setCfOpen(at ?? true),
+      openNames: () => setNames(true),
+      openList: () => setAsk('list'),
+      openSummary: () => setAsk('summary'),
+      openHistory: () => setAsk('history'),
+      renameTab: () => renameRef.current?.(),
+      focusTools: () => hostRef.current?.querySelector<HTMLElement>('.emp-sheet-toolbar button:not(:disabled)')?.focus(),
     }),
     [ctrl],
   );
+  const closeAsk = () => {
+    setAsk(null);
+    window.setTimeout(() => ctrl.focusGrid?.(), 0);
+  };
+  // The palette's spreadsheet commands (commands.ts) act on the spreadsheet that last had the keyboard.
+  const grid = useMemo(() => ({ pageId, ctrl, ui }), [pageId, ctrl, ui]);
+  useEffect(() => mountGrid(grid), [grid]);
+  // "Version history" of the page menu and the palette, under the name a document's has (page.history).
+  useEffect(
+    () =>
+      registerCommands([
+        { id: 'page.history', title: 'Version history', section: 'Page', scope: 'sheet', icon: 'history', keywords: ['versions', 'restore', 'undo', 'earlier', 'go back', 'save a version'], run: ui.openHistory },
+      ]),
+    [ui],
+  );
 
-  const onFind = useCallback(() => ui.openFind(false), [ui]);
+  // ⌘F finds in the spreadsheet also when the keyboard is somewhere else on the page (the cells handle it themselves).
+  const find = (replace: boolean) => (activeGrid() === grid ? ui.openFind(replace) : false);
+  useScreenKeys({ 'mod+f': () => find(false), 'mod+alt+f': () => find(true) }, { peek: true });
 
   if (ctrl.loadError) {
     return (
@@ -93,7 +116,7 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
   }
 
   return (
-    <div className="emp-sheet-host">
+    <div ref={hostRef} className="emp-sheet-host" data-page={pageId} onFocusCapture={() => touchGrid(grid)}>
       <AnimatePresence mode="wait" initial={false}>
         {!ctrl.loaded ? (
           <m.div key="sk" className="emp-sheet-page" exit={{ opacity: 0, transition: transitions.pageOut }}>
@@ -101,14 +124,20 @@ export default function SheetPage({ pageId, sheetId }: SheetPageProps) {
           </m.div>
         ) : (
           <m.div key="page" className="emp-sheet-page" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: transitions.crossfade }} onPointerDownCapture={notePointerDown} onMouseDownCapture={replayPointerDown}>
-            <SheetHeader ctrl={ctrl} pageId={pageId} onFind={onFind} />
-            <Toolbar ctrl={ctrl} cfOpen={cfOpen} onCfOpenChange={setCfOpen} />
-            <FormulaBar ctrl={ctrl} barRef={barRef} />
+            <SheetHeader ctrl={ctrl} pageId={pageId} ui={ui} />
+            <Toolbar ctrl={ctrl} ui={ui} cfOpen={cfOpen} onCfOpenChange={setCfOpen} />
+            <FormulaBar ctrl={ctrl} barRef={barRef} openNames={ui.openNames} />
             <div className="emp-wb-body">
               <GridView ctrl={ctrl} ui={ui} barRef={barRef} />
+              <EmptyHint ctrl={ctrl} />
               <FindPanel ctrl={ctrl} />
             </div>
-            <SheetTabs ctrl={ctrl} />
+            <SheetTabs ctrl={ctrl} renameRef={renameRef} />
+            <ChecksWatcher ctrl={ctrl} />
+            {names ? <NamesDialog.C ctrl={ctrl} onClose={() => setNames(false)} /> : null}
+            {ask === 'list' ? <ListDialog.C ctrl={ctrl} onClose={closeAsk} /> : null}
+            {ask === 'summary' ? <SummaryDialog.C ctrl={ctrl} onClose={closeAsk} /> : null}
+            {ask === 'history' ? <SheetHistory.C ctrl={ctrl} title={useTree.getState().byId.get(pageId)?.title ?? ''} onClose={closeAsk} /> : null}
           </m.div>
         )}
       </AnimatePresence>
@@ -135,14 +164,30 @@ const replayPointerDown = (e: ReactMouseEvent) => {
   trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1, pointerType: 'mouse', isPrimary: true, clientX: e.clientX, clientY: e.clientY, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey }));
 };
 
-/** The active cell as shown in the Import menu; subscribes on its own so the header doesn't follow the selection. */
-function SelectionAnchor({ ctrl }: { ctrl: GridController }) {
-  return <>{useGridSelector(ctrl, (c) => c.selectionLabel.split(':')[0])}</>;
+/** A spreadsheet with nothing in it says what to do, over the grid, until the first value is in. Nothing moves then. */
+function EmptyHint({ ctrl }: { ctrl: GridController }) {
+  const empty = useGridSelector(ctrl, isBlankFile);
+  if (!empty) return null;
+  return (
+    <p className="emp-wb-hint">
+      Type in any cell, or{' '}
+      <button type="button" onClick={() => navigate(studioRoute())}>
+        start from a template
+      </button>
+    </p>
+  );
 }
 
-const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: GridController; pageId: Id; onFind: () => void }) {
-  const sheetName = useGridSelector(ctrl, (c) => c.sheet?.name ?? 'Sheet');
+const studioRoute = (): AppRoute => {
+  const app = installedApp('spreadsheet-studio');
+  return app ? { t: 'app', instanceId: app.id } : { t: 'lifeapps' };
+};
+
+/** One band: the page's icon, its title and Find. It speaks up only when one of the spreadsheet's own checks fails.
+ *  Files go in and out in More, at the end of the tools. */
+const SheetHeader = memo(function SheetHeader({ ctrl, pageId, ui }: { ctrl: GridController; pageId: Id; ui: SheetUi }) {
   const meta = useTree((s) => s.byId.get(pageId));
+  const failing = useGridSelector(ctrl, (c) => (c.checks && !c.checks.pass && c.checks.id !== c.sheetId ? c.checks.id : null));
   const [title, setTitle] = useState<string | null>(null);
   const shown = title ?? meta?.title ?? '';
 
@@ -153,143 +198,45 @@ const SheetHeader = memo(function SheetHeader({ ctrl, pageId, onFind }: { ctrl: 
     if (meta && next !== meta.title) void useTree.getState().rename(pageId, next);
   };
 
-  const exportAs = async (format: 'xlsx' | 'csv') => {
-    const base = safeName(meta?.title || 'Workbook');
-    try {
-      // Encrypted workspace: the password first, then the save dialog (the exported file isn't encrypted).
-      if (!(await ensureReauth('save an unencrypted copy of this spreadsheet'))) return;
-      const grant = await api.file.saveGrant({
-        purpose: 'export',
-        suggestedName: format === 'xlsx' ? `${base}.xlsx` : `${base} - ${safeName(sheetName)}.csv`,
-        filters: [format === 'xlsx' ? { name: 'Excel workbook', extensions: ['xlsx'] } : { name: 'CSV', extensions: ['csv'] }],
-      });
-      if (!grant) return;
-      const id = notify.info(format === 'xlsx' ? 'Exporting spreadsheet…' : `Exporting “${sheetName}”…`, { duration: Infinity });
-      try {
-        // Should the 5 minutes run out while the save dialog is up, the password is asked again and the same file is
-        // written (as page exports do, r3-x-exportreauth).
-        const done = await withReauth('save an unencrypted copy of this spreadsheet', async () => {
-          const job = await api.sheet.export({ workbookId: ctrl.workbookId, format, sheetId: format === 'csv' ? ctrl.sheetId : undefined, grantId: grant.grantId });
-          return job.result;
-        });
-        notify.dismiss(id);
-        if (done === null) return;
-        notify.success('Export complete', { description: `Saved to ${grant.displayName}.` });
-        // Ticks Spreadsheet Studio's "Export to Excel" step; nothing depends on the answer.
-        if (format === 'xlsx') void api.lifeapp.event({ event: 'sheet.exported', data: { format } }).catch(() => undefined);
-      } catch (e) {
-        notify.dismiss(id);
-        throw e;
-      }
-    } catch (e) {
-      if (hasCode(e, 'REAUTH_REQUIRED')) {
-        notify.warning('Confirm your password to export', { description: 'Exported files aren’t encrypted, so Ultranote asks for your password first. Try the export again.' });
-        return;
-      }
-      notify.fromError(e, 'Couldn’t export');
-    }
-  };
-
-  // A file (CSV included) always becomes a spreadsheet here; the general Import dialog turns a CSV into a database.
-  const importAsSpreadsheet = async () => {
-    try {
-      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'Spreadsheets', extensions: ['xlsx', 'xlsm', 'xls', 'ods', 'csv', 'tsv'] }], multiple: false });
-      const g = grants[0];
-      const ws = meta?.workspaceId;
-      if (!g || !ws) return;
-      const id = notify.info(`Importing “${g.displayName}”…`, { duration: Infinity });
-      try {
-        const job = await api.sheet.importFile({ grantId: g.grantId, workspaceId: ws, parentId: meta?.parentId ?? null, asDatabase: false });
-        const r = await job.result;
-        notify.dismiss(id);
-        useTree.getState().upsert([r.page]);
-        useTree.getState().reveal(r.page.id);
-        navigate({ t: 'page', id: r.page.id });
-        notify.success(`Created “${r.page.title || 'Untitled spreadsheet'}”`, r.warnings.length ? { description: r.warnings.slice(0, 2).join(' ') } : undefined);
-      } catch (e) {
-        notify.dismiss(id);
-        throw e;
-      }
-    } catch (e) {
-      notify.fromError(e, 'Couldn’t import that file');
-    }
-  };
-
-  // The file is read by the backend (a native file chooser on desktop), so this works the same in both apps.
-  const insertCsv = async () => {
-    try {
-      const grants = await api.file.pick({ purpose: 'import', filters: [{ name: 'CSV or TSV', extensions: ['csv', 'tsv', 'txt'] }], multiple: false });
-      const g = grants[0];
-      if (!g) return;
-      const anchor = ctrl.selectionLabel.split(':')[0];
-      if (await ctrl.insertFile(g.grantId)) notify.success(`Inserted ${g.displayName}`, { description: `At ${anchor} on “${ctrl.sheet?.name ?? 'this sheet'}”.` });
-    } catch (e) {
-      notify.fromError(e, 'Couldn’t insert that file');
-    }
-  };
-
   return (
-    <header className="emp-wb-header">
-      {/* the page anatomy every page shares (VIS-04): an icon band, then the one page title with the actions on its line */}
-      <span className="emp-wb-icon" aria-hidden>
-        {meta?.icon?.t === 'asset' ? <PageIcon icon={meta.icon} kind="sheet" size={44} /> : glyphName(meta?.icon) ? <PageGlyph icon={meta?.icon} context="header" size={28} /> : <SheetIcon size={28} strokeWidth={1.75} absoluteStrokeWidth className="text-tertiary" />}
-      </span>
-      <div className="emp-wb-headline">
-        <input
-          className="emp-wb-title"
-          value={shown}
-          placeholder="Untitled spreadsheet"
-          aria-label="Spreadsheet title"
-          spellCheck={false}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={commitTitle}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              commitTitle();
-              ctrl.focusGrid?.();
-            } else if (e.key === 'Escape') {
-              setTitle(null);
-              ctrl.focusGrid?.();
-            }
-          }}
-        />
-        <span className="flex-1" />
-        <IconButton size="sm" icon={Search} label="Find and replace" shortcut="mod+f" onClick={onFind} />
-        <Menu>
-          <MenuTrigger asChild>
-            <Button size="sm" variant="ghost" icon={FileUp} iconRight={ChevronDown}>
-              Import
+    <PageBand
+      className="emp-wb-band"
+      title={
+        <span className="emp-wb-name">
+          <span className="emp-wb-icon" aria-hidden>
+            {meta?.icon?.t === 'asset' ? <PageIcon icon={meta.icon} kind="sheet" size={20} /> : glyphName(meta?.icon) ? <PageGlyph icon={meta?.icon} context="header" size={20} /> : <SheetIcon size={20} strokeWidth={1.75} absoluteStrokeWidth />}
+          </span>
+          <input
+            className="emp-wb-title"
+            value={shown}
+            placeholder="Untitled spreadsheet"
+            aria-label="Spreadsheet title"
+            spellCheck={false}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitTitle();
+                ctrl.focusGrid?.();
+              } else if (e.key === 'Escape') {
+                setTitle(null);
+                ctrl.focusGrid?.();
+              }
+            }}
+          />
+        </span>
+      }
+      actions={
+        <>
+          {failing ? (
+            <Button size="sm" variant="ghost" className="emp-wb-alert" onClick={() => void ctrl.setSheet(failing).then(() => ctrl.focusGrid?.())}>
+              A check fails
             </Button>
-          </MenuTrigger>
-          <MenuContent align="end" width={280}>
-            <MenuLabel>Import</MenuLabel>
-            <MenuItem icon={FileSpreadsheet} onSelect={() => void importAsSpreadsheet()}>
-              Excel, OpenDocument or CSV as a new spreadsheet…
-            </MenuItem>
-            <MenuItem icon={TableProperties} onSelect={() => void insertCsv()}>
-              CSV into this sheet at <SelectionAnchor ctrl={ctrl} />…
-            </MenuItem>
-          </MenuContent>
-        </Menu>
-        <Menu>
-          <MenuTrigger asChild>
-            <Button size="sm" variant="ghost" icon={Download} iconRight={ChevronDown}>
-              Export
-            </Button>
-          </MenuTrigger>
-          <MenuContent align="end" width={260}>
-            <MenuLabel>Export</MenuLabel>
-            <MenuItem icon={FileSpreadsheet} onSelect={() => void exportAs('xlsx')}>
-              Excel workbook (.xlsx)
-            </MenuItem>
-            <MenuSeparator />
-            <MenuItem icon={FileText} onSelect={() => void exportAs('csv')}>
-              “{sheetName}” as CSV
-            </MenuItem>
-          </MenuContent>
-        </Menu>
-      </div>
-    </header>
+          ) : null}
+          <IconButton size="sm" icon={Search} label="Find" shortcut="mod+f" onClick={() => ui.openFind(false)} />
+        </>
+      }
+    />
   );
 });

@@ -68,7 +68,7 @@ export function LockIndicator({ size = "sm" }: { size?: "xs" | "sm" }) {
         icon={
           <span className="emp-lock-ring" aria-hidden>
             <svg className="ring" width="24" height="24" viewBox="0 0 28 28">
-              <circle cx="14" cy="14" r={r} fill="none" stroke="var(--groove-dark)" strokeWidth="2.5" />
+              <circle cx="14" cy="14" r={r} fill="none" stroke="var(--line-strong)" strokeWidth="2.5" />
               <m.circle
                 cx="14"
                 cy="14"

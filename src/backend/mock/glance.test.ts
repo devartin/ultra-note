@@ -24,8 +24,13 @@ describe('finance_glance (mock)', () => {
       assigned += Math.round(Number(b.assigned.amount) * 100);
       spent -= Math.round(Number(b.activity.amount) * 100);
     }
-    if (assigned > 0) expect(Math.round(Number(g.left) * 100)).toBe(assigned - spent);
+    // Spending without a category is spent too.
+    const uncategorized = Math.round(Number(o.uncategorizedOut?.amount) * 100);
+    expect(uncategorized).toBeGreaterThan(0);
+    if (assigned > 0) expect(Math.round(Number(g.left) * 100)).toBe(assigned - spent - uncategorized);
     else expect(g.left).toBeUndefined();
+    // Home's bar is what went out of a budget that is `left + spent` (Rust `glance_spent`).
+    if (assigned > 0) expect(Math.round((Number(g.left) + Number(g.spent)) * 100)).toBe(assigned);
     expect(['review', 'categorise']).toContain(g.reviewKind);
     expect(g.toReview).toBeGreaterThanOrEqual(0);
     if (g.alert) expect(Number(g.alert.amount)).toBeGreaterThan(0);

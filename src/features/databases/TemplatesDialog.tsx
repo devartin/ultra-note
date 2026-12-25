@@ -11,7 +11,6 @@ import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
 import { Dialog } from '@/ui/Dialog';
-import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
 import { IconPicker } from '@/ui/IconPicker';
 import { glyphName, PageGlyph } from '@/ui/icons/Icon';
@@ -70,9 +69,10 @@ export function TemplatesDialog({ open, onOpenChange }: { open: boolean; onOpenC
       onOpenChange={onOpenChange}
       size="xl"
       title="Row templates"
-      description="Start new rows with values already filled in. Template variables are resolved when the row is created."
+      description="Start new rows with some values already filled in."
       footer={
-        <>
+        // Nothing to save until there is a template (or one was just taken away).
+        !list.length && !schema.database.templates.length ? undefined : <>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
@@ -82,8 +82,8 @@ export function TemplatesDialog({ open, onOpenChange }: { open: boolean; onOpenC
         </>
       }
     >
-      <div className="edb-tpl">
-        <aside className="edb-tpl-list">
+      <div className="edb-tpl" data-empty={list.length ? undefined : ''}>
+        <aside className="edb-tpl-list" hidden={!list.length}>
           {list.map((t) => (
             <button key={t.id} type="button" className={cn('emp-menu-item w-full', t.id === sel && 'is-sel')} onClick={() => setSel(t.id)}>
               <span className="emp-menu-icon">{glyphName(t.icon) ? <PageGlyph icon={t.icon} context="row" /> : <LayoutTemplate size={16} />}</span>
@@ -113,11 +113,12 @@ export function TemplatesDialog({ open, onOpenChange }: { open: boolean; onOpenC
                 </div>
                 <input
                   className="edb-input w-full"
-                  placeholder="Row title (supports @today, @name, @seq)"
+                  placeholder="Name of the new row"
                   value={typeof title === 'string' ? title : title && title.t === 'text' ? title.v.map((s) => s.text).join('') : ''}
                   onChange={(e) => update({ values: { ...cur.values, [schema.database.primaryPropId]: e.target.value } })}
-                  aria-label="Row title"
+                  aria-label="Name of the new row"
                 />
+                <p className="edb-hint -mt-1.5">@today, @name and @seq fill in by themselves.</p>
                 {dateProps.map((p) => (
                   <div key={p.id} className="edb-cfg-row">
                     <span className="edb-cfg-label">{p.name}</span>
@@ -143,10 +144,15 @@ export function TemplatesDialog({ open, onOpenChange }: { open: boolean; onOpenC
                     update({ values: next });
                   }}
                 />
-                <p className="edb-hint">{cur.doc ? 'This template also adds a page body.' : 'Tip: rows created from a template get its page body too.'}</p>
+                {cur.doc ? <p className="edb-hint">Its rows start with the notes of this template too.</p> : null}
               </>
             ) : (
-              <EmptyState icon={LayoutTemplate} title="No templates yet" body="Templates pre-fill properties for new rows, such as “Bug report” or “Weekly review”." actions={<Button variant="primary" icon={Plus} onClick={add}>New template</Button>} />
+              <div className="edb-tpl-none">
+                <p className="edb-empty-text">A template is a head start for rows that begin the same way, such as “Bug report” or “Weekly review”.</p>
+                <Button variant="primary" icon={Plus} onClick={add}>
+                  New template
+                </Button>
+              </div>
             )}
           </m.section>
         </AnimatePresence>

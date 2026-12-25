@@ -1,17 +1,25 @@
 //! xlsx import (calamine for values and formulas, `xlsx_styles` for formats and layout).
 
-use super::xlsx_objects::{apply_filter, read_charts};
-use super::xlsx_styles::{SheetExtras, parse_sheet, parse_styles, parse_workbook};
-use super::{ImportOptions, prescan_zip, read_entry};
+use super::xlsx_objects::{apply_filter, link_addresses, read_charts, related_parts};
+use super::xlsx_rules::{LinkXml, SheetRules, left_out, parse_dxfs, parse_rules};
+use super::xlsx_styles::{parse_sheet, parse_styles, parse_workbook};
+use super::xlsx_tables::{Rewritten, Tables};
+use super::{
+    ImportOptions, MAX_SHARED_FORMULA_BYTES, damaged_file, error_kind, prescan_zip, read_entry,
+    shared_formulas_too_large,
+};
 use crate::address::{CellKey, Rect, sanitize_sheet_name};
 use crate::functions::is_supported;
 use crate::host::Host;
 use crate::limits::{MAX_COLS, MAX_ROWS};
 use crate::value::{ErrorKind, Value};
+use crate::workbook::lists::MAX_LISTS;
 use crate::workbook::sheet::{Cell, CellInput};
 use crate::workbook::{DefinedName, SheetError, Workbook, is_valid_name};
-use calamine::{Data, DataType, Reader, Xlsx};
-use std::collections::BTreeSet;
+use calamine::{
+    Data, DataType, Reader, Xlsx, XlsxError, XlsxFormulaMetadata, expand_shared_formula,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -35,18 +43,17 @@ fn data_value(d: &Data) -> Value {
             .map(Value::Number)
             .unwrap_or_else(|| Value::text(s)),
         Data::DurationIso(s) => Value::text(s),
-        Data::Error(e) => Value::Error(match e {
-            calamine::CellErrorType::Div0 => ErrorKind::Div0,
-            calamine::CellErrorType::NA => ErrorKind::NA,
-            calamine::CellErrorType::Name => ErrorKind::Name,
-            calamine::CellErrorType::Null => ErrorKind::Null,
-            calamine::CellErrorType::Num => ErrorKind::Num,
-            calamine::CellErrorType::Ref => ErrorKind::Ref,
-            calamine::CellErrorType::Value => ErrorKind::Value,
-            calamine::CellErrorType::GettingData => ErrorKind::Fetch,
-        }),
+        Data::Error(e) => Value::Error(error_kind(e)),
         Data::Empty => Value::Empty,
     }
+}
+
+/// Whether calamine refused a row or cell because it lies outside Excel's grid.
+fn is_outside_grid(e: &XlsxError) -> bool {
+    matches!(
+        e,
+        XlsxError::ColumnNumberOverflow | XlsxError::RowNumberOverflow
+    )
 }
 
 /// Import an xlsx file from memory. Runs inside `catch_unwind`.
@@ -58,7 +65,7 @@ pub fn import_xlsx(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         import_inner(bytes, host, opts)
     }))
-    .unwrap_or_else(|_| Err(SheetError::Internal("xlsx import panicked".into())))
+    .unwrap_or_else(|_| Err(damaged_file()))
 }
 
 fn import_inner(
@@ -74,8 +81,8 @@ fn import_inner(
         .ok_or_else(|| SheetError::Io("missing xl/workbook.xml".into()))?;
     let rels = read_entry(&mut z, "xl/_rels/workbook.xml.rels").unwrap_or_default();
     let info = parse_workbook(&wb_xml, &rels);
-    let xfs = read_entry(&mut z, "xl/styles.xml")
-        .map(|x| parse_styles(&x))
+    let (xfs, looks) = read_entry(&mut z, "xl/styles.xml")
+        .map(|x| (parse_styles(&x), parse_dxfs(&x)))
         .unwrap_or_default();
     if z.by_name("xl/vbaProject.bin").is_ok() {
         warnings.push("Macros were removed; Ultranote never runs macros.".to_string());
@@ -113,12 +120,25 @@ fn import_inner(
         }
         ids.push(id);
     }
+    let part_of = |name: &String| {
+        info.sheets
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, path, _)| path.clone())
+    };
+    let parts: Vec<Option<String>> = metas.iter().map(|(n, _)| part_of(n)).collect();
+    let sheet_names = wb.sheets.iter().map(|s| s.name.clone()).collect();
+    let mut tables = Tables::read(&mut z, &parts, sheet_names);
     // Names before formulas (so precedents include them).
     for (name, reference) in xl.defined_names().to_vec() {
         if name.starts_with("_xlnm.") || !is_valid_name(&name) {
             continue;
         }
-        match wb.name_expr(&reference) {
+        let plain = match tables.rewrite(&reference, None) {
+            Rewritten::Text(t) => t,
+            _ => reference.clone(),
+        };
+        match wb.name_expr(&plain) {
             Ok(e) => {
                 wb.names.insert(
                     name.to_uppercase(),
@@ -136,6 +156,7 @@ fn import_inner(
 
     let mut total_cells = 0usize;
     let mut total_styled = 0usize;
+    let mut shared_bytes = 0usize;
     let mut unsupported: BTreeSet<String> = BTreeSet::new();
     // Per sheet: id, name in the file, part path, autofilter, drawing relationship (read once values are known).
     type Objects = (
@@ -146,6 +167,10 @@ fn import_inner(
         Option<String>,
     );
     let mut objects: Vec<Objects> = Vec::new();
+    // Color rules read names and other sheets: they are made once all of those are there.
+    let mut rules: Vec<(crate::address::SheetId, String, SheetRules)> = Vec::new();
+    let mut notes: Vec<(crate::address::SheetId, usize)> = Vec::new();
+    let mut addresses: Vec<BTreeMap<String, String>> = Vec::new();
     for (idx, (orig_name, _)) in metas.iter().enumerate() {
         opts.check_cancel()?;
         let sid = ids[idx];
@@ -153,22 +178,28 @@ fn import_inner(
         // dense rows × columns grid of the used area, so two cells at A1 and XFD1048576 would
         // allocate ~17 billion entries and abort the process (an xlsx bomb).
         let mut cells: Vec<(u32, u32, Cell)> = Vec::new();
-        let mut outside = 0usize;
+        let mut outside = false;
         {
             let mut reader = xl
                 .worksheet_cells_reader(orig_name)
                 .map_err(|e| SheetError::Io(format!("{orig_name}: {e}")))?;
             loop {
-                let next = reader
-                    .next_cell()
-                    .map_err(|e| SheetError::Io(format!("{orig_name}: {e}")))?;
-                let Some(cell) = next else { break };
+                let cell = match reader.next_cell() {
+                    Ok(Some(cell)) => cell,
+                    Ok(None) => break,
+                    // The reader goes on after the row or cell it refused.
+                    Err(e) if is_outside_grid(&e) => {
+                        outside = true;
+                        continue;
+                    }
+                    Err(e) => return Err(SheetError::Io(format!("{orig_name}: {e}"))),
+                };
                 if cell.get_value().is_empty() {
                     continue;
                 }
                 let (row, col) = cell.get_position();
                 if row >= MAX_ROWS || col >= MAX_COLS {
-                    outside += 1;
+                    outside = true;
                     continue;
                 }
                 total_cells += 1;
@@ -192,11 +223,47 @@ fn import_inner(
             .collect();
         let mut formulas: Vec<(u32, u32, String)> = Vec::new();
         if let Ok(mut reader) = xl.worksheet_cells_reader(orig_name) {
+            // Shared formulas by index: the text and the cell it is written for.
+            let mut shared: std::collections::HashMap<usize, (String, (u32, u32))> =
+                std::collections::HashMap::new();
             // A malformed formula stream keeps the values read above (as calamine's own
-            // `worksheet_formula(..).ok()` did).
-            while let Ok(Some(cell)) = reader.next_formula() {
-                let (row, col) = cell.get_position();
-                if cell.get_value().trim().is_empty() || row >= MAX_ROWS || col >= MAX_COLS {
+            // `worksheet_formula(..).ok()` did). The metadata reader is used because `next_formula` repeats an array
+            // formula in every cell of its range: only the first cell holds it, the others hold its results
+            // (see `adopt_spill_children`).
+            loop {
+                let cell = match reader.next_cell_with_formula_metadata() {
+                    Ok(Some(cell)) => cell,
+                    Err(e) if is_outside_grid(&e) => continue,
+                    Ok(None) | Err(_) => break,
+                };
+                let (row, col) = cell.pos;
+                let text = match cell.formula {
+                    Some(XlsxFormulaMetadata::Normal { formula }) => formula,
+                    Some(XlsxFormulaMetadata::Shared {
+                        shared_index,
+                        range,
+                        formula,
+                    }) => {
+                        let start = range.map_or(cell.pos, |r| r.start);
+                        shared.insert(shared_index, (formula.clone(), start));
+                        formula
+                    }
+                    Some(XlsxFormulaMetadata::SharedDerived { shared_index }) => {
+                        let Some(Ok(text)) = shared
+                            .get(&shared_index)
+                            .map(|(f, start)| expand_shared_formula(f, *start, cell.pos))
+                        else {
+                            continue;
+                        };
+                        shared_bytes = shared_bytes.saturating_add(text.len());
+                        if shared_bytes > MAX_SHARED_FORMULA_BYTES {
+                            return Err(shared_formulas_too_large());
+                        }
+                        text
+                    }
+                    _ => continue,
+                };
+                if text.trim().is_empty() || row >= MAX_ROWS || col >= MAX_COLS {
                     continue;
                 }
                 if formulas.len() >= opts.max_cells {
@@ -205,12 +272,12 @@ fn import_inner(
                         opts.max_cells
                     )));
                 }
-                formulas.push((row, col, cell.get_value().clone()));
+                formulas.push((row, col, text));
             }
         }
-        if outside > 0 {
+        if outside {
             warnings.push(format!(
-                "{orig_name}: {outside} cell(s) outside the 1,048,576 × 16,384 grid were dropped."
+                "{orig_name}: cells outside the 1,048,576 × 16,384 grid were dropped."
             ));
         }
         {
@@ -221,17 +288,29 @@ fn import_inner(
                     .map(|i| cells[*i].2.value.clone())
                     .unwrap_or(Value::Empty);
                 let at = crate::address::format_a1(row, col);
+                let plain = tables.rewrite(f, Some((idx, row, col)));
                 let cell = if f.contains('|') {
                     warnings.push(format!(
                         "{orig_name}!{at}: DDE formula imported as text: ={f}"
                     ));
                     Cell::literal(Value::text(format!("={f}")), 0)
-                } else if f.contains('[') && !f.contains("[#") {
+                } else if plain == Rewritten::Unreadable {
+                    // Another file's cells: the last value it had is all there is.
                     warnings.push(format!(
-                        "{orig_name}!{at}: external or structured reference imported as #REF!: ={f}"
+                        "{orig_name}!{at}: reads another file or a table that is missing, so it keeps its last value and no longer updates: ={f}"
                     ));
-                    Cell::literal(Value::Error(ErrorKind::Ref), 0)
+                    Cell::literal(
+                        match cached {
+                            Value::Empty => Value::Error(ErrorKind::Ref),
+                            v => v,
+                        },
+                        0,
+                    )
                 } else {
+                    let f = match &plain {
+                        Rewritten::Text(t) => t.as_str(),
+                        _ => f,
+                    };
                     match wb.compile(f) {
                         Ok(formula) => {
                             for name in formula.expr.functions() {
@@ -263,16 +342,31 @@ fn import_inner(
             }
         }
         // Layout and styles from the sheet XML.
-        let part = info
-            .sheets
-            .iter()
-            .find(|(n, _, _)| n == orig_name)
-            .map(|(_, path, _)| path.clone());
+        let part = parts[idx].clone();
         let mut extras = part
             .as_deref()
             .and_then(|path| read_entry(&mut z, path))
-            .map(|xml| parse_sheet(&xml, opts.max_cells.saturating_sub(total_styled)))
-            .unwrap_or_else(SheetExtras::default);
+            .map(|xml| {
+                rules.push((sid, orig_name.clone(), parse_rules(&xml)));
+                parse_sheet(&xml, opts.max_cells.saturating_sub(total_styled))
+            })
+            .unwrap_or_default();
+        addresses.push(
+            part.as_deref()
+                .map(|p| link_addresses(&mut z, p))
+                .unwrap_or_default(),
+        );
+        if let Some(path) = part.as_deref() {
+            for p in related_parts(&mut z, path, "comments") {
+                let xml = read_entry(&mut z, &p).unwrap_or_default();
+                notes.push((sid, count_notes(&xml)));
+            }
+        }
+        // A table's own filter keys, when the sheet has none.
+        if extras.autofilter.is_none() {
+            extras.autofilter = tables.filter_of(idx);
+        }
+        let filter_rect = extras.autofilter.as_ref().map(|(rect, _)| *rect);
         objects.push((
             sid,
             orig_name.clone(),
@@ -308,6 +402,11 @@ fn import_inner(
         }
         sheet.col_widths = extras.col_widths.into_iter().collect();
         sheet.row_heights = extras.row_heights.into_iter().collect();
+        // Rows hidden by hand stay hidden (height 0); the ones a filter hides come back with the filter.
+        let filtered = |r: u32| filter_rect.is_some_and(|rect| r > rect.r0 && r <= rect.r1);
+        for r in extras.hidden_rows.into_iter().filter(|r| !filtered(*r)) {
+            sheet.row_heights.insert(r, 0.0);
+        }
         sheet.frozen_rows = extras.frozen.0;
         sheet.frozen_cols = extras.frozen.1;
         sheet.merges = extras.merges;
@@ -324,6 +423,56 @@ fn import_inner(
     {
         s.hidden = false;
     }
+    for (sid, name, found) in rules {
+        let mut validations = found.validations;
+        for l in &found.lists {
+            let made: Option<Vec<_>> = l.specs().and_then(|specs| {
+                specs
+                    .iter()
+                    .map(|spec| wb.list_from_spec(sid, spec).ok())
+                    .collect()
+            });
+            match (made, wb.sheet_mut(sid)) {
+                (Some(made), Some(s)) if s.lists.len() + made.len() <= MAX_LISTS => {
+                    s.lists.extend(made);
+                }
+                _ => validations += 1,
+            }
+        }
+        let known = ids
+            .iter()
+            .position(|i| *i == sid)
+            .and_then(|i| addresses.get(i));
+        let links = found
+            .links
+            .iter()
+            .filter(|l| !keep_link(&mut wb, sid, l, known))
+            .count();
+        let (list, lost) = found.into_rules(&mut wb, &looks);
+        if !list.is_empty() {
+            wb.set_cond_formats(sid, list)?;
+        }
+        let notes = notes
+            .iter()
+            .filter(|(s, _)| *s == sid)
+            .map(|(_, n)| n)
+            .sum();
+        let gone = left_out(&[
+            (
+                validations,
+                "rule for what may be typed",
+                "rules for what may be typed",
+            ),
+            (notes, "note", "notes"),
+            (links, "link (its text stays)", "links (their text stays)"),
+            (lost, "color rule", "color rules"),
+        ]);
+        if !gone.is_empty() {
+            warnings.push(format!("{name}: left out {gone}."));
+        }
+    }
+    // Importing is not something to undo.
+    wb.undo = crate::workbook::ops::UndoStack::default();
     // Recalculate (cached values from the file are only a fallback for formulas we can't read).
     wb.rebuild_deps();
     let _ = wb.recalc_all();
@@ -347,6 +496,57 @@ fn import_inner(
     })
 }
 
+/// Turns a link on a cell into `=HYPERLINK("address","text")`, which shows the same text and is a link again in Excel.
+/// `false` when it can not be kept: a link to a place in the file, or one on a cell with a formula.
+fn keep_link(
+    wb: &mut Workbook,
+    sid: crate::address::SheetId,
+    link: &LinkXml,
+    addresses: Option<&BTreeMap<String, String>>,
+) -> bool {
+    let Some(rect) = link.rect.filter(|r| r.r0 == r.r1 && r.c0 == r.c1) else {
+        return false;
+    };
+    let Some(url) = link
+        .rel
+        .as_ref()
+        .and_then(|id| addresses.and_then(|a| a.get(id)))
+        .filter(|_| link.location.is_none())
+    else {
+        return false;
+    };
+    let low = url.to_ascii_lowercase();
+    if url.chars().count() > 255
+        || !["http://", "https://", "mailto:"]
+            .iter()
+            .any(|p| low.starts_with(p))
+    {
+        return false;
+    }
+    let text = match wb.sheet(sid).and_then(|s| s.cell(rect.r0, rect.c0)) {
+        Some(Cell {
+            input: CellInput::Value(Value::Text(t)),
+            ..
+        }) if t.chars().count() <= 255 => t.to_string(),
+        _ => return false,
+    };
+    let quoted = |s: &str| s.replace('"', "\"\"");
+    let src = format!("HYPERLINK(\"{}\",\"{}\")", quoted(url), quoted(&text));
+    let Ok(f) = wb.compile(&src) else {
+        return false;
+    };
+    let Some(cell) = wb.sheet_mut(sid).and_then(|s| s.cell_mut(rect.r0, rect.c0)) else {
+        return false;
+    };
+    cell.input = CellInput::Formula(Arc::new(f));
+    true
+}
+
+/// Notes in a comments part (each `<comment ref=…>`; newer threads come with an old-style copy of themselves).
+fn count_notes(xml: &[u8]) -> usize {
+    xml.windows(9).filter(|w| *w == b"<comment ").count()
+}
+
 /// Most warnings an import returns; a hostile file could otherwise produce one per cell.
 pub(crate) const MAX_WARNINGS: usize = 200;
 
@@ -362,6 +562,15 @@ pub(crate) fn cap_warnings(warnings: &mut Vec<String>) {
 /// Excel stores spilled values as plain cells; when a dynamic-array anchor is blocked only by such
 /// literal cells, drop them and let the anchor spill.
 fn adopt_spill_children(wb: &mut Workbook) {
+    // A list that reads another list (a summary's figures) spills only once that one does.
+    for _ in 0..8 {
+        if !adopt_once(wb) {
+            break;
+        }
+    }
+}
+
+fn adopt_once(wb: &mut Workbook) -> bool {
     let mut anchors: Vec<(u16, u32, u32, Rect)> = Vec::new();
     for s in &wb.sheets {
         for (&(r, c), rect) in &s.blocked {
@@ -377,7 +586,7 @@ fn adopt_spill_children(wb: &mut Workbook) {
         }
     }
     if anchors.is_empty() {
-        return;
+        return false;
     }
     let mut formulas = Vec::new();
     for (sid, r, c, rect) in anchors {
@@ -414,4 +623,5 @@ fn adopt_spill_children(wb: &mut Workbook) {
         },
         None,
     );
+    true
 }

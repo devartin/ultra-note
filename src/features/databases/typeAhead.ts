@@ -14,7 +14,8 @@ export function stopTypeAhead(): void {
   active = null;
 }
 
-export function startTypeAhead(ms = 2500): void {
+/** `first`: a letter that asked for the row itself. */
+export function startTypeAhead(ms = 2500, first = ''): void {
   stopTypeAhead();
   const onKey = (e: KeyboardEvent) => {
     if (!active) return;
@@ -32,7 +33,7 @@ export function startTypeAhead(ms = 2500): void {
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('pointerdown', onPointer, true);
   active = {
-    text: '',
+    text: first,
     until: performance.now() + ms,
     end: () => {
       window.removeEventListener('keydown', onKey, true);

@@ -7,12 +7,17 @@ use emp_store::backup::snapshot::SnapshotInfo;
 use emp_store::backup::vaults::{RESTORED_PREFIX, VaultDirInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Webview};
+#[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
+#[cfg(desktop)]
 use tauri_plugin_opener::OpenerExt;
 
 use super::vault::JobOnlyReq;
 use super::{Empty, job_sink};
-use crate::error::{ApiError, ApiResult, ErrorCode};
+#[cfg(desktop)]
+use crate::error::ErrorCode;
+use crate::error::{ApiError, ApiResult};
+#[cfg(desktop)]
 use crate::events::MAIN_WINDOW;
 use crate::grants::{self, FileGrant, GrantMode, GrantPurpose};
 use crate::jobs::JobRef;
@@ -102,9 +107,21 @@ pub fn restored_dir_name(now_ms: i64) -> String {
 }
 
 /// Restarts the app once the current command's result has reached the UI, closing the open vault cleanly first.
-/// `<data>/current-vault` decides which vault the new process opens.
+/// `<data>/current-vault` decides which vault the new process opens. An iPhone app cannot restart itself: there the
+/// same process switches vaults and loads the page afresh.
 fn restart_soon(app: &AppHandle) {
     let handle = app.clone();
+    #[cfg(mobile)]
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(super::app::RESTART_DELAY).await;
+        let switched = tauri::async_runtime::spawn_blocking(move || {
+            handle.state::<AppState>().reopen_current_vault();
+        });
+        if switched.await.is_err() {
+            tracing::error!("switching vaults panicked");
+        }
+    });
+    #[cfg(desktop)]
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(super::app::RESTART_DELAY).await;
         let st = handle.state::<AppState>();
@@ -183,6 +200,11 @@ pub async fn backup_restore(
             let _ = state
                 .grants
                 .take(&grant_id, GrantPurpose::Restore, GrantMode::Read);
+            // On a phone the picked or received file was the app's own copy.
+            #[cfg(mobile)]
+            if let Ok(copy) = state.outbox.take(&grant_id) {
+                crate::share::remove(&copy);
+            }
             state.set_current_vault(&name)?;
             tracing::info!(pages = restored.pages, "backup restored into a new vault");
             // Restart into the restored vault once the result has reached the UI. The vault that was open stays on
@@ -228,30 +250,66 @@ pub async fn backup_vaults(app: AppHandle, req: Empty) -> ApiResult<Vec<VaultDir
             .file_name()
             .and_then(|n| n.to_str())
             .map(str::to_owned);
-        let mut out: Vec<VaultDirDto> = vault_dir_names(&state)?
-            .into_iter()
-            .filter_map(|name| {
-                let info =
-                    emp_store::backup::vaults::describe(&state.paths.vaults_dir().join(&name));
-                match info {
-                    Ok(info) => Some(VaultDirDto {
-                        current: current.as_deref() == Some(name.as_str()),
-                        info,
-                    }),
-                    Err(e) => {
-                        tracing::warn!(code = e.code(), "skipping an unreadable vault directory");
-                        None
-                    }
+        vault_dirs(&state, current.as_deref())
+    })
+    .await
+}
+
+/// Every readable vault directory, `current` first, then by last change.
+fn vault_dirs(state: &AppState, current: Option<&str>) -> ApiResult<Vec<VaultDirDto>> {
+    let mut out: Vec<VaultDirDto> = vault_dir_names(state)?
+        .into_iter()
+        .filter_map(|name| {
+            let info = emp_store::backup::vaults::describe(&state.paths.vaults_dir().join(&name));
+            match info {
+                Ok(info) => Some(VaultDirDto {
+                    current: current == Some(name.as_str()),
+                    info,
+                }),
+                Err(e) => {
+                    tracing::warn!(code = e.code(), "skipping an unreadable vault directory");
+                    None
                 }
-            })
-            .collect();
-        out.sort_by_key(|v| {
-            (
-                !v.current,
-                std::cmp::Reverse(v.info.modified_at.unwrap_or(0)),
-            )
-        });
-        Ok(out)
+            }
+        })
+        .collect();
+    out.sort_by_key(|v| {
+        (
+            !v.current,
+            std::cmp::Reverse(v.info.modified_at.unwrap_or(0)),
+        )
+    });
+    Ok(out)
+}
+
+/// `vault_open_options` result: what can be opened instead of a workspace that failed to open.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenOptions {
+    /// Automatic backups of that workspace, newest first (restore with `snapshot_grant` and `backup_restore`).
+    snapshots: Vec<SnapshotInfo>,
+    /// Other workspaces on this computer (open with `backup_vault_open`).
+    vaults: Vec<VaultDirDto>,
+}
+
+/// `vault_open_options({}) → { snapshots, vaults }`: only while the state is `unavailable`. File names, times and
+/// sizes; nothing is opened.
+#[tauri::command]
+pub async fn vault_open_options(app: AppHandle, req: Empty) -> ApiResult<OpenOptions> {
+    let _ = req;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let failed = state
+            .open_failure()
+            .ok_or_else(|| ApiError::unsupported("This workspace is open"))?;
+        let dir = state.paths.vaults_dir().join(&failed.dir);
+        Ok(OpenOptions {
+            snapshots: emp_store::backup::snapshot::list_unopened(&dir).unwrap_or_default(),
+            vaults: vault_dirs(&state, None)?
+                .into_iter()
+                .filter(|v| v.info.dir != failed.dir)
+                .collect(),
+        })
     })
     .await
 }
@@ -275,8 +333,18 @@ pub async fn backup_vault_open(app: AppHandle, req: VaultOpenReq) -> ApiResult<(
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<AppState>();
-        let store = state.session()?;
-        if store.paths().root().file_name().and_then(|n| n.to_str()) == Some(req.dir.as_str()) {
+        let open = match state.open_failure() {
+            Some(f) => f.dir,
+            None => state
+                .session()?
+                .paths()
+                .root()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        if open == req.dir {
             return Err(ApiError::invalid("dir", "This workspace is already open"));
         }
         if !vault_dir_names(&state)?.contains(&req.dir) {
@@ -442,7 +510,8 @@ pub async fn snapshot_set_backup_password(
 }
 
 /// `snapshot_choose_folder({}) → SnapshotStatus | null`: the native folder dialog, run from Rust (the webview never
-/// names a path). New snapshots go to `<folder>/Ultranote snapshots <id>/`; `null` when cancelled.
+/// names a path). New snapshots go to `<folder>/Ultranote snapshots <id>/`; `null` when cancelled. `UNSUPPORTED` on a
+/// phone: iOS would grant a folder outside the app only until the app closes.
 #[tauri::command]
 pub async fn snapshot_choose_folder(
     app: AppHandle,
@@ -450,6 +519,16 @@ pub async fn snapshot_choose_folder(
 ) -> ApiResult<Option<SnapshotStatus>> {
     let _ = req;
     app.state::<AppState>().session()?;
+    #[cfg(mobile)]
+    {
+        Err(super::app::no_folders())
+    }
+    #[cfg(desktop)]
+    choose_folder_on_desktop(app).await
+}
+
+#[cfg(desktop)]
+async fn choose_folder_on_desktop(app: AppHandle) -> ApiResult<Option<SnapshotStatus>> {
     let handle = app.clone();
     blocking(move || {
         let mut b = handle
@@ -497,10 +576,21 @@ pub async fn snapshot_choose_folder(
     .await
 }
 
-/// `snapshot_reveal({})`: opens the folder new snapshots are written to in the file manager.
+/// `snapshot_reveal({})`: opens the folder new snapshots are written to in the file manager (`UNSUPPORTED` on a phone).
 #[tauri::command]
 pub async fn snapshot_reveal(app: AppHandle, req: Empty) -> ApiResult<()> {
     let _ = req;
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Err(super::app::no_folders())
+    }
+    #[cfg(desktop)]
+    reveal_on_desktop(app).await
+}
+
+#[cfg(desktop)]
+async fn reveal_on_desktop(app: AppHandle) -> ApiResult<()> {
     let handle = app.clone();
     let dir = blocking(move || {
         let store = handle.state::<AppState>().session()?;
@@ -528,7 +618,14 @@ pub async fn snapshot_grant(app: AppHandle, req: SnapshotGrantReq) -> ApiResult<
     validate::non_empty("id", &req.id, 64)?;
     blocking(move || {
         let state = app.state::<AppState>();
-        let path = state.session()?.snapshot_path(&req.id)?;
+        let path = match state.open_failure() {
+            // The "could not be opened" screen offers the backups of the workspace that did not open.
+            Some(f) => emp_store::backup::snapshot::path_unopened(
+                &state.paths.vaults_dir().join(&f.dir),
+                &req.id,
+            )?,
+            None => state.session()?.snapshot_path(&req.id)?,
+        };
         let path = grants::canonicalize_for(&path, GrantMode::Read)?;
         state
             .grants

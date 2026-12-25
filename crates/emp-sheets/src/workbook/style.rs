@@ -146,50 +146,98 @@ pub struct CellStyle {
 
 /// A partial style update (`Partial<CellStyle>`): present fields replace, `null` clears.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "PatchWire")]
 pub struct StylePatch {
     /// Font fields to merge.
-    #[serde(
-        default,
-        deserialize_with = "double_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<Option<FontStyle>>,
     /// Fill.
-    #[serde(
-        default,
-        deserialize_with = "double_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<Option<String>>,
     /// Alignment fields to merge.
-    #[serde(
-        default,
-        deserialize_with = "double_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<Option<Align>>,
     /// Number format.
-    #[serde(
-        default,
-        deserialize_with = "double_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub num_fmt: Option<Option<String>>,
     /// Borders to merge.
-    #[serde(
-        default,
-        deserialize_with = "double_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub border: Option<Option<Borders>>,
     /// Role.
-    #[serde(
-        default,
-        deserialize_with = "double_opt",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<Option<CellRole>>,
+    /// Parts set to `null` inside `font`, `align` or `border` (`font.color`): taken away, the rest stays.
+    #[serde(skip)]
+    pub clear: Vec<&'static str>,
+}
+
+/// [`StylePatch`] as it is sent, before the `null`s inside its parts are told from parts left out.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PatchWire {
+    #[serde(default, deserialize_with = "double_opt")]
+    font: Option<Option<serde_json::Value>>,
+    #[serde(default, deserialize_with = "double_opt")]
+    fill: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_opt")]
+    align: Option<Option<serde_json::Value>>,
+    #[serde(default, deserialize_with = "double_opt")]
+    num_fmt: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_opt")]
+    border: Option<Option<serde_json::Value>>,
+    #[serde(default, deserialize_with = "double_opt")]
+    role: Option<Option<CellRole>>,
+}
+
+const CLEARABLE: [&str; 13] = [
+    "font.b",
+    "font.i",
+    "font.u",
+    "font.s",
+    "font.color",
+    "font.size",
+    "align.h",
+    "align.v",
+    "align.wrap",
+    "border.t",
+    "border.r",
+    "border.b",
+    "border.l",
+];
+
+impl TryFrom<PatchWire> for StylePatch {
+    type Error = serde_json::Error;
+
+    fn try_from(w: PatchWire) -> Result<Self, Self::Error> {
+        let mut clear = Vec::new();
+        let mut nulls = |part: &str, v: &Option<Option<serde_json::Value>>| {
+            if let Some(Some(serde_json::Value::Object(o))) = v {
+                clear.extend(CLEARABLE.iter().filter(|name| {
+                    name.split_once('.').is_some_and(|(p, key)| {
+                        p == part && o.get(key).is_some_and(|x| x.is_null())
+                    })
+                }));
+            }
+        };
+        nulls("font", &w.font);
+        nulls("align", &w.align);
+        nulls("border", &w.border);
+        fn part<T: serde::de::DeserializeOwned>(
+            v: Option<Option<serde_json::Value>>,
+        ) -> Result<Option<Option<T>>, serde_json::Error> {
+            v.map(|v| v.map(serde_json::from_value).transpose())
+                .transpose()
+        }
+        Ok(StylePatch {
+            font: part(w.font)?,
+            fill: w.fill,
+            align: part(w.align)?,
+            num_fmt: w.num_fmt,
+            border: part(w.border)?,
+            role: w.role,
+            clear,
+        })
+    }
 }
 
 fn double_opt<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
@@ -279,6 +327,42 @@ impl CellStyle {
         }
         if let Some(r) = &p.role {
             self.role = *r;
+        }
+        for name in &p.clear {
+            if let Some(f) = &mut self.font {
+                match *name {
+                    "font.b" => f.b = None,
+                    "font.i" => f.i = None,
+                    "font.u" => f.u = None,
+                    "font.s" => f.s = None,
+                    "font.color" => f.color = None,
+                    "font.size" => f.size = None,
+                    _ => {}
+                }
+            }
+            if let Some(a) = &mut self.align {
+                match *name {
+                    "align.h" => a.h = None,
+                    "align.v" => a.v = None,
+                    "align.wrap" => a.wrap = None,
+                    _ => {}
+                }
+            }
+            if let Some(b) = &mut self.border {
+                match *name {
+                    "border.t" => b.t = None,
+                    "border.r" => b.r = None,
+                    "border.b" => b.b = None,
+                    "border.l" => b.l = None,
+                    _ => {}
+                }
+            }
+        }
+        // Nothing left in a part: as if it had never been there (equal looks share one style).
+        if !p.clear.is_empty() {
+            self.font = self.font.take().filter(|f| *f != FontStyle::default());
+            self.align = self.align.take().filter(|a| *a != Align::default());
+            self.border = self.border.take().filter(|b| *b != Borders::default());
         }
     }
 

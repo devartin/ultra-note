@@ -840,6 +840,18 @@ pub async fn db_view_delete(app: AppHandle, req: IdReq) -> ApiResult<()> {
     .await
 }
 
+/// `db_view_restore({ id }) → View`: takes back a `db_view_delete` (same id, same place).
+#[tauri::command]
+pub async fn db_view_restore(app: AppHandle, req: IdReq) -> ApiResult<View> {
+    validate::id("id", &req.id)?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.session()?;
+        Ok(store.db_view_restore(&req.id)?)
+    })
+    .await
+}
+
 /// `db_view_reorder({ id, beforeId?, afterId? }) → View`.
 #[tauri::command]
 pub async fn db_view_reorder(app: AppHandle, req: ReorderReq) -> ApiResult<View> {
@@ -863,9 +875,12 @@ pub struct RelationOptionsReq {
     property_id: String,
     search: String,
     limit: u32,
+    /// Exactly these rows (at most 500), whatever `search` and `limit` say.
+    #[serde(default)]
+    ids: Option<Vec<String>>,
 }
 
-/// `db_relation_options({ propertyId, search, limit }) → { id, title, icon? }[]`.
+/// `db_relation_options({ propertyId, search, limit, ids? }) → { id, title, icon? }[]`.
 #[tauri::command]
 pub async fn db_relation_options(
     app: AppHandle,
@@ -874,7 +889,17 @@ pub async fn db_relation_options(
     validate::id("propertyId", &req.property_id)?;
     validate::query("search", &req.search)?;
     let limit = validate::limit("limit", req.limit, validate::MAX_LIST)?;
+    if let Some(ids) = &req.ids {
+        validate::list_len("ids", ids.len(), 500)?;
+        for id in ids {
+            validate::id("ids", id)?;
+        }
+    }
     blocking(move || {
+        if let Some(ids) = &req.ids {
+            let state = app.state::<AppState>();
+            return Ok(state.session()?.db_relation_titles(&req.property_id, ids)?);
+        }
         Ok(app.state::<AppState>().session()?.db_relation_options(
             &req.property_id,
             &req.search,
@@ -908,21 +933,56 @@ pub async fn db_formula_check(app: AppHandle, req: FormulaCheckReq) -> ApiResult
 
 // ───────────────────────────────────────────────────────────────────────────── import / export
 
-/// `db_import_preview({ grantId }) → { columns, rows, delimiter, encoding, sheets? }`. The grant is only peeked: the
-/// `db_import_csv` that follows redeems the same `grantId`.
+/// `db_import_preview.match`: the database the file goes into, and which column goes where.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatchReq {
+    database_id: String,
+    mapping: std::collections::BTreeMap<String, String>,
+}
+
+/// `db_import_preview` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportPreviewReq {
+    grant_id: String,
+    #[serde(default, rename = "match")]
+    matching: Option<MatchReq>,
+}
+
+/// `db_import_preview` result.
+#[derive(Debug, Serialize)]
+pub struct ImportPreviewDto {
+    #[serde(flatten)]
+    preview: ImportPreview,
+    /// Property → rows of the file that are in the database already, by its value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches: Option<std::collections::BTreeMap<String, usize>>,
+}
+
+/// `db_import_preview({ grantId, match? }) → { columns, rows, delimiter, encoding, sheets?, matches? }`. The grant is only
+/// peeked: the `db_import_csv` that follows redeems the same `grantId`.
 #[tauri::command]
 pub async fn db_import_preview(
     app: AppHandle,
-    req: super::import::GrantReq,
-) -> ApiResult<ImportPreview> {
+    req: ImportPreviewReq,
+) -> ApiResult<ImportPreviewDto> {
     validate::grant_id("grantId", &req.grant_id)?;
+    if let Some(m) = &req.matching {
+        validate::id("match.databaseId", &m.database_id)?;
+        validate::list_len("match.mapping", m.mapping.len(), 1_000)?;
+    }
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
         let f: InputFile = peek_file(&state, &req.grant_id, &[GrantPurpose::Import], caps::TABLE)?;
         let preview = crate::jobs::catch_panics(|| store.db_import_preview(&f.name, &f.bytes))
             .map_err(|_| ApiError::invalid("grantId", "This file could not be read"))??;
-        Ok(preview)
+        let matches = req
+            .matching
+            .map(|m| store.db_import_matches(&f.name, &f.bytes, &m.database_id, &m.mapping))
+            .transpose()?;
+        Ok(ImportPreviewDto { preview, matches })
     })
     .await
 }
@@ -938,8 +998,8 @@ pub struct ImportCsvReq {
     on_event: tauri::ipc::JavaScriptChannelId,
 }
 
-/// `db_import_csv({ grantId, target: { databaseId, mapping } | { workspaceId, parentId, title }, onEvent })` (job)
-/// ⇒ `{ databaseId, inserted, importId, warnings }`. CSV, TSV and XLSX (`sheet` picks a worksheet).
+/// `db_import_csv({ grantId, target: { databaseId, mapping, matchBy? } | { workspaceId, parentId, title }, onEvent })` (job)
+/// ⇒ `{ databaseId, inserted, updated, unchanged, importId, warnings }`. CSV, TSV and XLSX (`sheet` picks a worksheet).
 #[tauri::command]
 pub async fn db_import_csv(
     webview: Webview,
@@ -951,8 +1011,10 @@ pub async fn db_import_csv(
         TableTarget::Existing {
             database_id,
             mapping,
+            match_by,
         } => {
             validate::id("target.databaseId", database_id)?;
+            validate::opt_id("target.matchBy", match_by.as_deref())?;
             validate::list_len("target.mapping", mapping.len(), 1_000)?;
             for (k, v) in mapping {
                 validate::bounded("target.mapping", k, validate::MAX_TITLE)?;

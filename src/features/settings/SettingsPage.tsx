@@ -1,11 +1,11 @@
 /**
  * Settings (1.0 brief §2.4): a large dialog over the app (about 960×680) with its own short list on the left, so
  * there is never a second navigation rail beside the sidebar. Five sections (General, Appearance, Privacy & security,
- * Backups & data, Connections), each ending in one "More options" disclosure, and About at the foot of the list.
+ * Backups & data, Connections), each ending in one "More options" line whose rows open in place, and About at the foot of the list.
  *
  * `#/settings/<section>[:<anchor>]` opens it (routes.tsx keeps the page you came from behind it). Old section ids
- * resolve through `meta.SECTION_ALIASES`; an anchor inside More options opens the disclosure, then scrolls to the row
- * and flashes it. Rows that come with encryption land on the Encryption status on an unencrypted workspace; rows
+ * resolve through `meta.SECTION_ALIASES`; an anchor inside More options opens it and the fold it is in, then scrolls
+ * to the row and flashes it. Rows that come with encryption land on the Encryption status on an unencrypted workspace; rows
  * shown only sometimes land on their `fallback`. Closing goes back to where you were.
  *
  * Toasts sit outside the dialog: pressing one (its action, its close button) must not count as a click outside, so
@@ -13,9 +13,10 @@
  * Settings itself.
  */
 import { Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import { navigate, useRoute } from "@/app/router";
 import { cn } from "@/lib/cn";
+import { isMac } from "@/lib/platform";
 import { useSettings } from "@/stores/settings";
 import { useUi } from "@/stores/ui";
 import { useVault } from "@/stores/vault";
@@ -23,7 +24,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Skeleton } from "@/ui/Skeleton";
 import { fuzzyAny } from "@/features/search/fuzzy";
 import { closeSettings } from "./close";
-import { landingFor, resolveTarget, SECTIONS, SETTING_ENTRIES, type SectionId } from "./meta";
+import { landingFor, placeOf, resolveTarget, SECTIONS, SETTING_ENTRIES, type SectionId } from "./meta";
 import { useSettingsUi } from "./parts";
 import { ReauthHost } from "./reauth";
 import { AboutSection } from "./sections/About";
@@ -53,6 +54,9 @@ const FOOT = SECTIONS.filter((s) => s.foot);
 function flash(anchor: string): boolean {
   const el = document.querySelector<HTMLElement>(`.st-pane [data-setting="${CSS.escape(anchor)}"]`);
   if (!el) return false;
+  // Still opening: More options and a fold grow from nothing in 160ms, and a row in them has no place to scroll to before that.
+  for (let box = el.closest<HTMLElement>(".emp-collapse"); box; box = box.parentElement?.closest<HTMLElement>(".emp-collapse") ?? null)
+    if (box.clientHeight < (box.firstElementChild?.scrollHeight ?? 0) - 1) return false;
   // A programmatic jump scrolls at once (brief §4: scrolling is instant), then the row holds its highlight for 900ms and
   // fades it out over 240ms (settings.css .is-flash).
   el.scrollIntoView({ block: "center", behavior: "auto" });
@@ -83,8 +87,8 @@ export default function SettingsPage({ section }: SettingsPageProps) {
 
   useEffect(() => {
     if (!useSettings.getState().vault) void useSettings.getState().load().catch(() => undefined);
-    // More options start closed each time Settings opens.
-    return () => useSettingsUi.setState({ more: {} });
+    // More options and folds start closed each time Settings opens.
+    return () => useSettingsUi.setState({ more: {}, folds: {} });
   }, []);
 
   // `#/settings/shortcuts` and friends: shortcuts live in the Ctrl+/ overlay.
@@ -98,13 +102,16 @@ export default function SettingsPage({ section }: SettingsPageProps) {
   // A row this workspace doesn't show lands on the one that stands in for it.
   useEffect(() => {
     if (!mine || !target.anchor || !loaded) return;
-    const land = target.entry ? landingFor(target.entry, encrypted) : { anchor: target.anchor, more: target.more };
+    const land = target.entry ? landingFor(target.entry, encrypted) : { anchor: target.anchor, more: target.more, fold: target.fold };
     if (land.more) useSettingsUi.getState().setMore(active, true);
+    if (land.fold) useSettingsUi.getState().setFold(land.fold, true);
+    const fallback = target.entry?.fallback;
     let tries = 0;
     let timer = 0;
     const tick = () => {
-      if (flash(land.anchor) || ++tries > 25) {
-        if (tries > 25 && target.entry?.fallback) flash(target.entry.fallback);
+      tries += 1;
+      // A row that is there only sometimes gets 300ms to show, then the one that stands in for it is lit instead.
+      if (flash(land.anchor) || (fallback && tries > 5 && flash(fallback)) || tries > 25) {
         // Drop the anchor from the URL once shown (keeps back/forward clean).
         navigate({ t: "settings", section: active }, { replace: true });
         return;
@@ -113,7 +120,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     };
     timer = window.setTimeout(tick, 80);
     return () => window.clearTimeout(timer);
-  }, [mine, target.anchor, target.more, target.entry, active, loaded, encrypted]);
+  }, [mine, target.anchor, target.more, target.fold, target.entry, active, loaded, encrypted]);
 
   // A new section starts at the top.
   useEffect(() => {
@@ -130,7 +137,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
       ...SETTING_ENTRIES.map((e) => ({
         key: `${e.section}:${e.id}`,
         title: e.title,
-        sub: e.needs === "encryption" && !encrypted ? `${title(e.section)} · comes with encryption` : e.more ? `${title(e.section)} · More options` : title(e.section),
+        sub: e.needs === "encryption" && !encrypted ? `${title(e.section)}, comes with encryption` : placeOf(e),
         r: fuzzyAny(query, e.title, e.keywords ?? []),
       })),
     ]
@@ -148,6 +155,34 @@ export default function SettingsPage({ section }: SettingsPageProps) {
   };
   const View = VIEWS[active];
 
+  // The list is where the keyboard is when Settings opens: Up and Down move through the sections, a letter starts a search
+  // with that letter, and Cmd/Ctrl+F goes to the search field from anywhere in the dialog.
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.nativeEvent.isComposing) return;
+    const el = e.target as HTMLElement;
+    // A step's own dialog (a password, a restore) sits over Settings: its keys are its own.
+    if (!e.currentTarget.contains(el)) return;
+    const field = e.currentTarget.querySelector<HTMLInputElement>(".st-search input");
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    if (mod && !e.altKey && !e.shiftKey && e.code === "KeyF") {
+      e.preventDefault();
+      field?.focus();
+      field?.select();
+      return;
+    }
+    const item = el.closest<HTMLElement>("[data-section-link]");
+    if (!item || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const items = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-section-link]")];
+      const next = items[items.indexOf(item) + (e.key === "ArrowDown" ? 1 : -1)];
+      if (next) {
+        next.focus();
+        go(next.dataset.sectionLink ?? "general");
+      }
+    } else if (e.key.length === 1 && /\S/.test(e.key)) field?.focus(); // the letter itself lands in the field
+  };
+
   return (
     <Dialog
       open
@@ -160,11 +195,8 @@ export default function SettingsPage({ section }: SettingsPageProps) {
       className="st-dialog"
       bodyClassName="st-dialog-body"
     >
-      <div className="st-shell" data-section={active}>
+      <div className="st-shell" data-section={active} onKeyDown={onKeyDown}>
         <nav className="st-side" aria-label="Settings sections">
-          <div className="st-side-title" aria-hidden>
-            Settings
-          </div>
           <SettingsSearch q={q} onChange={setQ} onPick={pick} first={results?.[0]?.key} />
           {results ? (
             <SearchResults results={results} q={q} onPick={pick} />
@@ -195,7 +227,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
 function NavItem({ id, title, icon: Icon, on, onPick }: { id: SectionId; title: string; icon: (typeof SECTIONS)[number]["icon"]; on: boolean; onPick: (id: string) => void }) {
   return (
     <li>
-      <button type="button" className={cn("st-nav-item", on && "is-active")} aria-current={on ? "page" : undefined} data-section-link={id} onClick={() => onPick(id)}>
+      <button type="button" className={cn("st-nav-item", on && "is-active")} aria-current={on ? "page" : undefined} data-autofocus={on ? "" : undefined} data-section-link={id} onClick={() => onPick(id)}>
         <Icon size={16} strokeWidth={1.75} aria-hidden />
         <span className="min-w-0 flex-1 truncate">{title}</span>
       </button>
@@ -221,7 +253,6 @@ function SettingsSearch({ q, onChange, onPick, first }: { q: string; onChange: (
         placeholder="Search settings"
         aria-label="Search settings"
         spellCheck={false}
-        data-autofocus=""
         onKeyDown={(e) => {
           if (e.key === "Escape" && q) {
             e.stopPropagation();
@@ -260,10 +291,10 @@ function SearchResults({ results, q, onPick }: { results: SearchHit[]; q: string
 
 function SectionSkeleton() {
   return (
-    <div className="flex flex-col gap-5" role="status" aria-label="Loading settings">
-      <Skeleton width={200} height={24} radius={8} />
-      {Array.from({ length: 3 }, (_, i) => (
-        <Skeleton key={i} height={112} radius={12} />
+    <div className="st-skeleton" role="status" aria-label="Loading settings">
+      <Skeleton width={160} height={24} />
+      {Array.from({ length: 4 }, (_, i) => (
+        <Skeleton key={i} height={20} />
       ))}
     </div>
   );

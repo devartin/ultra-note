@@ -82,25 +82,23 @@ export function computeChecklist(status: VaultStatus | null, vault: VaultSetting
     { id: "encryption", title: "Encryption", detail: enc ? "On. Everything you write is encrypted on this computer." : "Off. Your workspace is stored as plain files on this computer.", done: enc },
     { id: "recovery", title: "Recovery key", detail: !enc ? "Comes with encryption." : status?.recoveryConfirmed ? "Confirmed. You proved you saved your 24 words." : "Not confirmed yet.", done: enc && !!status?.recoveryConfirmed, needsEncryption: true },
     { id: "autolock", title: "Lock when idle", detail: !enc ? "Locking comes with encryption." : idle === null ? "Never locks when idle." : `Locks after ${idleLabel(idle)} without input.`, done: enc && idle !== null && idle <= 15, needsEncryption: true },
-    { id: "backups", title: "Automatic backups", detail: !automatic ? (snap && !snap.encrypted && !snap.backupPasswordSet ? "Off. Set a backup password to turn them on." : "Off.") : recent ? "On. The latest is less than 2 days old." : last ? "On. The latest is more than 2 days old." : "On. The first one is taken within a day.", done: automatic && recent },
+    { id: "backups", title: "Automatic backups", detail: !automatic ? "Off." : recent ? "On. The latest is less than 2 days old." : last ? "On. The latest is more than 2 days old." : "On. The first one is taken within a day.", done: automatic && recent },
     { id: "integrity", title: "Integrity check", detail: status?.integrity === "ok" ? "Passed. Nothing changed outside Ultranote." : status?.integrity === "warning" ? "Something changed outside Ultranote." : "Not run yet.", done: status?.integrity === "ok" },
     { id: "clipboard", title: "Copied secrets", detail: `Cleared from the clipboard after ${clip >= 60 ? `${clip / 60} min` : `${clip} s`}.`, done: clip <= 30 },
-    { id: "keys", title: "API keys", detail: enc ? "Sealed with your workspace key." : status?.keychainAvailable ? "Protected by this computer’s keychain." : "Obfuscated, not protected. Encryption protects them.", done: enc || !!status?.keychainAvailable },
-    { id: "fde", title: "Full-disk encryption", detail: fde ? "You confirmed it is on for this computer." : "Covers the details Ultranote can’t hide (see below).", done: fde },
+    { id: "keys", title: "API keys", detail: enc ? "Sealed with your workspace key." : status?.keychainAvailable ? "Protected by this computer’s keychain." : "Scrambled, not protected. Encryption protects them.", done: enc || !!status?.keychainAvailable },
+    { id: "fde", title: "Full-disk encryption", detail: fde ? "You confirmed it is on for this computer." : "Covers the details Ultranote can’t hide.", done: fde },
   ];
 }
 
 /**
  * How the keys these connections use are kept, in the words of the security checklist (security/score.ts "API keys"):
  * sealed with the workspace key and usable only while unlocked when encryption is on; otherwise the device key in this
- * computer's keychain, or only obfuscated when there is no keychain. A workspace without encryption never locks.
+ * computer's keychain, or only scrambled when there is no keychain. A workspace without encryption never locks.
  */
 export function connectionsLine(status: { encrypted: boolean; keychainAvailable: boolean } | null | undefined): string {
-  if (!status) return "Optional.";
-  if (status.encrypted) return "Optional. They work only while Ultranote is unlocked, and keys are stored encrypted.";
-  return status.keychainAvailable
-    ? "Optional. Keys are protected by this computer’s keychain."
-    : "Optional. Keys are obfuscated, not protected. Turn on encryption in Privacy & security to protect them.";
+  if (!status) return "";
+  if (status.encrypted) return "Keys are stored encrypted and work only while Ultranote is unlocked.";
+  return status.keychainAvailable ? "Keys are protected by this computer’s keychain." : "Saved keys are scrambled, not protected. Turn on encryption in Privacy & security to protect them.";
 }
 
 export function useChecklist(): CheckItem[] | null {

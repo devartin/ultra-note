@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
-use tauri_plugin_notification::NotificationExt;
 
 use crate::events::{self, ReminderDue};
 use crate::state::AppState;
@@ -32,6 +31,17 @@ pub fn stuck_gap(streak: u32) -> Duration {
     MIN_GAP
         .saturating_mul(1u32 << streak.saturating_sub(1).min(16))
         .min(MAX_SLEEP_UNLOCKED)
+}
+
+/// The page is there to show a reminder: it has opened a workspace since the app started. One that came due while the app
+/// was closed would otherwise fire before anybody listens, and its message would be lost.
+static LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// The page opened a workspace (`workspace_open`): what came due while the app was closed is told now.
+pub fn page_is_open() {
+    if !LISTENING.swap(true, Ordering::SeqCst) {
+        wake();
+    }
 }
 
 /// Wakes the ticker before its deadline: an unlock, a focus change, a written reminder or auto-lock setting.
@@ -166,7 +176,16 @@ pub fn start(app: AppHandle) {
 fn next_deadline(state: &AppState, ticked: Option<Ticked>) -> Option<Instant> {
     let now = Instant::now();
     let Ok(store) = state.session_quiet() else {
-        return Some(now + MAX_SLEEP_LOCKED);
+        #[cfg_attr(mobile, allow(unused_mut))]
+        let mut next = now + MAX_SLEEP_LOCKED;
+        #[cfg(desktop)]
+        if let Some(store) = state.store_opt()
+            && let Some(at) = locked::next_at(&store)
+        {
+            let wait = u64::try_from(at.saturating_sub(store.now())).unwrap_or(0);
+            next = next.min(now + Duration::from_millis(wait));
+        }
+        return Some(next);
     };
     let mut next = now + MAX_SLEEP_UNLOCKED;
     if store.is_encrypted().unwrap_or(false)
@@ -203,8 +222,27 @@ struct Ticked {
 
 /// Fires due reminders; `None` while locked or when the tick failed.
 fn fire_reminders(app: &AppHandle, state: &AppState) -> Option<Ticked> {
-    let store = state.store_opt().filter(emp_store::Store::is_unlocked)?;
+    // Firing marks a reminder as shown. On a phone the page may be hidden, or behind the cover and about to be
+    // replaced by the lock screen; `lifecycle` wakes the ticker once it can be seen.
+    #[cfg(mobile)]
+    if !crate::lifecycle::page_visible() {
+        return None;
+    }
+    let store = state.store_opt()?;
+    if !store.is_unlocked() {
+        #[cfg(desktop)]
+        if locked::due(&store) {
+            show(app, "You have a reminder", "Unlock Ultranote to see it.");
+        }
+        return None;
+    }
     let at = store.now();
+    if !LISTENING.load(Ordering::SeqCst) {
+        // Nothing fired and nothing to wake for: opening the page does.
+        return Some(Ticked { at, fired: 0 });
+    }
+    #[cfg(desktop)]
+    let already_told = locked::unlocked(at);
     let fired = match emp_store::Scheduler::new(store).tick() {
         Ok(f) => f,
         Err(e) => {
@@ -224,22 +262,90 @@ fn fire_reminders(app: &AppHandle, state: &AppState) -> Option<Ticked> {
                 text: f.reminder.text.clone(),
             },
         );
-        let title = if f.missed {
-            "Missed reminder"
-        } else {
-            "Reminder"
-        };
-        if let Err(e) = app
-            .notification()
-            .builder()
-            .title(title)
-            .body(f.reminder.text)
-            .show()
-        {
-            tracing::debug!(error = %e, "notification failed");
+        // The page shows every one; the system notification is not repeated for one announced while locked.
+        #[cfg(desktop)]
+        if !already_told.is_some_and(|until| f.reminder.fire_at <= until) {
+            notify(app, f);
         }
     }
+    // A repeating reminder that just fired has a next time.
+    #[cfg(mobile)]
+    if ticked.fired > 0 {
+        crate::lifecycle::refresh_reminders(app);
+    }
     Some(ticked)
+}
+
+/// The system notification of a reminder that fired. (On a phone the app only ticks while it is on screen, where the
+/// `reminder:due` toast shows it; iOS shows the ones planned by [`crate::lifecycle`] the rest of the time.)
+#[cfg(desktop)]
+fn notify(app: &AppHandle, f: emp_store::life::scheduler::Fired) {
+    let what = if f.missed {
+        "Missed reminder"
+    } else {
+        "Reminder"
+    };
+    // What it is about comes first: the bold line is the one people read. (A click opens the app, not the thing itself:
+    // the plugin reports clicks on a Mac only by asking ten times a second for as long as the notification is there.)
+    match f.reminder.text.trim() {
+        "" => show(app, what, ""),
+        text => show(app, text, what),
+    }
+}
+
+#[cfg(desktop)]
+fn show(app: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        tracing::warn!(error = %e, "notification failed");
+    }
+}
+
+/// Reminders while the workspace is locked (it locks itself after 15 minutes by default, so this is most of them for
+/// anyone with a password). Their text is encrypted, their time is not: the person is told that one is due, once per
+/// time, and the reminder itself fires as usual after the unlock.
+#[cfg(desktop)]
+mod locked {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use emp_store::Store;
+
+    /// Reminders due up to this time have been announced; `0` before the first look at a locked workspace.
+    static ANNOUNCED_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+    /// Looks for a reminder that has come due since the last look. The first look only starts the clock: what was due
+    /// before the lock (or while the app was closed) shows after the unlock.
+    pub(super) fn due(store: &Store) -> bool {
+        due_since(&ANNOUNCED_UNTIL, store)
+    }
+
+    pub(super) fn due_since(mark: &AtomicI64, store: &Store) -> bool {
+        let now = store.now();
+        let since = mark.load(Ordering::SeqCst);
+        if since == 0 {
+            mark.store(now, Ordering::SeqCst);
+            return false;
+        }
+        match store.reminder_next_after(since) {
+            Ok(Some(at)) if at <= now => {
+                mark.store(now, Ordering::SeqCst);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// When to look again.
+    pub(super) fn next_at(store: &Store) -> Option<i64> {
+        let since = ANNOUNCED_UNTIL.load(Ordering::SeqCst).max(1);
+        store.reminder_next_after(since).ok().flatten()
+    }
+
+    /// The workspace is open: returns the time up to which reminders were announced while it was locked, and forgets
+    /// it. (`None`: nothing was looked at.)
+    pub(super) fn unlocked(_now: i64) -> Option<i64> {
+        Some(ANNOUNCED_UNTIL.swap(0, Ordering::SeqCst)).filter(|t| *t > 0)
+    }
 }
 
 fn persist_net_log(state: &AppState, last_generation: u64) -> u64 {
@@ -308,6 +414,19 @@ pub fn snapshot_on_quit(state: &AppState) {
     }
 }
 
+/// A phone app is leaving the screen, and may never run again: what the desktop leaves to the ticker and to quitting.
+/// Blocking, a few seconds at most.
+#[cfg(mobile)]
+pub fn on_leaving(state: &AppState) {
+    let Ok(store) = state.session_quiet() else {
+        return;
+    };
+    state.persist_net_log(&store);
+    state.persist_remembered_hosts(&store);
+    maybe_snapshot(state);
+    let _ = store.optimize_db();
+}
+
 /// Writes the automatic monthly net-worth snapshot rows (once per month per Money HQ instance).
 fn networth_snapshots(state: &AppState) {
     let Ok(store) = state.session_quiet() else {
@@ -356,6 +475,81 @@ pub fn on_focus_regained(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reported as "reminders never fire while locked": one that comes due then is announced once, without its text.
+    #[test]
+    fn a_reminder_due_while_locked_is_announced_once() {
+        use emp_store::repo::reminders::{ReminderTarget, ReminderUpsert};
+        struct At(std::sync::Arc<std::sync::atomic::AtomicI64>);
+        impl emp_store::Clock for At {
+            fn now_ms(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+        let t0 = 1_790_000_000_000;
+        let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(t0));
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = emp_store::StoreOptions::new(dir.path().join("device.key"));
+        opts.clock = std::sync::Arc::new(At(clock.clone()));
+        opts.background_indexing = false;
+        let store = emp_store::Store::create(
+            dir.path(),
+            emp_store::CreateOptions {
+                password: Some(emp_crypto::SecretString::from(
+                    "correct horse battery staple".to_owned(),
+                )),
+                kdf: emp_crypto::KdfParams::INSECURE_TEST,
+                auto_lock: emp_store::model::AutoLock::default(),
+                workspace_name: Some("Personal".into()),
+            },
+            opts,
+        )
+        .unwrap()
+        .store;
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let page = store
+            .page_create(emp_store::model::PageCreate::new(
+                &ws,
+                None,
+                emp_store::model::PageKind::Doc,
+                "Call Ada",
+            ))
+            .unwrap()
+            .meta
+            .id;
+        for min in [1, 5] {
+            store
+                .reminder_upsert(ReminderUpsert {
+                    fire_at: t0 + min * 60_000,
+                    target_kind: ReminderTarget::Page,
+                    target_id: page.clone(),
+                    text: "Call Ada".into(),
+                    id: None,
+                    block_id: None,
+                    anchor: None,
+                    repeat: None,
+                })
+                .unwrap();
+        }
+        store.lock().unwrap();
+        let mark = std::sync::atomic::AtomicI64::new(0);
+        assert!(
+            !locked::due_since(&mark, &store),
+            "the first look starts the clock"
+        );
+        clock.store(t0 + 59_000, Ordering::SeqCst);
+        assert!(!locked::due_since(&mark, &store));
+        clock.store(t0 + 60_000, Ordering::SeqCst);
+        assert!(locked::due_since(&mark, &store));
+        clock.store(t0 + 61_000, Ordering::SeqCst);
+        assert!(!locked::due_since(&mark, &store), "once");
+        assert_eq!(
+            store.reminder_next_after(t0 + 61_000).unwrap(),
+            Some(t0 + 300_000)
+        );
+        clock.store(t0 + 300_000, Ordering::SeqCst);
+        assert!(locked::due_since(&mark, &store));
+    }
 
     #[test]
     fn snapshot_schedule() {

@@ -1,6 +1,7 @@
 /** Capture grammar (Flow r2 §2.7 table): prefix-only, reference date Thu 2026-11-26. */
 import { describe, expect, test } from "vitest";
 import type { TipTapNode } from "@/backend/types";
+import { parseNatural } from "@/lib/nlp";
 import { matchName, parseAmount, parseCapture, placeInDailyNote, resolveTaskTag, shortDay, takeBackBlock, toRrule } from "./capture";
 import { parseTypedDate } from "./dayFirst";
 
@@ -34,6 +35,15 @@ describe("parseCapture", () => {
     if (c?.kind !== "task") throw new Error(String(c?.kind));
     expect(c.title).toBe("buy milk");
     expect(c.due).toBeUndefined();
+  });
+  test("plain words ask for a task too: add task, remind me to, todo:", () => {
+    for (const q of ["add task buy milk", "add a task buy milk", "Remind me to buy milk", "todo: buy milk", "to-do: buy milk"]) {
+      const c = parseCapture(q, REF);
+      expect(c?.kind === "task" && c.title, q).toBe("buy milk");
+    }
+    // A page can be called that: without the colon it stays a search.
+    expect(parseCapture("todo list", REF)).toBeNull();
+    expect(parseCapture("remind me", REF)).toBeNull();
   });
   test("n pottery class idea → note", () => {
     expect(parseCapture("n pottery class idea", REF)).toEqual({ kind: "note", text: "pottery class idea" });
@@ -99,6 +109,78 @@ describe("parseCapture", () => {
     expect(parseCapture("-12.50 coffee", REF, { plain: true })).toMatchObject({ kind: "money", payee: "coffee" });
     expect(parseCapture("t call mum fri", REF, { plain: true })).toMatchObject({ kind: "task", title: "call mum" });
     expect(parseCapture("   ", REF, { plain: true })).toBeNull();
+  });
+
+  // The Tasks field reads a day without any prefix; Home's must not turn the same line into an undated task.
+  test.each([
+    ["call mum tomorrow at 5pm", "call mum", "2026-11-27", 17],
+    ["dentist friday 3pm", "dentist", "2026-11-27", 15],
+    ["Finish the report by Friday", "Finish the report", "2026-11-27", null],
+    ["water the plants tonight", "water the plants", "2026-11-26", 20],
+    ["renew passport next week", "renew passport", "2026-12-03", null],
+    ["check the boiler in 3 weeks", "check the boiler", "2026-12-17", null],
+    ["team lunch Dec 3", "team lunch", "2026-12-03", null],
+    ["stand-up 9:30 tomorrow.", "stand-up", "2026-11-27", 9],
+  ])("Home's plain mode reads a clear date at the end: %s", (q, title, due, hour) => {
+    const c = parseCapture(q, REF, { plain: true });
+    if (c?.kind !== "task") throw new Error(String(c?.kind));
+    expect([c.title, day(c.due), c.hasTime ? c.due?.getHours() : null]).toEqual([title, due, hour]);
+    expect(c.typed).toBe(q);
+    // "Keep as text": the whole sentence, no date.
+    expect(parseCapture(q, REF, { plain: true, dates: false })).toEqual({ kind: "task", title: q, hasTime: false, tags: [] });
+  });
+  test("Home's plain mode reads a repeat at the end", () => {
+    const rent = parseCapture("pay rent every month", REF, { plain: true });
+    if (rent?.kind !== "task") throw new Error(String(rent?.kind));
+    expect([rent.title, day(rent.due), toRrule(rent.recurrence!)]).toEqual(["pay rent", "2026-11-26", "FREQ=MONTHLY"]);
+    const gym = parseCapture("Gym every mon and wed at 6pm", REF, { plain: true });
+    if (gym?.kind !== "task") throw new Error(String(gym?.kind));
+    expect([gym.title, day(gym.due), gym.due?.getHours(), toRrule(gym.recurrence!)]).toEqual(["Gym", "2026-11-30", 18, "FREQ=WEEKLY;BYDAY=MO,WE"]);
+  });
+  test.each([
+    "buy sun cream",
+    "Task list for Monday",
+    "Plan for tomorrow",
+    "Write about Friday",
+    "Finish today's report",
+    "Watch Friday Night Lights",
+    "Reply to April",
+    "Pick up the kids at 5",
+    "Call mum tomorrow about the party",
+    "Read 20 pages #book !high",
+    "Take a walk 30 min",
+    "tomorrow",
+  ])("Home's plain mode keeps anything less clear as typed: %s", (q) => {
+    expect(parseCapture(q, REF, { plain: true })).toEqual({ kind: "task", title: q, hasTime: false, tags: [] });
+  });
+  // power-day#1 and #5: the first field a newcomer meets reads what the Tasks field reads.
+  test("Home reads the length, the priority and the tags that stand with the date", () => {
+    const c = parseCapture("Submit report friday 3pm 45 min !high #work", REF, { plain: true });
+    expect(c).toMatchObject({ kind: "task", title: "Submit report", hasTime: true, minutes: 45, priority: "high", tags: ["work"] });
+    expect(c?.kind === "task" && [day(c.due), c.due?.getHours()]).toEqual(["2026-11-27", 15]);
+    expect(parseCapture("Call Bob !high tomorrow", REF, { plain: true })).toMatchObject({ title: "Call Bob", priority: "high" });
+    // Said earlier in the sentence, it stays in the title.
+    expect(parseCapture("Plan a 30 min talk friday", REF, { plain: true })).toMatchObject({ title: "Plan a 30 min talk" });
+    expect((parseCapture("Plan a 30 min talk friday", REF, { plain: true }) as { minutes?: number }).minutes).toBeUndefined();
+  });
+  test("Home and the Tasks field agree on the day, the time and the repeat", () => {
+    for (const s of [
+      "call bob mon", "call plumber this weekend", "report due end of month", "submit report friday 3pm 45 min !high", "gym every other day at 7am until march",
+      "take pills every day for 2 weeks", "review budget last friday of every month", "team lunch first monday of the month", "pay rent every 1st", "bins every 2nd tuesday",
+      "clean gutters every 6 months", "water ferns every 3 days after completion", "birthday mum every year on 14 may", "lunch with ana fri 1pm", "renew passport in 3 months",
+      "taxes by apr 15", "stand up every mon, wed and fri at 9", "read 20 pages every evening", "submit expenses every quarter", "email sam tomorrow morning", "pay invoice next friday",
+    ]) {
+      const home = parseCapture(s, REF, { plain: true });
+      const tasks = parseNatural(s, REF);
+      expect(home, s).toMatchObject({ kind: "task", title: tasks.title, due: tasks.start, hasTime: tasks.hasTime });
+      if (home?.kind !== "task") throw new Error(s);
+      expect([home.recurrence, home.minutes, home.priority], s).toEqual([tasks.recurrence, tasks.durationMinutes, tasks.priority]);
+    }
+  });
+  test("a time that has passed today is tomorrow's", () => {
+    const c = parseCapture("t call the bank at 9am", REF);
+    if (c?.kind !== "task") throw new Error(String(c?.kind));
+    expect([c.title, day(c.due), c.due?.getHours()]).toEqual(["call the bank", "2026-11-27", 9]);
   });
 
   test("Home's plain mode leaves ordinary sentences alone: only unmistakable prefixes count", () => {

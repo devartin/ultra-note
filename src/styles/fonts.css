@@ -1,9 +1,11 @@
 /*
- * Local fonts only. latin + latin-ext subsets; total woff2 budget ≤ 450 KB:
- *   IBM Plex Sans wght latin (46 KB) + latin-ext (31 KB) + Newsreader wght normal/italic (198 KB, page font option)
- *   + JetBrains Mono (55 KB) ≈ 330 KB. (v2 shipped Inter opsz latin 73 KB + wght latin-ext 85 KB.)
- * IBM Plex Sans (OFL-1.1) is the UI face: figures are tabular by default and U+2212 is as wide as "+".
- * It uses font-display: block (UI must never reflow; index.html preloads the latin file); the rest use swap.
+ * Local fonts only, latin + latin-ext subsets, and nothing is preloaded. The interface uses the system face on macOS, iOS
+ * and Windows 11 (--font-ui in tokens.css), so a session there downloads no font at all. A browser fetches a file below
+ * only when the family is reached in a font stack and a character of its range is on the page:
+ *   IBM Plex Sans   46 KB  the interface where no system face of the stack exists (Linux, Windows 10)
+ *   Newsreader      57 KB  a document whose page font is "Serif" (italic 63 KB)
+ *   JetBrains Mono  40 KB  code
+ * latin-ext files come on top only for a character in their range. All OFL-1.1.
  */
 @font-face {
   font-family: "IBM Plex Sans Variable";

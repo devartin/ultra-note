@@ -1,10 +1,10 @@
 /**
- * Live plan preview (§6.5 right column, a recessed bay): a miniature of the hub — a raised panel that reacts to
+ * What a setup makes, behind "What gets made" on its summary: a miniature of the hub — a raised panel that reacts to
  * answers — then "What gets created": every generated item as a small skeleton slab (the plates the S6 build stage
  * drops in), grouped by kind, with a switch on each optional one so the user can opt out (an opted-out slab sinks into
  * the bay).
  */
-import { AlertTriangle, Bell, Database, Eye, FileText, LayoutDashboard, ListChecks, Repeat, Sheet as SheetIcon, Target, Wand2 } from "lucide-react";
+import { Bell, Database, Eye, FileText, LayoutDashboard, ListChecks, Repeat, Sheet as SheetIcon, Target, Wand2 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 import type { GenerationPlan, GenerationPlanItem, LifeAppManifest } from "@/backend/types";
@@ -43,7 +43,6 @@ export function PlanPreview({ manifest, plan, answers, disabled, onToggle, curre
     <div className="la-preview">
       <MiniHub manifest={manifest} answers={answers} currency={currency} plan={plan} />
       <div className="la-preview-head">
-        <span className="text-caption text-tertiary">What gets created</span>
         <AnimatePresence mode="wait" initial={false}>
           <m.span key={counts} className="la-preview-counts" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
             {counts || " "}
@@ -84,16 +83,6 @@ export function PlanPreview({ manifest, plan, answers, disabled, onToggle, curre
               </section>
             );
           })}
-          {plan.warnings.length ? (
-            <ul className="flex flex-col gap-1.5 pt-1">
-              {plan.warnings.map((w) => (
-                <li key={w} className="flex items-start gap-2 text-caption text-secondary">
-                  <AlertTriangle size={13} className="mt-px flex-none text-warning-text" aria-hidden />
-                  {w}
-                </li>
-              ))}
-            </ul>
-          ) : null}
         </div>
       )}
     </div>
@@ -298,21 +287,22 @@ function miniContent(manifest: LifeAppManifest, a: Record<string, unknown>, curr
 
 /**
  * The tabs a Spreadsheet Studio template gets, as `crates/emp-store/lifeapps/spreadsheet-studio.json` builds them:
- * its own sheets, then Output / Checks / Changelog when the "structure" answer keeps them (all of them by default).
+ * its own sheets, then Output and Checks when the "structure" answer keeps them (both by default), and Changelog when it
+ * asks for one.
  */
 function studioTabs(intent: string, structure: string[] | null): string[] {
   const own: Record<string, string[]> = {
     loan: ["Inputs", "Calculations", "Output"],
-    budget: ["Inputs", "Calculations", "Output"],
-    decision: ["Inputs", "Calculations", "Output"],
+    budget: ["Budget"],
+    decision: ["Decision", "Calculations"],
     project: ["Inputs", "Calculations"],
     timesheet: ["Inputs", "Log", "Calculations"],
     inventory: ["Items", "Calculations"],
-    split: ["Inputs", "Expenses", "Balances"],
+    split: ["Expenses"],
     compound: ["Inputs", "Calculations", "Output"],
     blank: ["Inputs", "Calculations", "Output"],
   };
   const keep = (name: string) => !structure?.length || structure.includes(name.toLowerCase());
   const base = (own[intent] ?? own.blank).filter((t) => t !== "Output" || keep("Output"));
-  return [...base, ...["Checks", "Changelog"].filter(keep)];
+  return [...base, ...(keep("Checks") ? ["Checks"] : []), ...(structure?.includes("changelog") ? ["Changelog"] : [])];
 }

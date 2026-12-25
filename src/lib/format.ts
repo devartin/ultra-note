@@ -13,6 +13,8 @@ export function setFormatLocale(next: string): void {
     new Intl.NumberFormat(next);
     locale = next;
     cache.clear();
+    symbolCache.clear();
+    symbolAfter.clear();
   } catch {
     /* invalid locale → keep previous */
   }
@@ -72,9 +74,15 @@ const UNITS: [number, string][] = [
   [1e3, "k"],
 ];
 
+/** A rounded figure with the region's decimal mark and no grouping: "12.4", "12,4" in Germany. `fixed` keeps the zeros. */
+function digitsText(n: number, digits: number, fixed = false): string {
+  // toFixed settles the rounding, so the regions agree on the digits.
+  return numberFormat({ minimumFractionDigits: fixed ? digits : 0, maximumFractionDigits: digits, useGrouping: false }).format(Number(n.toFixed(digits)));
+}
+
 /**
- * Compact formats per §13.5: `$12.4k`, `$1.2M`, `−$340`, `4.2%`.
- * - `currency` → currency symbol prefix.
+ * Compact formats per §13.5: `$12.4k`, `$1.2M`, `−$340`, `4.2%`, as the region writes them (`12,4k €` in Germany).
+ * - `currency` → currency symbol, on the region's side.
  * - `percent` → value is a fraction (0.042 → 4.2%).
  */
 export function formatCompact(
@@ -87,29 +95,37 @@ export function formatCompact(
   if (opts.percent) {
     const pct = abs * 100;
     const digits = opts.digits ?? (pct >= 100 ? 0 : 1);
-    return sign + trimZeros(pct.toFixed(digits)) + "%";
+    return sign + digitsText(pct, digits) + "%";
   }
   let body: string;
   const unit = UNITS.find(([v]) => abs >= v);
   if (unit) {
     const scaled = abs / unit[0];
     const digits = opts.digits ?? (scaled >= 100 ? 0 : 1);
-    body = trimZeros(scaled.toFixed(digits)) + unit[1];
+    body = digitsText(scaled, digits) + unit[1];
   } else {
     const digits = opts.digits ?? (abs >= 100 || Number.isInteger(abs) ? 0 : abs >= 1 ? 1 : 2);
-    body = trimZeros(abs.toFixed(digits));
+    body = digitsText(abs, digits);
   }
-  if (opts.currency) {
-    return sign + currencySymbol(opts.currency) + body;
-  }
-  return sign + body;
-}
-
-function trimZeros(s: string): string {
-  return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
+  if (!opts.currency) return sign + body;
+  const symbol = currencySymbol(opts.currency);
+  return sign + (symbolFollows(opts.currency) ? body + "\u00A0" + symbol.trim() : symbol + body);
 }
 
 const symbolCache = new Map<string, string>();
+const symbolAfter = new Map<string, boolean>();
+/** Whether the region writes the symbol after the amount ("12 €"). */
+function symbolFollows(currency: string): boolean {
+  let after = symbolAfter.get(currency);
+  if (after === undefined) {
+    const parts = numberFormat({ style: "currency", currency, currencyDisplay: "narrowSymbol" }).formatToParts(1);
+    const at = parts.findIndex((p) => p.type === "currency");
+    after = at > parts.findIndex((p) => p.type === "integer");
+    symbolAfter.set(currency, after);
+  }
+  return after;
+}
+
 export function currencySymbol(currency: string): string {
   let s = symbolCache.get(currency);
   if (s === undefined) {
@@ -130,9 +146,9 @@ export function currencySymbol(currency: string): string {
 export function formatPercent(fraction: number, opts: { digits?: number; signed?: boolean } = {}): string {
   if (!Number.isFinite(fraction)) return "—";
   const digits = opts.digits ?? 1;
-  const abs = Math.abs(fraction * 100).toFixed(digits);
-  const sign = fraction < 0 && Number(abs) !== 0 ? MINUS : opts.signed && fraction > 0 ? "+" : "";
-  return sign + abs + "%";
+  const abs = Math.abs(fraction * 100);
+  const sign = fraction < 0 && Number(abs.toFixed(digits)) !== 0 ? MINUS : opts.signed && fraction > 0 ? "+" : "";
+  return sign + digitsText(abs, digits, true) + "%";
 }
 
 /** Signed number with explicit + and U+2212. */
@@ -151,7 +167,7 @@ export function formatBytes(bytes: number): string {
     v /= 1024;
     i++;
   }
-  return (i === 0 ? v.toFixed(0) : trimZeros(v.toFixed(v >= 100 ? 0 : 1))) + " " + units[i];
+  return digitsText(v, i === 0 || v >= 100 ? 0 : 1) + " " + units[i];
 }
 
 /** "1h 05m", "45m", "12s". */

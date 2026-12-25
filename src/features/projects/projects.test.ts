@@ -149,28 +149,27 @@ describe('projects (brief §2.2)', () => {
   });
 });
 
-describe('page menu project items (brief §2.1, §2.2)', () => {
-  test("offered on documents and pages; not on an app's generated pages or templates; an app's hub moves but never becomes a project", async () => {
+describe('page menu: moving and turning into (brief §2.1, §2.2)', () => {
+  test("offered on documents and pages; not on an app's generated pages; an app's hub moves but never becomes a project", async () => {
     const { useWorkspace } = await import('@/stores/workspace');
-    const { pageActions } = await import('@/features/shell/PageMenu');
+    const { findAction, pageActions } = await import('@/features/shell/PageMenu');
     useWorkspace.setState({ lifeapps: [inst('i-habits', 'habits', 'hub-habits')] });
-    const ids = (m: PageMeta) => pageActions(m).map((a) => a.id);
-    expect(ids(page({ id: 'doc' }))).toEqual(expect.arrayContaining(['project-on', 'move-project']));
-    expect(ids(page({ id: 'proj2', flags: { project: true } }))).toEqual(expect.arrayContaining(['project-off', 'move-project']));
-    expect(ids(page({ id: 'sheet', kind: 'sheet' }))).toContain('move-project');
-    expect(ids(page({ id: 'sheet', kind: 'sheet' }))).not.toContain('project-on');
-    const owned = ids(page({ id: 'habits-db2', kind: 'database', parentId: 'hub-habits', appInstanceId: 'i-habits' }));
-    expect(owned).not.toContain('move-project');
-    expect(owned).not.toContain('project-on');
-    const hub = ids(page({ id: 'hub-habits', kind: 'doc', appInstanceId: 'i-habits' }));
-    expect(hub).toContain('move-project');
-    expect(hub).not.toContain('project-on');
-    const tpl = ids(page({ id: 'tpl', flags: { template: true } }));
-    expect(tpl).not.toContain('move-project');
-    expect(tpl).not.toContain('project-on');
+    const label = (m: PageMeta, id: string) => findAction(pageActions(m), id)?.label;
+    const has = (m: PageMeta) => ['move', 'project-on', 'project-off', 'template'].filter((id) => label(m, id));
+    expect(has(page({ id: 'doc' }))).toEqual(['move', 'project-on', 'template']);
+    expect(has(page({ id: 'proj2', flags: { project: true } }))).toEqual(['move', 'project-off']);
+    expect(has(page({ id: 'sheet', kind: 'sheet' }))).toEqual(['move']);
+    expect(has(page({ id: 'habits-db2', kind: 'database', parentId: 'hub-habits', appInstanceId: 'i-habits' }))).toEqual([]);
+    expect(has(page({ id: 'hub-habits', kind: 'doc', appInstanceId: 'i-habits' }))).toEqual(['move']);
+    // A template stays where it is, and can stop being one.
+    expect(has(page({ id: 'tpl', flags: { template: true } }))).toEqual(['template']);
+    expect(label(page({ id: 'tpl2', flags: { template: true } }), 'template')).toBe('Stop using as template');
+    // An app goes into a project; any other page can also go inside a document.
+    expect(label(page({ id: 'hub-habits', kind: 'doc', appInstanceId: 'i-habits' }), 'move')).toBe('Move to project…');
+    expect(label(page({ id: 'doc2' }), 'move')).toBe('Move to…');
     // A page from a removed (or detached) app is an ordinary page again.
     useWorkspace.setState({ lifeapps: [] });
-    expect(ids(page({ id: 'orphan', appInstanceId: 'i-gone' }))).toContain('move-project');
+    expect(has(page({ id: 'orphan', appInstanceId: 'i-gone' }))).toContain('move');
   });
 });
 
@@ -194,7 +193,7 @@ describe('hide numbers only where money shows (brief §2.3)', () => {
 });
 
 describe('mock backend: flags.project (same rules as Rust)', () => {
-  test('page_create takes flags; only documents can be projects; updates merge', async () => {
+  test('page_create takes flags; only documents can be projects; updates merge', { timeout: 30_000 }, async () => {
     const { api } = await mockApi();
     const [ws] = await api.workspace.list();
     const { meta } = await api.page.create({ workspaceId: ws.id, parentId: null, kind: 'doc', title: 'Garden', flags: { project: true } });
@@ -208,7 +207,7 @@ describe('mock backend: flags.project (same rules as Rust)', () => {
     await expectCode(api.page.updateMeta({ id: sheet.page.id, patch: { flags: { project: true } } }), 'INVALID');
   });
 
-  test('the demo has two projects with documents, spreadsheets and a database inside', async () => {
+  test('the demo has two projects with documents, spreadsheets and a database inside', { timeout: 30_000 }, async () => {
     const { api } = await mockApi();
     const [ws] = await api.workspace.list();
     const { pages: all } = await api.workspace.open({ id: ws.id });

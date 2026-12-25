@@ -85,8 +85,8 @@ export default async function run({ shots }) {
     await u.click('Suggest one');
     await u.waitText('Your new password', 5000).catch(() => failures.push('"Suggest one" did not show the suggested password'));
     const suggested = await s.exec(`return document.querySelector('.onb-suggest-value')?.textContent.trim() ?? ''`);
-    const typed = await s.exec(`return [...document.querySelectorAll('input[type=password]')].map(i=>i.value)`);
-    check(suggested.length >= 20 && typed.every((v) => v === suggested), `suggested password shown and filled (${suggested.length} chars)`);
+    const fields = await s.exec(`return document.querySelectorAll('.onb-secret input').length`);
+    check(suggested.length >= 20 && fields === 0, `the suggested password is shown whole, with nothing to type again (${suggested.length} chars, ${fields} fields)`);
     await u.shot('01-suggested');
     await u.click('Back');
     await u.waitText('Welcome to Ultranote');
@@ -193,7 +193,7 @@ export default async function run({ shots }) {
     await waitHome(s, 20000).catch(async () =>
       failures.push(`unlock after a restart did not open Home: ${await u.hash()} ${(await u.text('main').catch(() => '')).slice(0, 160).replace(/\s+/g, ' ')}`),
     );
-    await u.waitText('Getting started', 10000).catch(() => failures.push('unlock after a restart did not show Getting started on Home'));
+    await u.waitText('First steps', 10000).catch(() => failures.push('unlock after a restart did not show First steps on Home'));
     await u.shot('08-relaunch-home');
     // Recent: the document written before the locks, then Getting Started (ticked by the app, not used).
     const recent = await s.exec(`const sec=document.querySelector('.hm-page section[aria-label="Recent"]');return sec?[...sec.querySelectorAll('.hm-row')].map(r=>r.querySelector('.hm-row-title')?.textContent.trim()+' | '+r.querySelector('.hm-row-meta')?.textContent.trim()):[]`);

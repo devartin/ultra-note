@@ -20,6 +20,9 @@
 //   tune up      reaches its review and applies
 //   checklist    exporting a spreadsheet to Excel ticks Studio's "Export to Excel" step
 //
+// NOT RUN since the 1.0 template change (budget, decision and split on one sheet, amounts in the workspace's currency): the
+// sheet names and figures below were updated on a Mac, where this spec cannot run.
+//
 // Needs xdotool for the save dialog. Port from E2E_PORT (default 5200).
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,8 +31,8 @@ import { fileURLToPath } from 'node:url';
 import { desktopSession, sleep } from '../lib/wd.mjs';
 import { ui } from '../lib/ui.mjs';
 import { endSession, onboardPlain, waitBoot } from '../lib/flows.mjs';
-import { setWindowSize } from '../lib/shell.mjs';
-import { cells, cell, grab, gtkFile, headerMenu, input, put, style, toSheet, type } from './sheets-grid.mjs';
+import { openTuneUp, setWindowSize } from '../lib/shell.mjs';
+import { cells, cell, grab, gtkFile, MORE, toolMenu, input, put, style, toSheet, type } from './sheets-grid.mjs';
 
 export const name = 'sheets-studio';
 const here = dirname(fileURLToPath(import.meta.url));
@@ -148,15 +151,15 @@ export default async function run({ shots }) {
       // The answers sit next to the inputs (SH-N04).
       await toSheet(s, 'Inputs');
       const answers = await cells(s, 'D5:E8');
-      expect(answers[0][0] === 'Payment per period' && answers[0][1] === '1,580.17' && answers[2][1] === payoff, `answers beside the inputs (payoff ${payoff}): ${JSON.stringify(answers)}`);
+      expect(answers[0][0] === 'Payment per period' && answers[0][1] === '$1,580.17' && answers[2][1] === payoff, `answers beside the inputs (payoff ${payoff}): ${JSON.stringify(answers)}`);
       const start = await cell(s, 'B9');
       expect(start === shown('2027-01-01'), `the start date reads ${start}, not ${shown('2027-01-01')} (no ISO dates)`);
-      const num = (v) => Number(String(v).replace(/,/g, ''));
+      const num = (v) => Number(String(v).replace(/[$,]/g, ''));
       const interest0 = num(answers[1][1]);
-      expect(answers[3][0] === 'Interest saved by paying extra' && answers[3][1] === '0.00', `interest saved with no extra: ${JSON.stringify(answers[3])}`);
+      expect(answers[3][0] === 'Interest saved by paying extra' && answers[3][1] === '$0.00', `interest saved with no extra: ${JSON.stringify(answers[3])}`);
       await toSheet(s, 'Calculations');
       const c = (await cells(s, 'B2:B5')).map((r) => r[0]);
-      expect(c[0] === '1,580.17' && c[2] === '360' && c[3] === payoff, `loan with no extra: ${c.join(' | ')}`);
+      expect(c[0] === '$1,580.17' && c[2] === '360' && c[3] === payoff, `loan with no extra: ${c.join(' | ')}`);
       await toSheet(s, 'Inputs');
       await put(s, 'B8', '200');
       await toSheet(s, 'Calculations');
@@ -167,7 +170,7 @@ export default async function run({ shots }) {
       await toSheet(s, 'Inputs');
       const extra = await cells(s, 'E5:E8');
       const [pay, interest, paidOff, saved] = extra.map((r) => r[0]);
-      expect(pay === '1,780.17', `payment with an extra 200: ${pay}`);
+      expect(pay === '$1,780.17', `payment with an extra 200: ${pay}`);
       expect(num(interest) < interest0 - 50000 && Math.abs(num(interest) + num(saved) - interest0) < 0.02, `interest ${interest} + saved ${saved} against ${interest0}`);
       expect(!!isoOf(paidOff) && isoOf(paidOff) < '2056-12-01', `paid off by ${paidOff}`);
       await toSheet(s, 'Calculations');
@@ -176,7 +179,8 @@ export default async function run({ shots }) {
       expect((await input(s, 'K1')) === '=B4' && !(await s.exec('return !!window.__ctrl.edit')), `=B4 became ${await input(s, 'K1')}`);
       await type(s, 'K2', '=Rate');
       expect((await input(s, 'K2')) === '=Rate', `=Rate became ${await input(s, 'K2')}`);
-      expect((await cell(s, 'K2')) === '0.065', `=Rate shows ${await cell(s, 'K2')}`);
+      // A formula takes the format of the cell it reads.
+      expect((await cell(s, 'K2')) === '6.50%', `=Rate shows ${await cell(s, 'K2')}`);
     });
 
     await step('checks', async () => {
@@ -199,36 +203,33 @@ export default async function run({ shots }) {
       expect(t?.checks === 'pass', 'the Checks tab did not turn back to passing');
     });
 
+    // 1.0: the ranking and the winner stand beside the scores, on the first sheet.
     await step('decision', async () => {
       await template('Decision');
-      await toSheet(s, 'Calculations');
-      const ranks = (await cells(s, 'C2:C4')).map((r) => r[0]).sort().join(',');
+      await toSheet(s, 'Decision');
+      const ranks = (await cells(s, 'G7:G9')).map((r) => r[0]).sort().join(',');
       expect(ranks === '1,2,3', `sample ranks ${ranks}`);
-      await toSheet(s, 'Output');
-      expect((await cell(s, 'A2')) === 'Option B', `best option ${await cell(s, 'A2')}`);
-      await toSheet(s, 'Inputs');
+      expect((await cell(s, 'B11')) === 'Option B', `best option ${await cell(s, 'B11')}`);
       await put(s, 'D9', '8');
-      await toSheet(s, 'Output');
       await sleep(800);
-      expect((await cell(s, 'A2')) === 'Tie: Option B and Option C', `a tie reads "${await cell(s, 'A2')}"`);
+      expect((await cell(s, 'B11')) === 'Tie: Option B and Option C', `a tie reads "${await cell(s, 'B11')}"`);
     });
 
+    // 1.0: the expenses and the balances are on one sheet.
     await step('split', async () => {
       await template('Split');
       await toSheet(s, 'Expenses');
-      await put(s, 'A5', '2026-11-23');
-      await put(s, 'B5', 'Hotel');
-      await put(s, 'C5', 'Cy');
-      await put(s, 'D5', '300');
-      await toSheet(s, 'Inputs');
-      await put(s, 'A7', 'Dee');
-      await toSheet(s, 'Balances');
+      await put(s, 'A8', '2026-11-23');
+      await put(s, 'B8', 'Hotel');
+      await put(s, 'C8', 'Cy');
+      await put(s, 'D8', '300');
+      await put(s, 'F8', 'Dee');
       await sleep(800);
-      const b = await cells(s, 'A2:B5');
+      const b = await cells(s, 'F5:H8');
       expect(b.map((r) => r[0]).join(',') === 'Ana,Ben,Cy,Dee', `people ${b.map((r) => r[0]).join(',')}`);
-      const net = b.reduce((a, r) => a + Number(String(r[1]).replace(/,/g, '')), 0);
+      const net = b.reduce((a, r) => a + Number(String(r[2]).replace(/[$,]/g, '')), 0);
       expect(Math.abs(net) < 0.01, `balances net to ${net}`);
-      expect(b[3][1] === '-123.75', `Dee's share of 495 is −123.75, shows ${b[3][1]}`);
+      expect(b[3][2] === '-$123.75', `Dee's share of 495 is −123.75, shows ${b[3][2]}`);
     });
 
     await step('inventory', async () => {
@@ -238,7 +239,7 @@ export default async function run({ shots }) {
       await put(s, 'B6', '1');
       await put(s, 'C6', '3');
       await put(s, 'D6', '2');
-      expect((await cell(s, 'E6')) === '3.00' || (await cell(s, 'E6')) === '3', `new item value ${await cell(s, 'E6')}`);
+      expect((await cell(s, 'E6')) === '$3.00', `new item value ${await cell(s, 'E6')}`);
       await toSheet(s, 'Calculations');
       await sleep(800);
       const calc = await cells(s, 'A1:B7');
@@ -271,8 +272,8 @@ export default async function run({ shots }) {
 
     await step('tune up', async () => {
       await openStudio();
-      await s.exec(`const b=[...document.querySelectorAll('main button')].find(b=>b.textContent.trim()==='Tune up');b&&b.click()`);
-      await u.waitText('Spreadsheet structure', 10000);
+      await openTuneUp(s);
+      await u.waitText('Sheets in each template', 10000);
       let applied = false;
       for (let i = 0; i < 5 && !applied; i++) {
         applied = await s.exec(`const b=[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.trim().startsWith('Apply tune-up'));if(!b)return false;b.click();return true`);
@@ -291,16 +292,17 @@ export default async function run({ shots }) {
       expect(inst.checklist.find((c) => c.id === 'export')?.done === false, 'Export to Excel was ticked before any export');
       await template('Budget');
       const xl = join(files, 'budget.xlsx');
-      await headerMenu(s, port, 'Export', 'Excel workbook');
+      await toolMenu(s, port, MORE, 'Export as Excel');
       await gtkFile(s, xl, { save: true });
       await u.waitText('Export complete', 15000);
       expect(existsSync(xl), 'the export wrote no file');
       await sleep(1500);
       inst = (await inv('lifeapp_instances', { workspaceId: ws })).find((i) => i.appId === 'spreadsheet-studio');
       expect(inst.checklist.find((c) => c.id === 'export')?.done === true, 'Export to Excel was not ticked by an export');
-      // The template's changelog carries the 1.0 name.
-      await toSheet(s, 'Changelog');
-      expect((await cell(s, 'C2')) === 'Ultranote', `changelog author ${await cell(s, 'C2')}`);
+      // The budget is one sheet; a changelog comes only when the structure asks for one.
+      expect(!(await tabs()).some((x) => x.name.startsWith('Changelog')), 'the budget has a Changelog nobody asked for');
+      await toSheet(s, 'Budget');
+      expect((await cell(s, 'C5')) === '$800.00', `left to assign ${await cell(s, 'C5')}`);
     });
 
     await step('dates follow the date format setting', async () => {

@@ -89,7 +89,7 @@ export function countryName(code: string | undefined): string {
   const c = code?.trim().toUpperCase() ?? "";
   if (!/^[A-Z]{2}$/.test(c) || c === "ZZ") return "";
   try {
-    const name = new Intl.DisplayNames(undefined, { type: "region" }).of(c);
+    const name = new Intl.DisplayNames(["en"], { type: "region" }).of(c);
     return name && name.toUpperCase() !== c ? name : "";
   } catch {
     return "";

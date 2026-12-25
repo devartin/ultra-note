@@ -7,6 +7,8 @@ import { LayoutGrid } from "lucide-react";
 import { lazy, Suspense, useEffect, type ComponentType } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Id, PageMeta } from "@/backend/types";
+import { registerLatePreload } from "@/app/boot";
+import { entry, Waiting } from "@/app/entry";
 import { navigate, useRoute } from "@/app/router";
 import { PageIcon } from "@/features/shell/PageIcon";
 import { RouteSkeleton } from "@/features/shell/RouteSkeleton";
@@ -15,7 +17,6 @@ import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
 import { EmptyState } from "@/ui/EmptyState";
 import { useInstance } from "./data";
-import { claimHandoff, hasPendingHandoff } from "./handoff";
 import { WizardSheet } from "./WizardSheet";
 import "./lifeapps.css";
 
@@ -28,9 +29,15 @@ type Hub = ComponentType<{ instanceId: Id; tab?: string }>;
 const MoneyHQ = lazy(() => import("@/features/finance/MoneyHQ/MoneyHQ")) as unknown as Hub;
 const PortfolioDashboard = lazy(() => import("@/features/portfolio/PortfolioDashboard")) as unknown as Hub;
 const TaxHub = lazy(() => import("@/features/taxes/TaxHub")) as unknown as Hub;
-const LifeOS = lazy(() => import("./apps/LifeOS"));
-const Habits = lazy(() => import("./apps/Habits"));
-const Studio = lazy(() => import("./apps/Studio"));
+/** This feature's own hubs: no `lazy()`, which would hold a first visit's skeleton for ~300 ms (app/entry.tsx). */
+function own<P extends object>(load: () => Promise<{ default: ComponentType<P> }>): ComponentType<P> {
+  const e = entry(load);
+  registerLatePreload(e.load);
+  return e.C;
+}
+const LifeOS = own(() => import("./apps/LifeOS"));
+const Habits = own(() => import("./apps/Habits"));
+const Studio = own(() => import("./apps/Studio"));
 
 const FINANCE: Record<string, Hub> = { "money-hq": MoneyHQ, portfolio: PortfolioDashboard, "tax-organizer": TaxHub };
 
@@ -49,26 +56,6 @@ export default function AppPage({ instanceId, tab }: AppPageProps) {
   const inst = byId ?? byHub;
   const anyLoaded = useWorkspace((s) => !!s.workspace);
   const pageTitle = useTree(useShallow((s) => (route.t === "page" ? s.byId.get(route.id)?.title ?? null : null)));
-  const instId = inst?.id;
-
-  // S6 landing: once the hub has painted (its header title exists, or the hub has had a moment to render), lift the
-  // hand-off veil off this page. App headers carry no icon (DESIGN §5), so the build stage's tile fades where it is
-  // (handoff.ts flies it only into a `[data-app-tile]` anchor, when a page has one).
-  useEffect(() => {
-    if (!instId || !hasPendingHandoff(instId)) return;
-    let raf = 0;
-    const t0 = performance.now();
-    const tick = () => {
-      const ready = document.querySelector(".la-hero h1, .fh-head h1, [data-app-tile]") || performance.now() - t0 > 900;
-      if (ready) {
-        raf = requestAnimationFrame(() => claimHandoff(instId));
-        return;
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [instId]);
 
   if (!inst) {
     if (!anyLoaded) return <RouteSkeleton variant="dashboard" label="Loading app" />;
@@ -111,10 +98,13 @@ export default function AppPage({ instanceId, tab }: AppPageProps) {
       </div>
     );
 
+  const waiting = <RouteSkeleton variant={inst.appId === "life-os" || inst.appId === "habits" ? "list" : "dashboard"} label="Loading app" />;
   return (
     <>
       {/* Life OS and Habits lead with a list, so their placeholder is a list (no stat-tile shapes). */}
-      <Suspense fallback={<RouteSkeleton variant={inst.appId === "life-os" || inst.appId === "habits" ? "list" : "dashboard"} label="Loading app" />}>{body}</Suspense>
+      <Suspense fallback={waiting}>
+        <Waiting.Provider value={waiting}>{body}</Waiting.Provider>
+      </Suspense>
       <WizardSheet />
     </>
   );

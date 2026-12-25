@@ -140,8 +140,15 @@ export default async function run({ shots }) {
 
     await step('overview figures', async () => {
       await u.route(`#/app/${money}`);
-      const ms = await until((t) => t.includes('Overdrawn') || t.includes('Nothing owed'), 15000);
-      expect(Number.isFinite(ms), 'the Overview never showed its debt figure');
+      // Nobody said yet what was in the account: a first purchase asks for the balance and calls nothing overdrawn.
+      const asked = await until((t) => t.includes('Set balance') || t.includes('Overdrawn') || t.includes('Nothing owed'), 15000);
+      expect(Number.isFinite(asked), 'the Overview never showed its debt figure');
+      const before = await main();
+      expect(before.includes('Set balance') && !before.includes('Overdrawn'), `a first purchase should ask for the balance: ${before.slice(0, 400)}`);
+      // Checked against a statement, the account really is below zero.
+      await inv('finance_reconcile', { instanceId: money, accountId: checking.id, asOf: today, commit: true });
+      const ms = await until((t) => t.includes('Overdrawn'), 15000);
+      expect(Number.isFinite(ms), 'a checked account below zero should be named overdrawn');
       await sleep(1500);
       const t = await main();
       expect(t.includes('Overdrawn') && t.includes(`${checking.name} is below zero`), `an overdrawn ${checking.name} should be named as such: ${t.slice(0, 400)}`);

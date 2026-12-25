@@ -120,7 +120,7 @@ const portfolio: LifeAppManifest = {
   id: 'portfolio',
   version: '1.0.0',
   title: 'Investments',
-  tagline: 'Holdings and allocation across accounts.',
+  tagline: 'What you own and how it is doing.',
   icon: 'candlestick-chart',
   color: 'ocean',
   category: 'investing',
@@ -171,7 +171,7 @@ const taxOrganizer: LifeAppManifest = {
   id: 'tax-organizer',
   version: '1.0.0',
   title: 'Taxes',
-  tagline: 'Documents, deadlines and a running estimate.',
+  tagline: 'Documents, deadlines and what you may owe.',
   icon: 'receipt-text',
   color: 'amber',
   category: 'tax',
@@ -216,15 +216,15 @@ const taxOrganizer: LifeAppManifest = {
 // ───────────────────────────────────────────────────────────────────────────── Spreadsheet Studio (§16.5)
 
 export const SHEET_INTENTS: { value: string; label: string; description: string; icon: string }[] = [
-  { value: 'loan', label: 'Loan / mortgage calculator', description: 'PMT payment, amortization schedule, extra payments.', icon: 'landmark' },
-  { value: 'budget', label: 'Budget sheet', description: 'Transactions → SUMIFS budget vs actual.', icon: 'wallet' },
-  { value: 'decision', label: 'Decision matrix', description: 'Weighted scores, ranks and sensitivity.', icon: 'scale' },
-  { value: 'project', label: 'Project budget', description: 'Line items, estimates vs actuals, contingency.', icon: 'hammer' },
-  { value: 'timesheet', label: 'Timesheet', description: 'Hours with breaks, weekly totals and overtime.', icon: 'clock' },
-  { value: 'inventory', label: 'Inventory', description: 'Stock value and reorder alerts.', icon: 'package' },
-  { value: 'split', label: 'Split expenses', description: 'Who paid, balances and who pays whom.', icon: 'split' },
-  { value: 'compound', label: 'Savings / compound interest', description: 'FV growth with an inflation-adjusted column.', icon: 'sprout' },
-  { value: 'blank', label: 'Blank with best-practice structure', description: 'Inputs, Calculations, Output and Checks sheets.', icon: 'table-2' },
+  { value: 'loan', label: 'Loan or mortgage', description: 'Payment and what you owe', icon: 'landmark' },
+  { value: 'budget', label: 'Budget', description: 'Planned against actual', icon: 'wallet' },
+  { value: 'decision', label: 'Decision matrix', description: 'Score options, see a winner', icon: 'scale' },
+  { value: 'project', label: 'Project budget', description: 'Estimates against actuals', icon: 'hammer' },
+  { value: 'timesheet', label: 'Timesheet', description: 'Hours, breaks, overtime', icon: 'clock' },
+  { value: 'inventory', label: 'Inventory', description: 'What to reorder', icon: 'package' },
+  { value: 'split', label: 'Split expenses', description: 'Who paid, who owes', icon: 'split' },
+  { value: 'compound', label: 'Savings growth', description: 'How savings grow', icon: 'sprout' },
+  { value: 'blank', label: 'Blank with checks', description: 'Inputs, sums, answers, checks', icon: 'table-2' },
   { value: 'import', label: 'Import a file', description: 'Pick an Excel, CSV or other file once the app is set up.', icon: 'file-up' },
 ];
 
@@ -232,7 +232,7 @@ const spreadsheetStudio: LifeAppManifest = {
   id: 'spreadsheet-studio',
   version: '1.0.0',
   title: 'Spreadsheet Studio',
-  tagline: 'Calculators and trackers built on sheets.',
+  tagline: 'Ready-made sheets for loans, budgets and trips.',
   icon: 'sheet',
   color: 'iris',
   category: 'sheets',
@@ -244,7 +244,7 @@ const spreadsheetStudio: LifeAppManifest = {
       help: 'It opens as an ordinary spreadsheet under Spreadsheets. The other templates stay one click away in the app.',
     },
     {
-      id: 'structure', kind: 'multi_chips', title: 'Spreadsheet structure', quick: false, skippable: true, default: ['inputs', 'calculations', 'output', 'checks', 'changelog'],
+      id: 'structure', kind: 'multi_chips', title: 'Sheets in each template', quick: false, skippable: true, default: ['inputs', 'calculations', 'output', 'checks'],
       why: 'Separating inputs, calculations and outputs is a spreadsheet best practice: it makes models easier to check and reuse.',
       options: [
         { value: 'inputs', label: 'Inputs' }, { value: 'calculations', label: 'Calculations' }, { value: 'output', label: 'Output' }, { value: 'checks', label: 'Checks' }, { value: 'changelog', label: 'Changelog' },
@@ -279,7 +279,7 @@ const lifeOs: LifeAppManifest = {
   id: 'life-os',
   version: '1.0.0',
   title: 'Tasks',
-  tagline: 'Tasks, lists and a daily plan.',
+  tagline: 'To-dos, lists and a plan for the day.',
   icon: 'kanban',
   color: 'blue',
   category: 'planning',
@@ -306,7 +306,6 @@ const lifeOs: LifeAppManifest = {
   metrics: [
     { name: 'inbox_count', kind: 'rust', fn: 'lifeos.inbox_count', deps: ['tasks.task.status'] },
     { name: 'overdue_count', kind: 'rust', fn: 'lifeos.overdue_count', deps: ['tasks.task.due'] },
-    { name: 'today_scheduled_min', kind: 'rust', fn: 'lifeos.today_scheduled_min', deps: ['tasks.task.scheduled', 'tasks.task.estimate'] },
     { name: 'projects_without_next', kind: 'rust', fn: 'lifeos.projects_without_next', deps: ['projects'] },
     { name: 'last_review_date', kind: 'rust', fn: 'lifeos.last_review_date', deps: [] },
     { name: 'done_7d', kind: 'rust', fn: 'lifeos.done_7d', deps: ['tasks.task.completed'] },
@@ -314,7 +313,6 @@ const lifeOs: LifeAppManifest = {
   ],
   advisor: [
     { id: 'overdue-5', when: 'metrics.overdue_count > 5', severity: 'warn', title: '{{metrics.overdue_count}} overdue tasks', body: 'Reschedule or drop the ones that no longer matter.', mathMetrics: ['overdue_count'], actions: [{ label: 'Review overdue', route: 'tab:tasks' }] },
-    { id: 'overbooked', when: 'metrics.today_scheduled_min > metrics.working_min', severity: 'warn', title: 'Today is overbooked', body: 'You have scheduled {{metrics.today_scheduled_min}} minutes of tasks into {{metrics.working_min}} working minutes.', mathMetrics: ['today_scheduled_min', 'working_min'], actions: [{ label: 'Open tasks', route: 'tab:tasks' }] },
     { id: 'inbox-20', when: 'metrics.inbox_count > 20', severity: 'tip', title: '{{metrics.inbox_count}} items in Inbox', body: '', mathMetrics: ['inbox_count'], actions: [{ label: 'Process inbox', route: 'tab:tasks' }] },
     { id: 'project-no-next', when: 'metrics.projects_without_next > 0', severity: 'tip', title: '{{metrics.projects_without_next}} {{if(metrics.projects_without_next == 1, "list has", "lists have")}} no next task', body: '', mathMetrics: ['projects_without_next'], actions: [{ label: 'Open lists', route: 'tab:lists' }] },
     { id: 'review-missed', when: 'metrics.days_since_review > 8', severity: 'tip', title: 'Weekly review is due', body: 'It has been {{metrics.days_since_review}} days since your last review.', mathMetrics: ['last_review_date'], actions: [{ label: 'Start review', route: 'page:weekly' }] },
@@ -332,11 +330,11 @@ const lifeOs: LifeAppManifest = {
 // ───────────────────────────────────────────────────────────────────────────── Habits (§16.7)
 
 export const HABIT_LIBRARY: { value: string; label: string; description: string; icon: string }[] = [
-  { value: 'sleep', label: 'Sleep 7–9 h', description: 'duration · daily', icon: 'moon' },
-  { value: 'walk', label: 'Walk 8k steps', description: 'count · daily', icon: 'footprints' },
+  { value: 'sleep', label: 'Sleep 7–9 h', description: '8 h · daily', icon: 'moon' },
+  { value: 'walk', label: 'Walk 8k steps', description: '8000 steps · daily', icon: 'footprints' },
   { value: 'strength', label: 'Strength train', description: 'yes/no · 3× week', icon: 'dumbbell' },
   { value: 'water', label: 'Water', description: '8 glasses · daily', icon: 'droplet' },
-  { value: 'read', label: 'Read 20 min', description: 'duration · daily', icon: 'book-open' },
+  { value: 'read', label: 'Read 20 min', description: '20 min · daily', icon: 'book-open' },
   { value: 'meditate', label: 'Meditate', description: '10 min · daily', icon: 'flower-2' },
   { value: 'journal', label: 'Journal', description: 'yes/no · daily', icon: 'pen-line' },
   { value: 'nophone', label: 'No phone first hour', description: 'avoid · daily', icon: 'phone-off' },
@@ -351,7 +349,7 @@ const habits: LifeAppManifest = {
   id: 'habits',
   version: '1.0.0',
   title: 'Habits',
-  tagline: 'Daily habits and streaks.',
+  tagline: 'Small things to do every day, and how it goes.',
   icon: 'heart-pulse',
   color: 'ruby',
   category: 'health',
@@ -375,9 +373,9 @@ const habits: LifeAppManifest = {
     { name: 'rate_30d_avg', kind: 'rust', fn: 'habits.rate_30d_avg', deps: ['log'] },
   ],
   advisor: [
-    { id: 'dont-miss-twice', when: 'metrics.missed_yesterday > 0', severity: 'tip', title: '{{metrics.missed_yesterday_names}} missed yesterday', body: '', mathMetrics: ['missed_yesterday'], actions: [{ label: 'Check in', route: 'tab:checkin' }] },
-    { id: 'make-smaller', when: 'metrics.struggling_count > 0', severity: 'tip', title: '{{metrics.struggling_name}}: under 40% for 3 weeks', body: 'A smaller target may stick better.', mathMetrics: ['rate_30d_avg'], actions: [{ label: 'Edit habit', route: 'db:habits' }] },
-    { id: 'level-up', when: 'metrics.thriving_count > 0', severity: 'info', title: '{{metrics.thriving_name}}: 90% for 21 days', body: '', mathMetrics: ['best_streak'], actions: [{ label: 'Raise the target', route: 'db:habits' }] },
+    { id: 'dont-miss-twice', when: 'metrics.missed_yesterday > 0', severity: 'tip', title: '{{metrics.missed_yesterday_names}} missed yesterday', body: '', mathMetrics: ['missed_yesterday'], actions: [{ label: 'Check in for yesterday', route: 'tab:yesterday' }] },
+    { id: 'make-smaller', when: 'metrics.struggling_count > 0', severity: 'tip', title: '{{metrics.struggling_name}}: under 40% for 3 weeks', body: 'A smaller target may stick better.', mathMetrics: ['rate_30d_avg'], actions: [{ label: 'Edit habit', route: 'tab:habits' }] },
+    { id: 'level-up', when: 'metrics.thriving_count > 0', severity: 'info', title: '{{metrics.thriving_name}}: 90% for 21 days', body: '', mathMetrics: ['best_streak'], actions: [{ label: 'Raise the target', route: 'tab:habits' }] },
     { id: 'too-many', when: 'metrics.recent_started > 6', severity: 'tip', title: '{{metrics.recent_started}} habits started in 2 weeks', body: 'New habits stick better one at a time.', mathMetrics: ['active_count'], actions: [] },
   ],
   checklist: [

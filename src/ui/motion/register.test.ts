@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /**
- * Motion register lint (1.0 brief §4; MOT-10). Every registered animation sits inside its tier, only the three
- * signature moments are C3, the brief's numbers are the register's numbers, reduced motion is ≤ 80ms everywhere, CSS
+ * Motion register lint (1.0 brief §4; MOT-10). Every registered animation sits inside its tier, only the four
+ * signature moments (ALMANAC §8) are C3, the brief's numbers are the register's numbers, reduced motion is ≤ 80ms everywhere, CSS
  * and TS tokens agree, and — the part that keeps the app honest — every stylesheet and every TS/TSX file in src/ is
  * scanned for animation and transition durations, motion transitions, WAAPI calls, springs, staggers and
  * setTimeout-sequenced animation. A duration over the small tier (240ms) needs a `motion: <registerName>` comment on
@@ -9,7 +9,7 @@
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { cssFiles, read as readFile, tsFiles } from "../../test/guards/files";
 import { chordOf, eventChord, specChord } from "./keycaps";
 import { hoverInFindings, literalsInStylesheet, literalsInTs, ms, scanStylesheet, scanTs } from "./__tests__/motionScan";
@@ -35,7 +35,8 @@ describe("motion register", () => {
     expect(under.map(([k, e]) => `${k}.in ${e.in}ms < ${e.cls} floor ${CLASSES[e.cls].minIn}ms`)).toEqual([]);
   });
 
-  test("exactly three signature moments", () => {
+  test("exactly four signature moments: unlock, app build, reconcile and the day catching up (ALMANAC §8)", () => {
+    expect([...SIGNATURE_MOMENTS].sort()).toEqual(["dayCatchUp", "lifeAppBuild", "reconcileSuccess", "vaultUnlock"]);
     const c3 = Object.entries(REGISTER)
       .filter(([, e]) => e.cls === "C3")
       .map(([k]) => k)
@@ -43,35 +44,39 @@ describe("motion register", () => {
     expect(c3).toEqual([...SIGNATURE_MOMENTS].sort());
   });
 
-  test("the brief's §4 numbers are the register's numbers", () => {
+  test("LOOK.md §7 and the brief's §4 numbers are the register's numbers", () => {
     const want: [MotionName, "in" | "out", number][] = [
-      ["hover", "in", 100],
-      // Press states sit in the micro tier (100–160ms) with hover; the brief names no other press number.
-      ["keyPress", "in", 100],
+      // LOOK.md §7: hover appears at once and leaves in 160ms; press 90ms; menus and palette 140ms; the mark 150ms
+      ["hover", "in", 0],
+      ["hover", "out", 160],
+      ["keyPress", "in", 90],
       ["disclosureCaret", "in", 120],
       ["sectionExpand", "in", 160],
       ["sectionExpand", "out", 160],
-      ["checkboxTick", "in", 160],
+      ["checkboxTick", "in", 150],
       ["strikeThrough", "in", 160],
       ["rowInsert", "in", 160],
       ["rowRemove", "out", 160],
-      ["menuOpen", "in", 120],
-      ["tooltip", "in", 120],
-      ["tabUnderline", "in", 140],
+      ["menuOpen", "in", 140],
+      ["tooltip", "in", 140],
       ["sidebarToggle", "in", 200],
       ["sidebarToggle", "out", 200],
-      ["dialog", "in", 180],
-      ["palette", "in", 180],
+      ["dialog", "in", 140],
+      ["palette", "in", 140],
       ["toast", "in", 200],
       ["routeChange", "in", 120],
       ["skeletonSwap", "in", 120],
       ["pageMorph", "in", 200],
       ["numberRoll", "in", 200],
+      // ALMANAC §8
+      ["dayStroke", "in", 160],
+      ["tileFill", "in", 240],
+      ["dayCatchUp", "in", 600],
     ];
     const wrong = want.filter(([n, k, v]) => REGISTER[n][k] !== v).map(([n, k, v]) => `${n}.${k} is ${REGISTER[n][k]}, brief says ${v}`);
     expect(wrong).toEqual([]);
-    expect(PRESS_SCALE).toBe(0.98);
-    for (const n of ["typing", "rowSelect", "tabSwitch", "keyboardOverlay", "themeSwitch"] as const) expect(REGISTER[n].in, n).toBe(0);
+    expect(PRESS_SCALE).toBe(0.985);
+    for (const n of ["typing", "rowSelect", "tabSwitch", "segmented", "hover", "keyboardOverlay", "themeSwitch"] as const) expect(REGISTER[n].in, n).toBe(0);
   });
 
   test("reduced motion: every entry, signatures included, is instant or ≤ 80ms", () => {
@@ -103,7 +108,7 @@ describe("motion register", () => {
       ["dur-hover", REGISTER.hover.in],
       ["dur-hover-out", REGISTER.hover.out],
       ["dur-menu", REGISTER.menuOpen.in],
-      ["dur-tab", REGISTER.tabUnderline.in],
+      ["dur-tab", REGISTER.switchThumb.in],
       ["dur-caret", REGISTER.disclosureCaret.in],
       ["dur-expand", REGISTER.sectionExpand.in],
       ["dur-tick", REGISTER.checkboxTick.in],
@@ -138,7 +143,7 @@ describe("every duration in src/ is registered and inside its budget", () => {
     expect(bad).toEqual([]);
   });
 
-  test("hover fades in over --dur-hover: every :hover rule over a --dur-hover-out base sets its own in duration", () => {
+  test("hover appears over --dur-hover (0ms): every :hover rule over a --dur-hover-out base sets its own in duration", () => {
     expect(hoverInFindings(cssFiles().map((file) => ({ file, raw: read(file) })))).toEqual([]);
     // Self-check: a hover over an out-duration base is caught, directly and as a descendant reveal; one that sets the in
     // duration (or an instant reveal) is not.
@@ -267,9 +272,26 @@ describe("Kbd chips answer full chords only", () => {
     expect(eventChord(ev("k", "KeyK"))).not.toBe(specChord("mod+k"));
   });
 
-  test("the full chord matches (Ctrl on Linux / Windows is mod)", () => {
-    expect(eventChord(ev("k", "KeyK", { ctrlKey: true }))).toBe(specChord("mod+k"));
-    expect(eventChord(ev("L", "KeyL", { ctrlKey: true, shiftKey: true }))).toBe(specChord("mod+shift+l"));
+  // `mod` is ⌘ on a Mac and Ctrl elsewhere. Both are checked wherever the tests run.
+  test.each([
+    { on: "a Mac", isMac: true, mod: "metaKey", other: "ctrlKey", otherSpec: "ctrl+k" },
+    { on: "Linux / Windows", isMac: false, mod: "ctrlKey", other: "metaKey", otherSpec: null },
+  ] as const)("the full chord matches on $on", async ({ isMac, mod, other, otherSpec }) => {
+    vi.resetModules();
+    vi.doMock("@/lib/platform", () => ({ isMac }));
+    try {
+      const keys = await import("./keycaps");
+      expect(keys.eventChord(ev("k", "KeyK", { [mod]: true }))).toBe(keys.specChord("mod+k"));
+      expect(keys.eventChord(ev("L", "KeyL", { [mod]: true, shiftKey: true }))).toBe(keys.specChord("mod+shift+l"));
+      expect(keys.eventChord(ev("k", "KeyK", { [mod]: true, shiftKey: true })), "an extra modifier is another chord").not.toBe(keys.specChord("mod+k"));
+      // The other platform's key never answers a `mod` hint.
+      const chord = keys.eventChord(ev("k", "KeyK", { [other]: true }));
+      expect(chord).not.toBe(keys.specChord("mod+k"));
+      if (otherSpec) expect(chord).toBe(keys.specChord(otherSpec));
+    } finally {
+      vi.doUnmock("@/lib/platform");
+      vi.resetModules();
+    }
   });
 
   test("modifier-only presses and symbol shifts", () => {

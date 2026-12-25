@@ -19,8 +19,10 @@
  * it locked and unlocking returns to the same page.
  */
 import { api, backendMode, backendReady, errorMessage, listenMany, onBackendError } from '@/backend';
-import type { LockReason } from '@/backend/types';
+import type { LockReason, VaultStatus } from '@/backend/types';
+import { whenIdle } from '@/lib/idle';
 import { getMarks, mark } from '@/lib/perf';
+import { isPhone } from '@/lib/phone';
 import { isMac, shortcutLabel } from '@/lib/platform';
 import { flushAll } from '@/stores/flush';
 import { useNav } from '@/stores/nav';
@@ -37,7 +39,7 @@ import { installJobTracking } from '@/stores/jobs';
 import { resetMarket } from '@/stores/market';
 import { resumeSetup } from '@/features/vault/Onboarding/setup';
 import { primeFirstRun, primeHome } from '@/features/home/prime';
-import { registerAppCommands } from './commands';
+import { registerAppCommands, runCommand } from './commands';
 import { formatRoute, initialHashRoute, isContentRoute, navigate, startRouter, type AppRoute } from './router';
 import { dropFirstReads } from './firstReads';
 import { ROUTE_READY_EVENT } from './routeReady';
@@ -54,13 +56,32 @@ type Preload = () => Promise<unknown>;
 const preloads = new Set<Preload>();
 let preloaded: Promise<void> | null = null;
 
+const phases = new Map<AppPhase, Preload>();
+/** App.tsx: the code of a first screen that is not in the initial chunk; `showFor` has it in before it shows the phase. */
+export function registerPhase(phase: AppPhase, load: Preload): void {
+  phases.set(phase, load);
+}
+const phaseReady = (phase: AppPhase) => phases.get(phase)?.().catch(() => undefined);
+
+const latePreloads = new Set<Preload>();
+let lateStarted = false;
+/** What to load after the shell's own chunks, when nothing else is going on (routes.tsx: the other screens; a screen's tabs). */
+export function registerLatePreload(fn: Preload): void {
+  if (lateStarted) void whenIdle(3000).then(fn).catch(() => undefined);
+  else latePreloads.add(fn);
+}
+
 /** routes.tsx registers lazy chunk loaders (shell, editor) so they download while the KDF runs. */
 export function registerShellPreload(fn: Preload): void {
   preloads.add(fn);
 }
 
 export function preloadShell(): Promise<void> {
-  preloaded ??= Promise.allSettled(Array.from(preloads, (fn) => fn())).then(() => undefined);
+  preloaded ??= Promise.allSettled(Array.from(preloads, (fn) => fn())).then(() => {
+    // Everything else follows by itself; nobody waits for it.
+    lateStarted = true;
+    for (const fn of latePreloads) void whenIdle(3000).then(fn).catch(() => undefined);
+  });
   return preloaded;
 }
 
@@ -201,23 +222,51 @@ export async function boot(): Promise<AppPhase> {
       if (resume.route && isContentRoute(resume.route) && !pendingRoute) pendingRoute = resume.route;
       if (resume.reason) useVault.getState().markLocked(resume.reason);
     }
-    if (status.state === 'uninitialized') {
-      useNav.getState().reset({ t: 'onboarding' });
-      setPhase('onboarding');
-      void preloadShell();
-      return 'onboarding';
-    }
-    if (status.state === 'locked') {
-      useNav.getState().reset({ t: 'lock' });
-      setPhase('lock');
-      return 'lock';
-    }
-    await enterShell();
-    return 'shell';
+    return await showFor(status);
   } catch (e) {
     setPhase('error', errorMessage(e));
     return 'error';
   }
+}
+
+/** The first screen for a vault status. */
+async function showFor(status: VaultStatus): Promise<AppPhase> {
+  // A workspace that did not open is not "no workspace": Welcome would let someone start a second one over it.
+  // One without a password that is somehow still locked has no password to ask for either.
+  if (status.state === 'unavailable' || (status.state === 'locked' && !status.encrypted)) {
+    await phaseReady('unavailable');
+    setPhase('unavailable');
+    return 'unavailable';
+  }
+  if (status.state === 'uninitialized') {
+    useNav.getState().reset({ t: 'onboarding' });
+    await phaseReady('onboarding');
+    setPhase('onboarding');
+    void preloadShell();
+    return 'onboarding';
+  }
+  if (status.state === 'locked') {
+    useNav.getState().reset({ t: 'lock' });
+    setPhase('lock');
+    return 'lock';
+  }
+  await enterShell();
+  if (status.keyReplaced) {
+    notify.info('Your workspace is open again', {
+      id: 'key-replaced',
+      description: 'This computer no longer had its key, so Ultranote made a new one. Your pages are all here. Add saved API keys and connected accounts again.',
+      duration: Infinity,
+      action: { label: 'Connections', onClick: () => navigate({ t: 'settings', section: 'connections' }) },
+    });
+  }
+  return 'shell';
+}
+
+/** "Try again" on the screen of a workspace that did not open. Resolves with the screen that follows. */
+export async function retryOpen(resetKey = false): Promise<AppPhase> {
+  const status = await api.vault.openRetry({ resetKey });
+  useVault.getState().setStatus(status);
+  return showFor(status);
 }
 
 /**
@@ -230,7 +279,8 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   // Home's longest read chain (Getting started: kv, then the tour page) needs neither, so it leaves first when the
   // shell is likely to open on Home; an answer nobody takes only cost its reads (src/app/firstReads.ts).
   const homeLikely = opts.route ? opts.route.t === 'home' : !pendingRoute || pendingRoute.t === 'home';
-  const firstRun = homeLikely ? primeFirstRun() : undefined;
+  // The iPhone's Today is another screen and asks for its own; Home's reads would fetch the desktop's Money code too.
+  const firstRun = homeLikely && !isPhone ? primeFirstRun() : undefined;
   // Not the index status: asking it starts the post-unlock jobs (index build) during Home's first render. The
   // workspace opens alongside the settings rather than after them (r5-perf-unlock): neither reads the other.
   const [, , , ws] = await Promise.all([
@@ -244,7 +294,8 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   usePrivacy.getState().setHidden(!!vault?.hideNumbersOnLaunch);
 
   let route: AppRoute = opts.route ?? pendingRoute ?? { t: 'home' };
-  if (!opts.route && !pendingRoute && vault) {
+  // "Start page" is about the desktop: the iPhone opens on Today (or back where it locked).
+  if (!opts.route && !pendingRoute && vault && !isPhone) {
     if (vault.startPage === 'last' && useWorkspace.getState().lastRoute) route = useWorkspace.getState().lastRoute as AppRoute;
     else if (vault.startPage !== 'home' && vault.startPage !== 'last' && useTree.getState().byId.has(vault.startPage)) {
       route = { t: 'page', id: vault.startPage };
@@ -259,8 +310,8 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   if (ws) void resumeSetup(ws.id).catch(() => undefined);
   // A Home start paints without the editor chunk; any other start route warms it now. Home's own reads leave now,
   // while the shell renders, rather than from Home's effects after its first long frames (r5-perf-unlock).
-  if (route.t === 'home') {
-    if (ws) {
+  if (route.t === 'home' || isPhone) {
+    if (ws && !isPhone) {
       primeHome(firstRun);
       await readsLeft();
     }
@@ -277,12 +328,15 @@ export async function enterShell(opts: { route?: AppRoute } = {}): Promise<void>
   if (!shellInstalled) {
     shellInstalled = true;
     registerAppCommands();
-    installShortcuts();
+    if (!isPhone) installShortcuts();
     startRouter();
     installActivityTracking();
     installPrivacyWatchers();
-    installLockHint();
+    if (!isPhone) installLockHint();
   }
+  // "Today" follows this computer's time zone after a flight (settings/timezone.ts).
+  if (ws) void import('@/features/settings/timezone').then((m) => m.watchTimeZone()).catch(() => undefined);
+  if (!ws) await phaseReady('onboarding');
   setPhase(ws ? 'shell' : 'onboarding');
   mark('shell:ready');
 }
@@ -395,7 +449,16 @@ export function wireBackendEvents(): () => void {
         duration: Infinity,
         action: { label: 'See details', onClick: () => navigate({ t: 'settings', section: 'security:integrity' }) },
       }),
-    'clipboard:cleared': () => void notify.info('Clipboard cleared'),
+    'clipboard:cleared': () => {
+      notify.dismiss('clipboard');
+      notify.info('Clipboard cleared');
+    },
+    // The Mac's menu bar (src-tauri/src/mac_menu.rs): the same commands as the palette, and only while it can be used.
+    'menu:command': (e) => {
+      if (useVault.getState().phase === 'shell') runCommand(e.id);
+    },
+    // macOS waits for this answer before it ends the app (Cmd+Q, the Dock, logging out).
+    'app:will-quit': () => void flushAll(1400).finally(() => void api.app.flushed({}).catch(() => undefined)),
   });
   // Unlocking from the lock screen enters the shell automatically (onboarding drives its own transition).
   const offUnlock = useVault.subscribe((s, prev) => {

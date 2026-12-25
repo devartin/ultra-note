@@ -8,9 +8,9 @@ import { TextSelection } from '@tiptap/pm/state';
 import { ArrowRight, AtSign, Check, ExternalLink, FileText, Link2, Pencil, Sheet as SheetIcon, Table2, Trash2, X, Database } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/backend';
-import type { CellValue, DateValue, PageMeta } from '@/backend/types';
+import type { DateValue, OutlineItem, PageMeta } from '@/backend/types';
 import { cn } from '@/lib/cn';
-import { formatDateValue, isoDay } from '@/lib/dates';
+import { formatDateValue, formatTime, isoDay } from '@/lib/dates';
 import { parseNatural } from '@/lib/nlp';
 import { regionDayFirst } from '@/features/search/dayOrder';
 import { notify } from '@/stores/toasts';
@@ -21,6 +21,7 @@ import { glyphName } from '@/ui/icons/Icon';
 import { IconPicker } from '@/ui/IconPicker';
 import { Switch } from '@/ui/Switch';
 import { editorContext } from '../lib/context';
+import { pendingReminder, remindableDate, remindOfDate, remindTime } from '../lib/dateReminders';
 import { renderKatex } from '../lib/katex';
 import { LANGUAGES, resolveLanguage } from '../lib/languages';
 import { normaliseHref, parseInternalHref } from '../lib/links';
@@ -31,6 +32,7 @@ import { openHref } from '../extensions/keymap';
 import { findBlockById, currentBlock } from '../lib/blocks';
 import { isBoxRange, SheetPickFields, type SheetPick } from '../nodeviews/sheetSource';
 import { Floating } from './Floating';
+import { TableMenu } from './TableMenu';
 import { useOverlay, type OverlayRequest } from './overlay';
 
 function useReq(editor: Editor) {
@@ -63,6 +65,8 @@ export function OverlayHost({ editor }: { editor: Editor }) {
       return <LinkOverlay key={`${req.pos}:${req.to}`} editor={editor} req={req} onDone={done} />;
     case 'linkCard':
       return <LinkCard key={`${req.pos}:${req.to}`} editor={editor} req={req} onDone={close} />;
+    case 'tableMenu':
+      return <TableMenu key={`${req.pos}:${req.data?.row}:${req.data?.col}`} editor={editor} req={req} onDone={done} />;
     case 'pastePrompt':
       return <PastePrompt key={req.pos} editor={editor} req={req} onDone={close} />;
     case 'sheetRange':
@@ -248,14 +252,60 @@ function DateOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
   const [value, setValue] = useState<DateValue>(initial);
   const [text, setText] = useState('');
   const date = new Date(value.time ? value.start : `${value.start}T12:00:00`);
-  const commit = (v: DateValue) => {
+  const commit = (patch: { date?: DateValue; reminderId?: string | null }) => {
     const n = editor.state.doc.nodeAt(req.pos);
-    if (n?.type.name === 'mention') editor.view.dispatch(editor.state.tr.setNodeMarkup(req.pos, undefined, { ...n.attrs, date: v }));
+    if (n?.type.name === 'mention') editor.view.dispatch(editor.state.tr.setNodeMarkup(req.pos, undefined, { ...n.attrs, ...patch }));
   };
-  const set = (v: DateValue) => {
-    setValue(v);
-    commit(v);
+
+  // "Remind me": the reminder is set, moved and taken away as the date is changed here, one step after the other.
+  const [remind, setRemind] = useState(!!req.data?.remind);
+  const reminder = useRef<string | null>(null);
+  const steps = useRef<Promise<void>>(Promise.resolve());
+  const wanted = useRef(0);
+  const follow = (v: DateValue | null) => {
+    const mine = ++wanted.current;
+    steps.current = steps.current.then(async () => {
+      if (mine !== wanted.current) return;
+      try {
+        if (v) {
+          reminder.current = await remindOfDate(editor, req.pos, v, reminder.current);
+          commit({ reminderId: reminder.current });
+        } else if (reminder.current) {
+          const id = reminder.current;
+          reminder.current = null;
+          commit({ reminderId: null });
+          await api.reminder.delete({ id });
+        }
+      } catch (e) {
+        setRemind(!!reminder.current);
+        notify.fromError(e, v ? "Couldn’t set the reminder" : "Couldn’t remove the reminder");
+      }
+    });
   };
+  const set = (v: DateValue, on = remind) => {
+    const at = on ? remindableDate(v) : null;
+    if (on && !at) {
+      setRemind(false);
+      notify.info('That time has passed', { description: 'Pick a later one to be reminded.', id: 'date-remind' });
+    }
+    const next = at ?? v;
+    setValue(next);
+    commit({ date: next });
+    if (on || remind) follow(at);
+  };
+  useEffect(() => {
+    const id = node?.attrs.reminderId as string | null | undefined;
+    if (id) {
+      void pendingReminder(editor, id, remindTime(initial))
+        .then((r) => {
+          if (!r || reminder.current) return;
+          reminder.current = r.id;
+          setRemind(true);
+        })
+        .catch(() => undefined);
+    } else if (req.data?.remind) set(initial, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const timeStr = value.time ? new Date(value.start).toTimeString().slice(0, 5) : '09:00';
   return (
     <Floating open anchor={req.rect} onClose={onDone} className="emp-popover-card emp-date-pop" role="dialog" ariaLabel="Edit date" zIndex={45}>
@@ -314,6 +364,19 @@ function DateOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
           />
         ) : null}
       </div>
+      <div className="emp-date-row">
+        <Switch
+          size="sm"
+          checked={remind}
+          label="Remind me"
+          onCheckedChange={(on) => {
+            setRemind(on);
+            if (on) set(value, true);
+            else follow(null);
+          }}
+        />
+        {remind && !value.time ? <span className="emp-date-value tabular-nums">{formatTime(new Date(remindTime(value)))}</span> : null}
+      </div>
       <div className="emp-date-foot">
         <span className="emp-date-value">{formatDateValue(value)}</span>
         <Button
@@ -322,6 +385,7 @@ function DateOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
           icon={Trash2}
           onClick={() => {
             const n = editor.state.doc.nodeAt(req.pos);
+            // Its reminder goes with it (extensions/dateReminders.ts), and comes back with an undo.
             if (n?.type.name === 'mention') editor.view.dispatch(editor.state.tr.delete(req.pos, req.pos + n.nodeSize));
             onDone();
           }}
@@ -355,7 +419,7 @@ function LinkOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
     const href = normaliseHref(value);
     const { state } = editor;
     if (!value.trim()) {
-      editor.view.dispatch(state.tr.removeMark(from, to, state.schema.marks.link));
+      if (from !== to) editor.view.dispatch(state.tr.removeMark(from, to, state.schema.marks.link));
       onDone();
       return;
     }
@@ -363,8 +427,14 @@ function LinkOverlay({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
       setInvalid(true);
       return;
     }
-    const tr = state.tr.removeMark(from, to, state.schema.marks.link).addMark(from, to, state.schema.marks.link.create({ href }));
-    tr.setSelection(TextSelection.create(tr.doc, to));
+    const link = state.schema.marks.link.create({ href });
+    const { tr } = state;
+    // Nothing selected ("/link"): the address, or the page's title, becomes the text.
+    const text = from === to ? (internal ? target?.title || 'Untitled' : value.trim()) : '';
+    if (text) tr.insert(from, state.schema.text(text, [link]));
+    else tr.removeMark(from, to, state.schema.marks.link).addMark(from, to, link);
+    tr.setSelection(TextSelection.create(tr.doc, text ? from + text.length : to));
+    if (text) tr.removeStoredMark(state.schema.marks.link);
     editor.view.dispatch(tr);
     onDone();
   };
@@ -515,6 +585,17 @@ function LinkCard({ editor, req, onDone }: { editor: Editor; req: OverlayRequest
 function PastePrompt({ editor, req, onDone }: { editor: Editor; req: OverlayRequest; onDone: () => void }) {
   const mode = req.data?.mode as 'mention' | 'grid';
   const [busy, setBusy] = useState(false);
+  // A link to a heading ("Copy link to block" on one) keeps the place; to any other block it is a mention of the page.
+  const [heading, setHeading] = useState<OutlineItem | null>(null);
+  const [linkedPage, linkedBlock] = [req.data?.pageId as string | undefined, req.data?.blockId as string | undefined];
+  useEffect(() => {
+    if (!linkedPage || !linkedBlock) return;
+    let live = true;
+    void api.page.outline({ id: linkedPage }).then((o) => live && setHeading(o.find((h) => h.blockId === linkedBlock) ?? null)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [linkedPage, linkedBlock]);
   useEffect(() => {
     const t = setTimeout(onDone, 8000);
     const key = () => onDone();
@@ -535,12 +616,12 @@ function PastePrompt({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
           className="emp-paste-option"
           onClick={() => {
             const to = req.to ?? req.pos;
-            const node = editor.schema.nodes.mention.create({ kind: 'page', pageId, date: null, reminderId: null });
+            const node = editor.schema.nodes.mention.create({ kind: 'page', pageId, date: null, reminderId: null, ...(heading ? { blockId: heading.blockId, heading: heading.text } : {}) });
             editor.view.dispatch(editor.state.tr.replaceWith(req.pos, to, node));
             onDone();
           }}
         >
-          <AtSign size={14} /> Paste as mention of “{title}”
+          <AtSign size={14} /> Paste as mention of “{heading ? `${title}: ${heading.text}` : title}”
         </button>
         <button type="button" className="emp-paste-option is-muted" onClick={onDone}>
           Keep link
@@ -569,31 +650,11 @@ function PastePrompt({ editor, req, onDone }: { editor: Editor; req: OverlayRequ
   };
   const asDatabase = async () => {
     setBusy(true);
-    const ctx = editorContext(editor);
-    try {
-      const [header, ...body] = rows;
-      const res = await api.db.create({
-        workspaceId: ctx.workspaceId,
-        parentId: ctx.parentPageId,
-        title: 'Pasted data',
-        inline: true,
-        properties: header.slice(1).map((name) => ({ name: name || 'Column', type: 'text' as const })),
-      });
-      const titleProp = res.schema.properties.find((p) => p.type === 'title');
-      const others = res.schema.properties.filter((p) => p.type !== 'title');
-      for (const r of body) {
-        const values: Record<string, CellValue> = {};
-        if (titleProp) values[titleProp.id] = { t: 'text', v: [{ text: r[0] ?? '' }] };
-        others.forEach((p, i) => (values[p.id] = { t: 'text', v: [{ text: r[i + 1] ?? '' }] }));
-        await api.db.rowCreate({ databaseId: res.schema.database.id, values });
-      }
-      useTree.getState().upsert([res.page]);
-      replaceTableWith(editor.schema.nodes.databaseView.create({ databaseId: res.schema.database.id, viewId: res.schema.views[0]?.id ?? null, linked: false, height: null }));
-      onDone();
-    } catch (e) {
-      notify.fromError(e, "Couldn’t create a database from that data");
-      setBusy(false);
-    }
+    const [header, ...body] = rows;
+    const made = await import('../lib/tableConvert').then((m) => m.databaseFromRows(editor, 'Pasted data', header, body)).catch(() => null);
+    if (!made) return setBusy(false);
+    replaceTableWith(editor.schema.nodes.databaseView.create({ databaseId: made.schema.database.id, viewId: made.schema.views[0]?.id ?? null, linked: false, height: null }));
+    onDone();
   };
   const asSheet = async () => {
     setBusy(true);

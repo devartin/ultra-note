@@ -66,6 +66,7 @@ fn reminders_follow_their_row_and_respect_trash() {
             block_id: None,
             text: "Alpha".into(),
             anchor: Some(iso(start)),
+            repeat: None,
         })
         .unwrap();
     let list = e.store.reminder_list(T0, T0 + 30 * DAY).unwrap();
@@ -116,6 +117,7 @@ fn reminders_follow_their_row_and_respect_trash() {
             block_id: None,
             text: "Alpha".into(),
             anchor: None,
+            repeat: None,
         })
         .unwrap();
     e.store
@@ -161,6 +163,7 @@ fn reminders_follow_their_row_and_respect_trash() {
             block_id: None,
             text: "Quarterly plan".into(),
             anchor: None,
+            repeat: None,
         })
         .unwrap();
     e.store.page_delete(std::slice::from_ref(&page)).unwrap();
@@ -184,6 +187,7 @@ fn reminders_follow_their_row_and_respect_trash() {
             block_id: None,
             text: "Standup · Tue".into(),
             anchor: None,
+            repeat: None,
         })
         .unwrap();
     assert_eq!(e.store.reminder_list(T0, T0 + 3 * DAY).unwrap().len(), 1);
@@ -205,6 +209,7 @@ fn reminders_follow_their_row_and_respect_trash() {
             block_id: None,
             text: "Standup · Tue".into(),
             anchor: None,
+            repeat: None,
         })
         .unwrap();
     assert_eq!(back, ev);
@@ -225,6 +230,7 @@ fn next_wake_after_a_tick_skips_reminders_of_trashed_pages() {
                 block_id: None,
                 text: "Check".into(),
                 anchor: None,
+                repeat: None,
             })
             .unwrap()
     };
@@ -268,6 +274,7 @@ fn reminders_fire_snooze_and_list() {
             block_id: None,
             text: "File the return".into(),
             anchor: None,
+            repeat: None,
         })
         .unwrap();
     let sched = Scheduler::new(e.store.clone());
@@ -308,6 +315,7 @@ fn reminders_fire_snooze_and_list() {
                 block_id: None,
                 text: "x".into(),
                 anchor: None,
+                repeat: None,
             })
             .is_err()
     );

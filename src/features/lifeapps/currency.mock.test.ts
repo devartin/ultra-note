@@ -47,6 +47,29 @@ describe("app amounts in the currency you chose", () => {
     expect(interpolate("{{fmt_money(metrics.x)}}", { metrics: { x: 9.5 } })).toBe("$9.50");
   });
 
+  // crates/emp-store/tests/app_settings.rs every_account_follows_the_currency: an account left in the old currency would
+  // drop out of net worth; one in a third currency is what it says.
+  test("every account follows the currency, yours too", { timeout: 60_000 }, async () => {
+    const { api, ws } = await fresh();
+    const usd = { currency: { code: "USD", numberFormat: "en-US", monthStartDay: 1 } };
+    const m = (await (await api.lifeapp.install({ appId: "money-hq", answers: usd, mode: "quick", disabledKeys: [], workspaceId: ws.id, sampleData: true })).result).instanceId;
+    const { dbs, accounts } = await api.finance.ledger({ instanceId: m });
+    const accountsDbId = dbs.accounts!;
+    const schema = await api.db.getSchema({ id: accountsDbId });
+    const cur = schema.properties.find((p) => p.role === "acct.currency")!;
+    expect(accounts.length).toBeGreaterThan(1);
+    const add = (title: string, code: string) => api.db.rowCreate({ databaseId: accountsDbId, values: { [schema.database.primaryPropId]: { t: "text", v: [{ text: title }] }, [cur.id]: { t: "text", v: [{ text: code }] } } });
+    await add("Cash", "USD");
+    await add("Tokyo", "JPY");
+    await (await api.lifeapp.tuneupApply({ instanceId: m, answers: { currency: { code: "EUR", numberFormat: "de-DE", monthStartDay: 1 } }, acceptConflicts: [] })).result;
+    const q = await api.db.query({ databaseId: accountsDbId, window: { offset: 0, limit: 100 }, reqId: 1 });
+    if (!("rows" in q)) throw new Error("no rows");
+    const text = (v: unknown) => ((v as { v?: { text: string }[] } | undefined)?.v ?? []).map((x) => x.text).join("");
+    const by = Object.fromEntries(q.rows!.map((r) => [text(r.values[schema.database.primaryPropId]), text(r.values[cur.id])]));
+    expect(by).toMatchObject({ Cash: "EUR", Tokyo: "JPY" });
+    expect(Object.entries(by).filter(([name, code]) => name !== "Tokyo" && code !== "EUR" && code !== "")).toEqual([]);
+  });
+
   test("pages, insights and a currency-only tune-up use your currency", { timeout: 60_000 }, async () => {
     const { api, ws } = await fresh();
     const gbp = { currency: { code: "GBP", numberFormat: "en-GB", monthStartDay: 1 } };

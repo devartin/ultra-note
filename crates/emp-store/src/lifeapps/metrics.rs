@@ -21,7 +21,7 @@ use emp_sheets::dialect::metric;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::life::habits::{self, Grace, Schedule};
+use crate::life::habits::{self, DayCredit, Grace, Schedule};
 use crate::life::recurrence::{Rule, next_after};
 use crate::lifeapps::answers::{AnswerContext, flatten, to_row_value};
 use crate::lifeapps::manifest::{LifeAppManifest, MetricKind};
@@ -2338,11 +2338,83 @@ fn life_fn(id: &str, d: &MetricData) -> Option<Out> {
 
 // ───────────────────────────────────────────────────────────────────────────── Habits
 
+/// The days of one habit's log by what they count as.
+#[derive(Debug, Default)]
+struct LogDays {
+    /// Checked in, fully or in part (or without a status): what keeps a streak alive.
+    any: BTreeSet<NaiveDate>,
+    /// Fully done.
+    full: BTreeSet<NaiveDate>,
+    /// Skipped or frozen.
+    rest: BTreeSet<NaiveDate>,
+}
+
+impl LogDays {
+    fn of(log: &[HabitLogEntry<'_>]) -> Self {
+        let mut out = Self::default();
+        for (date, status, _) in log {
+            match status.as_str() {
+                "done" | "" => {
+                    out.any.insert(*date);
+                    out.full.insert(*date);
+                }
+                "partial" => {
+                    out.any.insert(*date);
+                }
+                "frozen" | "skipped" => {
+                    out.rest.insert(*date);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Whether the habit asks for a check-in on `d`, or already has one that day: a rest day does not, nor does a
+    /// weekly target that was met before `d`.
+    fn asks(&self, schedule: &Schedule, d: NaiveDate) -> bool {
+        if self.any.contains(&d) {
+            return habits::is_due(schedule, d);
+        }
+        if self.rest.contains(&d) {
+            return false;
+        }
+        match schedule {
+            Schedule::XPerWeek { times } => {
+                let monday = d - Duration::days(i64::from(d.weekday().num_days_from_monday()));
+                self.any.range(monday..d).count() < *times as usize
+            }
+            _ => habits::is_due(schedule, d),
+        }
+    }
+
+    /// done ÷ expected over `[from, today]`: a partly done day is half a day, a rest day is excused when the
+    /// streak rule allows rest days, and what is left of today is not a miss yet.
+    fn rate(&self, schedule: &Schedule, excuse: bool, from: NaiveDate, today: NaiveDate) -> f64 {
+        habits::completion_rate_of(
+            |d| {
+                if self.full.contains(&d) {
+                    DayCredit::Got(1.0)
+                } else if self.any.contains(&d) {
+                    DayCredit::Got(0.5)
+                } else if excuse && self.rest.contains(&d) {
+                    DayCredit::Excused
+                } else {
+                    DayCredit::Got(0.0)
+                }
+            },
+            schedule,
+            from,
+            today,
+            Some(today),
+        )
+    }
+}
+
 struct HabitData {
     name: String,
     schedule: Schedule,
-    log: BTreeSet<NaiveDate>,
-    frozen: BTreeSet<NaiveDate>,
+    days: LogDays,
     started: Option<NaiveDate>,
 }
 
@@ -2367,25 +2439,12 @@ fn habit_data(d: &MetricData) -> Option<Vec<HabitData>> {
             .iter()
             .filter(|r| h.check(r, "active"))
             .map(|r| {
-                let mut done = BTreeSet::new();
-                let mut frozen = BTreeSet::new();
-                for (date, status, _) in logs.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
-                    match status.as_str() {
-                        "done" | "partial" => {
-                            done.insert(*date);
-                        }
-                        "frozen" | "skipped" => {
-                            frozen.insert(*date);
-                        }
-                        _ => {}
-                    }
-                }
+                let log = logs.get(r.id.as_str()).map_or(&[][..], Vec::as_slice);
                 HabitData {
                     name: h.text(r, "name"),
                     schedule: schedule_of(h, r, d.today),
-                    log: done,
-                    frozen,
-                    started: h.date(r, "started"),
+                    days: LogDays::of(log),
+                    started: habit_started(h, r, log),
                 }
             })
             .collect(),
@@ -2479,21 +2538,9 @@ pub fn habit_column_at(
     log: &[HabitLogEntry<'_>],
     today: NaiveDate,
 ) -> HabitColumns {
-    let mut done = BTreeSet::new();
-    let mut frozen = BTreeSet::new();
-    for (date, status, _) in log {
-        match status.as_str() {
-            "done" | "partial" | "" => {
-                done.insert(*date);
-            }
-            "frozen" | "skipped" => {
-                frozen.insert(*date);
-            }
-            _ => {}
-        }
-    }
+    let days = LogDays::of(log);
     let schedule = schedule_of(h, r, today);
-    let s = habits::streak(&done, &schedule, &grace_of(d, &frozen), today);
+    let s = habits::streak(&days.any, &schedule, &grace_of(d, &days.rest), today);
     // The rate counts from the start date, or from the first check-in when the log goes back further (a streak
     // the log shows is never "0% in the last 30 days").
     let start = habit_started(h, r, log)
@@ -2503,7 +2550,7 @@ pub fn habit_column_at(
         row_id: r.id.clone(),
         current: s.current,
         best: s.best,
-        rate_30d: habits::completion_rate(&done, &schedule, start, today),
+        rate_30d: days.rate(&schedule, grace_key(d) == "skip_days", start, today),
     }
 }
 
@@ -2521,13 +2568,18 @@ pub fn habit_schedule(h: &DbData, r: &RowData, today: NaiveDate) -> Schedule {
     schedule_of(h, r, today)
 }
 
+/// How strict streaks are (the setup answer): `strict`, `never_miss_twice` or `skip_days`.
+#[must_use]
+pub fn grace_key(d: &MetricData) -> &'static str {
+    match d.answers.get("grace").and_then(Value::as_str) {
+        Some("strict") => "strict",
+        Some("skip_days") => "skip_days",
+        _ => "never_miss_twice",
+    }
+}
+
 fn grace_of(d: &MetricData, frozen: &BTreeSet<NaiveDate>) -> Grace {
-    match d
-        .answers
-        .get("grace")
-        .and_then(Value::as_str)
-        .unwrap_or("never_miss_twice")
-    {
+    match grace_key(d) {
         "strict" => Grace::Strict,
         "skip_days" => Grace::SkipDays {
             frozen: frozen.clone(),
@@ -2539,14 +2591,21 @@ fn grace_of(d: &MetricData, frozen: &BTreeSet<NaiveDate>) -> Grace {
 fn habits_fn(id: &str, d: &MetricData) -> Option<Out> {
     let today = d.today;
     let hs = habit_data(d)?;
+    let excuse = grace_key(d) == "skip_days";
     let rate = |h: &HabitData, days: i64| {
-        habits::completion_rate(&h.log, &h.schedule, today - Duration::days(days - 1), today)
+        let from = today - Duration::days(days - 1);
+        h.days.rate(
+            &h.schedule,
+            excuse,
+            h.started.map_or(from, |s| s.max(from)),
+            today,
+        )
     };
     match id {
         "habits.active_count" => count_out(hs.len(), "Active habits"),
         "habits.log_days" => count_out(
             hs.iter()
-                .flat_map(|h| h.log.iter())
+                .flat_map(|h| h.days.any.iter())
                 .collect::<BTreeSet<_>>()
                 .len(),
             "Days with a check-in",
@@ -2554,13 +2613,15 @@ fn habits_fn(id: &str, d: &MetricData) -> Option<Out> {
         "habits.today_done_pct" => {
             let due: Vec<&HabitData> = hs
                 .iter()
-                .filter(|h| habits::is_due(&h.schedule, today))
+                .filter(|h| h.days.asks(&h.schedule, today))
                 .collect();
             if due.is_empty() {
                 return None;
             }
-            let n = due.iter().filter(|h| h.log.contains(&today)).count();
-            let p = n as f64 / due.len() as f64;
+            // Partly done is on the way, not done: it moves the percentage, not the count.
+            let n = due.iter().filter(|h| h.days.full.contains(&today)).count();
+            let some = due.iter().filter(|h| h.days.any.contains(&today)).count();
+            let p = (n + some) as f64 / 2.0 / due.len() as f64;
             num_out(
                 p,
                 pct(p),
@@ -2575,7 +2636,8 @@ fn habits_fn(id: &str, d: &MetricData) -> Option<Out> {
             let best = hs
                 .iter()
                 .map(|h| {
-                    let s = habits::streak(&h.log, &h.schedule, &grace_of(d, &h.frozen), today);
+                    let s =
+                        habits::streak(&h.days.any, &h.schedule, &grace_of(d, &h.days.rest), today);
                     (
                         if id == "habits.best_streak" {
                             s.best
@@ -2609,12 +2671,12 @@ fn habits_fn(id: &str, d: &MetricData) -> Option<Out> {
             let y = today - Duration::days(1);
             let missed: Vec<&HabitData> = hs
                 .iter()
-                .filter(|h| h.started.is_none_or(|s| s <= y) && !h.log.is_empty())
+                .filter(|h| h.started.is_none_or(|s| s <= y) && !h.days.any.is_empty())
                 .filter(|h| {
                     !matches!(h.schedule, Schedule::XPerWeek { .. })
                         && habits::is_due(&h.schedule, y)
-                        && !h.log.contains(&y)
-                        && !h.frozen.contains(&y)
+                        && !h.days.any.contains(&y)
+                        && !h.days.rest.contains(&y)
                 })
                 .collect();
             Some(Out {

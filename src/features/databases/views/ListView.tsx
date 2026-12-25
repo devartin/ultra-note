@@ -6,20 +6,20 @@ import type { Id, Property, RowDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { IconButton } from '@/ui/IconButton';
 import { Skeleton } from '@/ui/Skeleton';
-import { Tag } from '@/ui/Tag';
 import { Caret, Collapse } from '@/ui/Disclosure';
 import { useDbView } from '../context';
 import { cellFor } from '../engine/filter';
-import { NO_VALUE } from '../engine/group';
 import { isEmptyCell, plainText } from '../engine/values';
 import { CellView, RowIcon } from '../properties/CellView';
+import { GroupLabel } from '../properties/Mark';
 import { useController } from '../ViewController';
 import { EmptyRows } from './EmptyRows';
-import { groupCellValue } from './TableView';
+import { groupCellValue } from './groupValue';
+import { RowContextMenu, RowMoreButton } from './RowMenu';
 
 const ROW_H = 40;
 
-function ListRow({ row, titleProp, props, onOpen }: { row: RowDTO | undefined; titleProp: Property; props: Property[]; onOpen: (id: Id) => void }) {
+function ListRow({ row, group, titleProp, props, readOnly, onOpen }: { row: RowDTO | undefined; group?: string; titleProp: Property; props: Property[]; readOnly: boolean; onOpen: (id: Id) => void }) {
   if (!row)
     return (
       <div className="edb-li is-loading">
@@ -29,8 +29,12 @@ function ListRow({ row, titleProp, props, onOpen }: { row: RowDTO | undefined; t
   const t = row.values[titleProp.id];
   const title = t?.t === 'text' ? plainText(t.v) : '';
   return (
-    <div className="edb-li" role="button" tabIndex={0} onClick={() => onOpen(row.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onOpen(row.id))}>
-      <span className="edb-li-icon">{row.icon ? <RowIcon icon={row.icon} /> : <span className="edb-li-dot" />}</span>
+    <div className="edb-li" role="button" tabIndex={0} data-row={row.id} data-group={group} onClick={() => onOpen(row.id)} onKeyDown={(e) => e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onOpen(row.id))}>
+      {row.icon ? (
+        <span className="edb-li-icon">
+          <RowIcon icon={row.icon} />
+        </span>
+      ) : null}
       <span className={cn('edb-li-title', !title && 'is-empty')}>{title || 'Untitled'}</span>
       <span className="edb-li-props">
         {props.map((p) => {
@@ -43,6 +47,7 @@ function ListRow({ row, titleProp, props, onOpen }: { row: RowDTO | undefined; t
           );
         })}
       </span>
+      {readOnly ? null : <RowMoreButton title={title} />}
     </div>
   );
 }
@@ -63,10 +68,12 @@ export function ListView() {
   }, [first, last, grouped, controller, snap.ready]);
   const gp = view.groupBy ? propsById.get(view.groupBy.prop) : undefined;
   const collapsed = new Set(view.collapsedGroups);
+  const narrowed = !!view.filter || controller.hasSearch();
 
   return (
+    <RowContextMenu>
     <div ref={scrollRef} className={cn('edb-list', inline && 'is-inline')}>
-      {grouped ? (
+      {grouped && narrowed && snap.total === 0 ? null : grouped ? (
         (snap.groups ?? []).filter((g) => !collapsed.has('h:' + g.key)).map((g) => {
           const isC = collapsed.has(g.key);
           const value = gp ? groupCellValue(gp, g.key) : undefined;
@@ -75,14 +82,14 @@ export function ListView() {
               <div className="edb-group-head">
                 <button type="button" className="edb-group-toggle" aria-expanded={!isC} onClick={() => patchView({ collapsedGroups: isC ? view.collapsedGroups.filter((k) => k !== g.key) : [...view.collapsedGroups, g.key] })}>
                   <Caret open={!isC} />
-                  {g.color ? <Tag color={g.color}>{g.label}</Tag> : <span className={cn('font-medium', g.key === NO_VALUE && 'text-tertiary')}>{g.label}</span>}
+                  <GroupLabel prop={gp} group={g} />
                   <span className="edb-group-count tabular-nums">{g.count}</span>
                 </button>
                 {!readOnly && value !== undefined ? <IconButton size="xs" icon={Plus} label={`New in ${g.label}`} onClick={() => void newRow(value && gp ? { [gp.id]: value } : undefined, { group: g.key, open: true })} /> : null}
               </div>
               {/* brief §4: the group folds in 160ms (height + opacity); the caret turns in 120ms */}
               <Collapse open={!isC}>
-                {!isC ? g.ids.map((id) => <ListRow key={id} row={snap.rows.get(id)} titleProp={titleProp} props={props} onOpen={(rid) => openRow(rid)} />) : null}
+                {!isC ? g.ids.map((id) => <ListRow key={id} row={snap.rows.get(id)} group={g.key} titleProp={titleProp} props={props} readOnly={readOnly} onOpen={(rid) => openRow(rid)} />) : null}
                 {!isC && g.ids.length < g.count ? (
                   <button type="button" className="edb-tnew" onClick={() => void controller.loadGroup(g.key)}>
                     Load more
@@ -96,17 +103,18 @@ export function ListView() {
         <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
           {items.map((it) => (
             <div key={it.key} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: ROW_H, transform: `translateY(${it.start}px)` }}>
-              <ListRow row={controller.rowAt(it.index)} titleProp={titleProp} props={props} onOpen={(id) => openRow(id)} />
+              <ListRow row={controller.rowAt(it.index)} titleProp={titleProp} props={props} readOnly={readOnly} onOpen={(id) => openRow(id)} />
             </div>
           ))}
         </div>
       )}
-      {!grouped && !readOnly ? (
+      {!grouped && !readOnly && !(snap.ready && snap.total === 0 && !view.filter && !controller.hasSearch()) ? (
         <button type="button" className="edb-tnew" onClick={() => void newRow(undefined, { open: true })}>
           <Plus size={14} aria-hidden /> New
         </button>
       ) : null}
-      {snap.ready && snap.total === 0 && !grouped ? <EmptyRows filtered={!!view.filter || controller.hasSearch()} /> : null}
+      {snap.ready && snap.total === 0 && (!grouped || narrowed) ? <EmptyRows filtered={narrowed} /> : null}
     </div>
+    </RowContextMenu>
   );
 }

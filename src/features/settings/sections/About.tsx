@@ -1,23 +1,25 @@
 /**
  * About Ultranote (1.0 brief §2.4, the link at the foot of the settings list): version, the update check (one button,
- * one switch), the data folder and logs, diagnostics for a bug report, how encryption works, and open-source licences.
+ * one switch), and four folds: how encryption works, how strong a password is, files and support (data folder, logs,
+ * diagnostics for a bug report) and open-source licences.
  *
  * The update check asks GitHub for the latest release through NetGuard (Rust `app_check_update`). It runs only when
  * the person presses the button, or once a day while "Check for updates automatically" is on; it fails calmly when
  * offline or when GitHub can't be reached, and offers the release page when there is something new.
  */
-import { ClipboardCopy, Copy, ExternalLink, FolderOpen, RefreshCw, ScrollText, Search } from "lucide-react";
+import { Copy, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, backendMode, errorMessage, hasCode } from "@/backend";
 import type { UpdateCheck } from "@/backend/types";
-import { AppMark, Wordmark } from "@/features/vault/AppMark";
+import { reportProblem } from "@/features/shell/reportProblem";
+import { AppMark } from "@/features/vault/AppMark";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useVault } from "@/stores/vault";
 import { Button } from "@/ui/Button";
 import { Switch } from "@/ui/Switch";
 import { LICENCES } from "../licences";
-import { Group, Row } from "../parts";
+import { Fold, Group, Hint, Row } from "../parts";
 import { Faq, StrengthTable } from "../security/panels";
 import { checkForUpdates, openReleasePage } from "../updates";
 
@@ -83,10 +85,9 @@ export function AboutSection() {
   return (
     <div>
       <div className="st-about">
-        <AppMark size={56} />
+        <AppMark size={48} />
         <div className="min-w-0 flex-1">
-          <Wordmark className="st-about-word" />
-          <p className="st-about-tag">Your notes, spreadsheets, tasks and money in one private place on this computer.</p>
+          <h2 className="st-title">Ultranote</h2>
           <button type="button" className="st-about-ver" onClick={() => void copyVersion()} title="Copy version details">
             Version {info?.version ?? "…"}
             {info ? ` · ${PLATFORM[info.platform] ?? info.platform}` : ""}
@@ -98,86 +99,75 @@ export function AboutSection() {
       <Group>
         <Row
           id="updates"
-          label="Check for updates"
-          description={
-            last?.available ? (
-              <>
-                Ultranote {last.version} is available.{" "}
-                {last.url ? (
-                  <Button size="xs" variant="link" icon={ExternalLink} onClick={() => openReleasePage(last.url as string)}>
-                    Open release page
-                  </Button>
-                ) : null}
-              </>
-            ) : last ? (
-              last.version ? `You’re up to date (${last.current}).` : `No release is published yet. You have ${last.current}.`
-            ) : (
-              "Asks github.com for the latest version. Nothing about you or your workspace is sent."
-            )
-          }
+          label={last?.available ? `Ultranote ${last.version} is available.` : "Check for updates"}
+          description={last?.available ? `You have ${last.current}.` : last ? (last.version ? `You’re up to date (${last.current}).` : `No release is published yet. You have ${last.current}.`) : "Asks github.com. Nothing about you is sent."}
         >
-          <Button size="sm" variant="secondary" icon={RefreshCw} loading={checking} onClick={() => void check()}>
-            Check now
-          </Button>
+          {last?.available && last.url ? (
+            <Button variant="primary" onClick={() => openReleasePage(last.url as string)}>
+              Open release page
+            </Button>
+          ) : (
+            <Button loading={checking} onClick={() => void check()}>
+              Check now
+            </Button>
+          )}
         </Row>
-        <Row id="update-auto" label="Check automatically" description="Once a day while Ultranote is open. Off by default.">
+        <Row id="update-auto" label="Check automatically" description="Once a day.">
           <Switch checked={device?.updates === "check"} onCheckedChange={(v) => void setDevice({ updates: v ? "check" : "off" })} aria-label="Check for updates automatically" />
         </Row>
-      </Group>
-
-      <Group title="Files and support">
-        {backendMode === "tauri" ? (
-          <>
-            <Row id="data-folder" label="Data folder" description="Where Ultranote keeps your workspace, backups and logs.">
-              <Button size="sm" variant="secondary" icon={FolderOpen} onClick={() => void reveal("data")}>
-                Show
-              </Button>
-            </Row>
-            <Row id="logs" label="Logs" description="What Ultranote did and when. Never content, titles or keys, so you can attach them to a bug report.">
-              <Button size="sm" variant="secondary" icon={ScrollText} onClick={() => void reveal("logs")}>
-                Show
-              </Button>
-            </Row>
-          </>
-        ) : null}
-        <Row id="diagnostics" label="Copy diagnostics" description="Versions, operating system and settings. Never content, titles or keys.">
-          <Button size="sm" variant="secondary" icon={ClipboardCopy} onClick={() => void diagnostics()}>
-            Copy
-          </Button>
+        <Row id="report" label="Report a problem" description="Copies your version and opens the form on github.com.">
+          <Button onClick={() => void reportProblem()}>Report</Button>
         </Row>
       </Group>
 
-      <Faq />
-      <StrengthTable />
-
-      <Group
-        id="licences"
-        title="Open-source licences"
-        description="Ultranote is MIT-licensed, © 2026 devartin, and built on the work of these projects."
-        actions={
-          <label className="st-search st-search-inline">
-            <Search size={13} aria-hidden />
-            <input value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Filter" aria-label="Filter licences" />
-          </label>
-        }
-      >
-        {kinds.map((k) => (
-          <div key={k} className="st-lic-group">
-            <div className="st-lic-head">{k}</div>
-            {list
-              .filter((l) => l.kind === k)
-              .map((l) => (
-                <div key={l.name} className="st-lic">
-                  <span className="st-lic-name">{l.name}</span>
-                  <span className="st-lic-by">{l.by}</span>
-                  <span className="st-tag">{l.licence}</span>
-                </div>
-              ))}
+      <div className="st-folds">
+        <Fold id="faq" title="How encryption works" anchor="faq">
+          <Faq />
+        </Fold>
+        <Fold id="password-strength" title="How strong is my password?" anchor="password-strength">
+          <StrengthTable />
+        </Fold>
+        <Fold id="support" title="Files and support">
+          {backendMode === "tauri" ? (
+            <>
+              <Row id="data-folder" label="Data folder" description="Your workspace, backups and logs.">
+                <Button onClick={() => void reveal("data")}>Show</Button>
+              </Row>
+              <Row id="logs" label="Logs" description="Never content, titles or keys. Safe in a bug report.">
+                <Button onClick={() => void reveal("logs")}>Show</Button>
+              </Row>
+            </>
+          ) : null}
+          <Row id="diagnostics" label="Copy diagnostics" description="Versions and settings. Never content, titles or keys.">
+            <Button onClick={() => void diagnostics()}>Copy</Button>
+          </Row>
+        </Fold>
+        <Fold id="licences" title="Open-source licenses" anchor="licences">
+          <div className="st-lic-top">
+            <Hint>Ultranote is MIT-licensed, © 2026 devartin, and built on the work of these projects.</Hint>
+            <label className="st-search st-search-inline">
+              <Search size={14} aria-hidden />
+              <input value={q} onChange={(e) => setQ(e.currentTarget.value)} placeholder="Filter" aria-label="Filter licenses" />
+            </label>
           </div>
-        ))}
-        {!list.length ? <p className="st-noresults px-4 py-3">Nothing matches “{q}”.</p> : null}
-      </Group>
-      <p className="st-hint">Charts by TradingView Lightweight Charts™. Market data comes from the providers you turn on and is delayed unless your plan says otherwise.</p>
+          {kinds.map((k) => (
+            <div key={k} className="st-lic-group">
+              <div className="st-lic-head">{k}</div>
+              {list
+                .filter((l) => l.kind === k)
+                .map((l) => (
+                  <div key={l.name} className="st-lic">
+                    <span className="st-lic-name">{l.name}</span>
+                    <span className="st-lic-by">{l.by}</span>
+                    <span className="st-tag">{l.licence}</span>
+                  </div>
+                ))}
+            </div>
+          ))}
+          {!list.length ? <Hint>Nothing matches “{q}”.</Hint> : null}
+          <Hint className="st-after">Charts by TradingView Lightweight Charts™. Market data comes from the providers you turn on and is delayed unless your plan says otherwise.</Hint>
+        </Fold>
+      </div>
     </div>
   );
 }

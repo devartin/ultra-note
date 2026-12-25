@@ -30,18 +30,25 @@ fn starts(e: &common::Env, db: &str, prop: &str) -> Vec<Option<String>> {
 
 #[test]
 fn csv_dates_follow_the_setting() {
-    for (format, want) in [("dmy", "2026-12-03"), ("mdy", "2026-03-12")] {
+    // A column has one order: 25/12 can only be a day first, so the 3/12 beside it is 3 December too, whatever the
+    // setting. Where no value says, the setting decides.
+    for (format, other, want) in [
+        ("dmy", "1/2/2026", "2026-12-03"),
+        ("mdy", "1/2/2026", "2026-03-12"),
+        ("mdy", "25/12/2026", "2026-12-03"),
+        ("dmy", "12/25/2026", "2026-03-12"),
+    ] {
         let e = env(false);
         let ws = e.workspace();
         e.store
             .settings_set_vault(&json!({ "dateFormat": format }))
             .unwrap();
-        let csv = b"Name,When\nDentist,3/12/2026\nPlumber,25/12/2026\n";
+        let csv = format!("Name,When\nDentist,3/12/2026\nPlumber,{other}\n");
         let r = e
             .store
             .db_import_table(
                 "visits.csv",
-                csv,
+                csv.as_bytes(),
                 emp_store::import::table::TableTarget::New {
                     workspace_id: ws.clone(),
                     parent_id: None,
@@ -54,10 +61,14 @@ fn csv_dates_follow_the_setting() {
         let schema = e.store.db_get_schema(&r.database_id).unwrap();
         let when = schema.property_named("When").unwrap();
         assert_eq!(when.kind, PropType::Date, "{format}");
-        let mut got = starts(&e, &r.database_id, &when.id);
-        got.sort();
-        let mut expect = vec![Some(want.to_owned()), Some("2026-12-25".to_owned())];
-        expect.sort();
-        assert_eq!(got, expect, "{format}");
+        let got = starts(&e, &r.database_id, &when.id);
+        assert!(
+            got.contains(&Some(want.to_owned())),
+            "{format}, {other}: {got:?}"
+        );
+        assert!(
+            got.iter().all(Option::is_some),
+            "{format}, {other}: {got:?}"
+        );
     }
 }

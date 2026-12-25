@@ -30,8 +30,8 @@ describe('templates', () => {
     }
     const inputs = b.sheets[0].id;
     expect(at(calc, inputs, 'B13')?.d).toBe('$2,586.01');
-    expect(at(calc, inputs, 'B24')?.value).toBe(true);
-    expect(at(calc, inputs, 'B25')?.value).toBe(true);
+    expect(at(calc, inputs, 'B24')?.value).toBe('OK');
+    expect(at(calc, inputs, 'B25')?.value).toBe('OK');
     expect((at(calc, inputs, 'B17')?.value as number) < 360).toBe(true);
     expect(ms).toBeLessThan(1500);
     // Edit an input and recalc the chain (back and forth, timing the fastest edit). On its own an edit takes about
@@ -46,7 +46,7 @@ describe('templates', () => {
     }
     expect(edit).toBeLessThan(1000);
     expect(at(calc, inputs, 'B17')?.value).toBe(360);
-    expect(at(calc, inputs, 'B24')?.value).toBe(true);
+    expect(at(calc, inputs, 'B24')?.value).toBe('OK');
   });
 
   it('builds the household budget with passing checks', () => {
@@ -54,8 +54,8 @@ describe('templates', () => {
     buildBudget(b);
     const calc = new Calc(b.wb, b.sheets, env);
     const [budget, overview] = b.sheets;
-    expect(at(calc, overview.id, 'B17')?.value).toBe(true);
-    expect(at(calc, overview.id, 'B18')?.value).toBe(true);
+    expect(at(calc, overview.id, 'B17')?.value).toBe('OK');
+    expect(at(calc, overview.id, 'B18')?.value).toBe('OK');
     const rent = at(calc, budget.id, 'O12');
     expect(rent?.value).toBe(2150 * 11);
     expect(at(calc, overview.id, 'D5')?.d).toBe('Rent');

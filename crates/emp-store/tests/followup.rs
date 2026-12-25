@@ -301,7 +301,10 @@ fn workbook_versions_create_and_restore() {
     e.store
         .sheet_set_cells(&sheet, vec![edit(0, 0, "10")], visible, None)
         .unwrap();
-    let extra = e.store.sheet_add(&wb_id, Some("Inputs"), None).unwrap();
+    let extra = e
+        .store
+        .sheet_add(&wb_id, Some("Inputs"), None, None)
+        .unwrap();
     e.store
         .sheet_set_cells(&extra.id, vec![edit(0, 0, "7")], visible, None)
         .unwrap();
@@ -317,7 +320,10 @@ fn workbook_versions_create_and_restore() {
         .sheet_set_cells(&sheet, vec![edit(0, 0, "99")], visible, None)
         .unwrap();
     e.store.sheet_remove(&extra.id).unwrap();
-    let later = e.store.sheet_add(&wb_id, Some("Later"), None).unwrap();
+    let later = e
+        .store
+        .sheet_add(&wb_id, Some("Later"), None, None)
+        .unwrap();
     assert_eq!(a1(&e, &sheet), "99");
 
     e.store.version_restore(&v.id).unwrap();

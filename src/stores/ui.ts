@@ -7,17 +7,19 @@ import { create } from 'zustand';
 import { api } from '@/backend';
 import type { FileGrant, Id } from '@/backend/types';
 import type { AppRoute } from '@/app/router';
+import { isPhone } from '@/lib/phone';
+import { isTauri } from '@/lib/platform';
 import { markTried } from './checklist';
 import { useNav } from './nav';
 
 export type PaletteMode = 'all' | 'pages' | 'commands' | 'shortcuts';
 export type RightPanelTab = 'outline' | 'info' | 'guide';
 
-export const SIDEBAR_DEFAULT = 248;
+export const SIDEBAR_DEFAULT = 240;
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 420;
 export const RIGHT_PANEL_DEFAULT = 320;
-export const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5] as const;
+export const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.75, 2] as const;
 
 export interface OpenExternalPrompt {
   requestId: Id;
@@ -92,11 +94,33 @@ interface UiState extends ShellPrefs {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+/**
+ * The window's zoom belongs to this device (a Mac at 130% says nothing about another one). The webview zooms the page
+ * (`app_set_zoom`): zooming it with CSS left menus away from their buttons and clicks beside what they hit. The Mac's
+ * traffic lights do not zoom, so the room for them is divided by --app-zoom (shell.css).
+ */
+const DEVICE_ZOOM_KEY = 'emp.shell.zoom';
+const okZoom = (z: unknown): z is number => typeof z === 'number' && z >= ZOOM_STEPS[0] && z <= ZOOM_STEPS[ZOOM_STEPS.length - 1];
+
+function readDeviceZoom(): number | null {
+  try {
+    const z: unknown = JSON.parse(localStorage.getItem(DEVICE_ZOOM_KEY) ?? 'null');
+    return okZoom(z) ? z : null;
+  } catch {
+    return null;
+  }
+}
+
 function applyZoom(z: number) {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  if (z === 1) root.style.removeProperty('zoom');
-  else root.style.setProperty('zoom', String(z));
+  // An iPhone follows Dynamic Type; a browser zooms by itself.
+  if (isPhone || !isTauri) return;
+  document.documentElement.style.setProperty('--app-zoom', String(z));
+  api.app.setZoom({ factor: z }).catch(() => undefined);
+  try {
+    localStorage.setItem(DEVICE_ZOOM_KEY, JSON.stringify(z));
+  } catch {
+    /* storage unavailable: it lasts until the app closes */
+  }
 }
 
 /**
@@ -183,9 +207,9 @@ function savePrefs(s: ShellPrefs) {
   if (prefsTimer) clearTimeout(prefsTimer);
   prefsTimer = setTimeout(() => {
     prefsTimer = null;
-    const { sidebarCollapsed, sidebarWidth, rightPanelOpen, rightPanelTab, rightPanelWidth, zoom } = s;
+    const { sidebarCollapsed, sidebarWidth, rightPanelOpen, rightPanelTab, rightPanelWidth } = s;
     api.kv
-      .set({ ns: 'ui.shell', key: 'prefs', value: { sidebarCollapsed, sidebarWidth, rightPanelOpen, rightPanelTab, rightPanelWidth, zoom } })
+      .set({ ns: 'ui.shell', key: 'prefs', value: { sidebarCollapsed, sidebarWidth, rightPanelOpen, rightPanelTab, rightPanelWidth } })
       .catch(() => undefined);
   }, 300);
 }
@@ -207,13 +231,16 @@ export const useUi = create<UiState>()((set, get) => {
   };
 
   const device = readDeviceSidebar();
+  // Before the first paint, so the window never jumps from one size to the other.
+  const zoom = readDeviceZoom() ?? 1;
+  if (zoom !== 1) applyZoom(zoom);
   return {
     sidebarCollapsed: device?.collapsed ?? false,
     sidebarWidth: device?.width ?? SIDEBAR_DEFAULT,
     rightPanelOpen: false,
     rightPanelTab: 'outline',
     rightPanelWidth: RIGHT_PANEL_DEFAULT,
-    zoom: 1,
+    zoom,
     paletteOpen: false,
     paletteMode: 'all',
     paletteQuery: '',
@@ -300,7 +327,8 @@ export const useUi = create<UiState>()((set, get) => {
         if (typeof v.rightPanelOpen === 'boolean') next.rightPanelOpen = v.rightPanelOpen;
         if (v.rightPanelTab === 'outline' || v.rightPanelTab === 'info' || v.rightPanelTab === 'guide') next.rightPanelTab = v.rightPanelTab;
         if (typeof v.rightPanelWidth === 'number') next.rightPanelWidth = clamp(v.rightPanelWidth, 280, 480);
-        if (typeof v.zoom === 'number' && v.zoom >= 0.8 && v.zoom <= 1.5) {
+        // Until 1.0 the zoom was kept in the workspace: taken over once, then this device's own.
+        if (readDeviceZoom() === null && okZoom(v.zoom)) {
           next.zoom = v.zoom;
           applyZoom(v.zoom);
         }

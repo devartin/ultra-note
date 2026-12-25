@@ -7,7 +7,9 @@
 use crate::address::{Rect, parse_a1, parse_rect};
 use crate::limits::{MAX_COLS, MAX_ROWS};
 use crate::numfmt::builtin_format;
-use crate::workbook::style::{Align, CellStyle, FontStyle, HAlign, VAlign};
+use crate::workbook::style::{
+    Align, BorderEdge, BorderStyle, Borders, CellStyle, FontStyle, HAlign, VAlign,
+};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
@@ -33,7 +35,7 @@ pub(crate) fn local(e: &BytesStart) -> Vec<u8> {
 }
 
 /// Colour `FFRRGGBB` → `#RRGGBB`.
-fn argb(s: &str) -> Option<String> {
+pub(crate) fn argb(s: &str) -> Option<String> {
     let s = s.trim();
     let hex = if s.len() == 8 { &s[2..] } else { s };
     (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
@@ -101,17 +103,56 @@ pub fn parse_workbook(workbook_xml: &[u8], rels_xml: &[u8]) -> WorkbookXml {
     out
 }
 
+/// The edge of a border that an element names.
+fn border_side<'a>(b: &'a mut Borders, side: &[u8]) -> &'a mut Option<BorderEdge> {
+    match side {
+        b"left" => &mut b.l,
+        b"right" => &mut b.r,
+        b"top" => &mut b.t,
+        _ => &mut b.b,
+    }
+}
+
+/// One element of a `<font>`.
+pub(crate) fn read_font_part(f: &mut FontStyle, name: &[u8], e: &BytesStart) {
+    let on = !matches!(
+        attr(e, b"val").as_deref(),
+        Some("0") | Some("false") | Some("none")
+    );
+    match name {
+        b"b" => f.b = on.then_some(true),
+        b"i" => f.i = on.then_some(true),
+        b"u" => f.u = on.then_some(true),
+        b"strike" => f.s = on.then_some(true),
+        b"sz" => {
+            f.size = attr(e, b"val")
+                .and_then(|v| v.parse().ok())
+                .filter(|s: &f64| (*s - 11.0).abs() > f64::EPSILON)
+        }
+        b"color" => {
+            f.color = attr(e, b"rgb")
+                .and_then(|c| argb(&c))
+                .filter(|c| c != "#000000")
+        }
+        _ => {}
+    }
+}
+
 /// Parse `xl/styles.xml` into one `CellStyle` per `cellXfs` entry.
 pub fn parse_styles(xml: &[u8]) -> Vec<CellStyle> {
     let mut numfmts: HashMap<u32, String> = HashMap::new();
     let mut fonts: Vec<FontStyle> = Vec::new();
     let mut fills: Vec<Option<String>> = Vec::new();
+    let mut borders: Vec<Borders> = Vec::new();
     let mut xfs: Vec<CellStyle> = Vec::new();
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut section: Vec<u8> = Vec::new();
     let mut cur_font: Option<FontStyle> = None;
     let mut cur_fill: Option<Option<String>> = None;
+    let mut cur_border: Option<Borders> = None;
+    // The side of the border being read: its color follows as an element of its own.
+    let mut side: Option<Vec<u8>> = None;
     let mut cur_xf: Option<CellStyle> = None;
     loop {
         let ev = r.read_event_into(&mut buf);
@@ -130,14 +171,19 @@ pub fn parse_styles(xml: &[u8]) -> Vec<CellStyle> {
                             fills.push(f);
                         }
                     }
+                    b"border" => {
+                        if let Some(b) = cur_border.take() {
+                            borders.push(b);
+                        }
+                    }
+                    b"left" | b"right" | b"top" | b"bottom" => side = None,
                     b"xf" => {
                         if let Some(x) = cur_xf.take() {
                             xfs.push(x);
                         }
                     }
-                    b"fonts" | b"fills" | b"cellXfs" | b"numFmts" | b"cellStyleXfs" => {
-                        section.clear()
-                    }
+                    b"fonts" | b"fills" | b"borders" | b"cellXfs" | b"numFmts"
+                    | b"cellStyleXfs" => section.clear(),
                     _ => {}
                 }
                 buf.clear();
@@ -172,27 +218,8 @@ pub fn parse_styles(xml: &[u8]) -> Vec<CellStyle> {
                 }
             }
             b"b" | b"i" | b"u" | b"strike" | b"sz" | b"color" if cur_font.is_some() => {
-                let on = !matches!(
-                    attr(&e, b"val").as_deref(),
-                    Some("0") | Some("false") | Some("none")
-                );
                 if let Some(f) = cur_font.as_mut() {
-                    match name.as_slice() {
-                        b"b" => f.b = on.then_some(true),
-                        b"i" => f.i = on.then_some(true),
-                        b"u" => f.u = on.then_some(true),
-                        b"strike" => f.s = on.then_some(true),
-                        b"sz" => {
-                            f.size = attr(&e, b"val")
-                                .and_then(|v| v.parse().ok())
-                                .filter(|s: &f64| (*s - 11.0).abs() > f64::EPSILON)
-                        }
-                        _ => {
-                            f.color = attr(&e, b"rgb")
-                                .and_then(|c| argb(&c))
-                                .filter(|c| c != "#000000")
-                        }
-                    }
+                    read_font_part(f, &name, &e);
                 }
             }
             b"fill" if section == b"fills" => {
@@ -205,6 +232,43 @@ pub fn parse_styles(xml: &[u8]) -> Vec<CellStyle> {
             b"fgColor" if cur_fill.is_some() => {
                 if let Some(c) = attr(&e, b"rgb").and_then(|c| argb(&c)) {
                     cur_fill = Some(Some(c));
+                }
+            }
+            b"border" if section == b"borders" => {
+                cur_border = Some(Borders::default());
+                if empty {
+                    borders.push(Borders::default());
+                    cur_border = None;
+                }
+            }
+            s @ (b"left" | b"right" | b"top" | b"bottom") if cur_border.is_some() => {
+                let style = match attr(&e, b"style").as_deref() {
+                    None | Some("none") => None,
+                    Some("medium" | "mediumDashed" | "mediumDashDot" | "mediumDashDotDot") => {
+                        Some(BorderStyle::Medium)
+                    }
+                    Some("thick" | "double") => Some(BorderStyle::Thick),
+                    Some("dashed" | "dotted" | "dashDot" | "dashDotDot" | "slantDashDot") => {
+                        Some(BorderStyle::Dashed)
+                    }
+                    Some(_) => Some(BorderStyle::Thin),
+                };
+                if let (Some(b), Some(style)) = (cur_border.as_mut(), style) {
+                    *border_side(b, s) = Some(BorderEdge {
+                        style,
+                        color: "#000000".into(),
+                    });
+                    side = (!empty).then(|| s.to_vec());
+                }
+            }
+            b"color" if side.is_some() => {
+                if let (Some(b), Some(s), Some(c)) = (
+                    cur_border.as_mut(),
+                    side.as_deref(),
+                    attr(&e, b"rgb").and_then(|c| argb(&c)),
+                ) && let Some(edge) = border_side(b, s)
+                {
+                    edge.color = c;
                 }
             }
             b"xf" if section == b"cellXfs" => {
@@ -228,6 +292,12 @@ pub fn parse_styles(xml: &[u8]) -> Vec<CellStyle> {
                     && let Some(Some(c)) = fills.get(fid)
                 {
                     st.fill = Some(c.clone());
+                }
+                if let Some(id) = attr(&e, b"borderId").and_then(|v| v.parse::<usize>().ok())
+                    && let Some(b) = borders.get(id)
+                    && *b != Borders::default()
+                {
+                    st.border = Some(b.clone());
                 }
                 if empty {
                     xfs.push(st);
@@ -276,6 +346,8 @@ pub struct SheetExtras {
     pub col_widths: Vec<(u32, f64)>,
     /// Row heights in px.
     pub row_heights: Vec<(u32, f64)>,
+    /// Hidden rows (by hand or by a filter).
+    pub hidden_rows: Vec<u32>,
     /// Frozen `(rows, cols)`.
     pub frozen: (u32, u32),
     /// Merges.
@@ -287,6 +359,11 @@ pub struct SheetExtras {
     pub autofilter: Option<(Rect, Vec<FilterListColumn>)>,
     /// Relationship id of the sheet's drawing (its charts).
     pub drawing: Option<String>,
+}
+
+/// Is this attribute `1` or `true`?
+fn is_on(e: &BytesStart, name: &[u8]) -> bool {
+    matches!(attr(e, name).as_deref(), Some("1") | Some("true"))
 }
 
 /// Stored column width (which already includes the 5 px padding) → pixels (Calibri 11).
@@ -351,19 +428,33 @@ pub fn parse_sheet(xml: &[u8], max_cells: usize) -> SheetExtras {
                         attr(&e, b"customWidth").as_deref(),
                         Some("1") | Some("true")
                     );
+                    // A hidden column is one of width 0.
+                    let hidden = is_on(&e, b"hidden");
+                    let width = if hidden {
+                        Some(0.0)
+                    } else {
+                        attr(&e, b"width")
+                            .filter(|_| custom)
+                            .and_then(|w| w.parse::<f64>().ok())
+                            .filter(|w| w.is_finite())
+                    };
                     if let (Some(min), Some(max), Some(w)) =
-                        (attr(&e, b"min"), attr(&e, b"max"), attr(&e, b"width"))
-                        && let (Ok(min), Ok(max), Ok(w)) =
-                            (min.parse::<u32>(), max.parse::<u32>(), w.parse::<f64>())
-                        && custom
+                        (attr(&e, b"min"), attr(&e, b"max"), width)
+                        && let (Ok(min), Ok(max)) = (min.parse::<u32>(), max.parse::<u32>())
                         && (1..=MAX_COLS).contains(&min)
                         && min <= max
-                        && w.is_finite()
                     {
                         col_spans.push((min - 1, max.min(MAX_COLS) - 1, width_to_px(w)));
                     }
                 }
                 b"row" => {
+                    if is_on(&e, b"hidden")
+                        && out.hidden_rows.len() < MAX_ROWS as usize
+                        && let Some(Ok(rr)) = attr(&e, b"r").map(|v| v.parse::<u32>())
+                        && (1..=MAX_ROWS).contains(&rr)
+                    {
+                        out.hidden_rows.push(rr - 1);
+                    }
                     let custom = matches!(
                         attr(&e, b"customHeight").as_deref(),
                         Some("1") | Some("true")

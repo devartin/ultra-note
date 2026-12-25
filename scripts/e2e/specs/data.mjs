@@ -281,9 +281,9 @@ export default async function run({ shots }) {
     const table = schema.views.find((v) => v.layout === 'table');
     await u.click(table.name, { within: '.edb-tabs, [role=tablist], main', selector: '[role=tab]' });
     await sleep(600);
-    await u.click('Group', { within: 'main', selector: 'button' });
-    await nativeClick(s, '.edb-group [aria-haspopup=listbox]');
-    await u.click('Stage', { within: 'body', selector: '[role=option]' });
+    await nativeClick(s, '.edb-view-key');
+    await u.click('Group', { within: '.edb-view-panel', selector: 'button' });
+    await u.click('Stage', { within: '.edb-view-panel', selector: 'button' });
     await sleep(400);
     await s.keys(KEY.escape);
     await waitFor(async () => {

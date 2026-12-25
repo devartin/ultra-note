@@ -1,13 +1,13 @@
 /**
  * Market data sources (SPEC §17.2, 1.0 brief §2.4; EE-N06, EE-29). One row per source in plain words: what it gives,
- * on or off, and for Finnhub and Tiingo a free key. Saving a key checks it with one real request first: a key the
+ * on or off, and for Finnhub and Tiingo a free key, whose field opens with Add key. Saving a key checks it with one real request first: a key the
  * provider refuses is not saved and the field says why; when the provider can't be reached the key is saved and the
  * row says it will be checked later. "Check" runs one request and answers in plain words. Fallback order, rate limits
  * and health dots stay out of sight: the defaults are right for almost everyone.
  *
  * Settings, Connections (More options) and the Investments setup step both render this.
  */
-import { CheckCircle2, ExternalLink, ShieldCheck } from "lucide-react";
+import { CheckCircle2, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, hasCode } from "@/backend";
 import type { ProviderInfo, ProviderTestResult } from "@/backend/types";
@@ -65,7 +65,9 @@ function ProviderRow({ p, onChange }: { p: ProviderInfo; onChange: (p: ProviderI
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState<null | "save" | "check" | "toggle" | "remove">(null);
   const [note, setNote] = useState<Note>(null);
-  const needsKeyForm = p.needsKey && (!p.configured || editing);
+  // No empty form at rest: a source without a key has one quiet key that opens its field.
+  const needsKeyForm = p.needsKey && editing;
+  const missing = p.needsKey && !p.configured;
   const storage = keyStorageNote(useKeyStorage());
 
   const saveKey = async () => {
@@ -142,15 +144,38 @@ function ProviderRow({ p, onChange }: { p: ProviderInfo; onChange: (p: ProviderI
 
   return (
     <li className="ig-prov" data-provider={p.id}>
-      <div className="flex items-start gap-3">
+      <div className="ig-prov-head">
         <div className="min-w-0 flex-1">
-          <div className="text-body font-medium text-primary">{p.name}</div>
-          <div className="text-caption text-tertiary">
+          <div className="ig-prov-name">{p.name}</div>
+          <div className="ig-prov-about">
             {ABOUT[p.id] ?? p.caps.join(", ")}
-            {p.needsKey && !p.configured ? " Needs a free key." : null}
+            {missing ? " Needs a free key." : null}
           </div>
         </div>
-        {!needsKeyForm ? <Switch checked={p.enabled} disabled={!!busy} onCheckedChange={(on) => void toggle(on)} aria-label={`Use ${p.name}`} /> : null}
+        {needsKeyForm ? null : missing ? (
+          <Button size="sm" onClick={() => setEditing(true)}>
+            Add key…
+          </Button>
+        ) : (
+          <>
+            <span className="ig-prov-acts">
+              <Button size="sm" variant="ghost" loading={busy === "check"} onClick={() => void check()}>
+                Check
+              </Button>
+              {p.needsKey ? (
+                <>
+                  <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setEditing(true)}>
+                    Replace key
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void remove()}>
+                    Remove key
+                  </Button>
+                </>
+              ) : null}
+            </span>
+            <Switch checked={p.enabled} disabled={!!busy} onCheckedChange={(on) => void toggle(on)} aria-label={`Use ${p.name}`} />
+          </>
+        )}
       </div>
       {needsKeyForm ? (
         <div className="mt-3 flex flex-col gap-2">
@@ -172,15 +197,14 @@ function ProviderRow({ p, onChange }: { p: ProviderInfo; onChange: (p: ProviderI
               fieldClassName="flex-1"
               wrapperClassName="flex-1"
               aria-label={`${p.name} key`}
+              autoFocus
             />
             <Button size="sm" variant="primary" disabled={!key.trim() || !!busy} loading={busy === "save"} onClick={() => void saveKey()}>
               Save key
             </Button>
-            {editing ? (
-              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-                Cancel
-              </Button>
-            ) : null}
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
           </div>
           {busy === "save" ? <p className="text-caption text-tertiary">Checking the key with {p.name}</p> : null}
           {SIGNUP[p.id] ? (
@@ -194,28 +218,7 @@ function ProviderRow({ p, onChange }: { p: ProviderInfo; onChange: (p: ProviderI
             </div>
           ) : null}
         </div>
-      ) : (
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          {p.needsKey ? (
-            <span className="inline-flex items-center gap-1 text-caption text-secondary">
-              <ShieldCheck size={12} aria-hidden /> Key saved
-            </span>
-          ) : null}
-          <button type="button" className="ig-link" disabled={!!busy} onClick={() => void check()}>
-            {busy === "check" ? `Checking ${p.name}` : "Check"}
-          </button>
-          {p.needsKey ? (
-            <>
-              <button type="button" className="ig-link" disabled={!!busy} onClick={() => setEditing(true)}>
-                Replace key
-              </button>
-              <button type="button" className="ig-link" disabled={!!busy} onClick={() => void remove()}>
-                Remove key
-              </button>
-            </>
-          ) : null}
-        </div>
-      )}
+      ) : null}
       {note ? (
         <p className={cn("ig-note", `is-${note.tone}`)} role="status">
           {note.tone === "ok" ? <CheckCircle2 size={12} aria-hidden /> : null}
@@ -248,7 +251,7 @@ export function ProvidersPanel({ compact, onChange }: { compact?: boolean; onCha
       {!list && !error ? (
         <div className="flex flex-col gap-2">
           {Array.from({ length: 4 }, (_, i) => (
-            <Skeleton key={i} height={56} radius={10} />
+            <Skeleton key={i} height={40} />
           ))}
         </div>
       ) : null}
@@ -266,10 +269,7 @@ export function ProvidersPanel({ compact, onChange }: { compact?: boolean; onCha
           ))}
         </ul>
       ) : null}
-      <p className="flex items-start gap-2 text-caption text-tertiary">
-        <ShieldCheck size={14} className="mt-px flex-none" aria-hidden />
-        {PROVIDER_DISCLOSURE}
-      </p>
+      <p className="ig-prov-about">{PROVIDER_DISCLOSURE}</p>
     </div>
   );
 }

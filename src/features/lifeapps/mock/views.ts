@@ -76,14 +76,17 @@ export function lifeosToday(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today
     const due = read.date(r, t.p('task.due'));
     // Timed values count on their day in the Settings time zone, as in Rust.
     const dueDay = dayOf(due);
-    if (dueDay === today) out.dueToday += 1;
+    const sched = read.date(r, t.p('task.scheduled'));
+    const schedDay = dayOf(sched);
+    // Planned for today, or for a day that passed without the task being done (Rust `for_today`).
+    const planned = !!schedDay && schedDay <= today;
     const late = !!dueDay && dueDay < today;
     if (late) out.overdue += 1;
+    else if (dueDay === today || planned) out.dueToday += 1;
     if (st === 'inbox') out.inbox += 1;
     const top3 = read.bool(r, t.p('task.top3'));
-    const sched = read.date(r, t.p('task.scheduled'));
-    const schedToday = dayOf(sched) === today;
-    if (!(top3 || (!!dueDay && dueDay <= today) || schedToday)) continue;
+    const schedToday = schedDay === today;
+    if (!(top3 || (!!dueDay && dueDay <= today) || planned)) continue;
     const at = sched?.time && schedToday ? sched.start : due?.time ? due.start : null;
     const rec = r.values[t.p('task.recurrence')?.id ?? ''];
     picked.push({
@@ -151,13 +154,14 @@ export function lifeosLists(ctx: MockCtx, db: DbApi, inst: InstanceRecord): Life
 const RANK: Record<HabitLogStatus, number> = { done: 5, partial: 4, frozen: 3, skipped: 2, missed: 1 };
 
 export function habitsView(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today: string, heatDays: number): HabitsView {
-  const out: HabitsView = { habitsDatabaseId: null, logDatabaseId: null, due: 0, done: 0, week: 0, monthCheckins: 0, weekly: [], habits: [] };
+  const out: HabitsView = { habitsDatabaseId: null, logDatabaseId: null, due: 0, done: 0, week: null, grace: 'never_miss_twice', monthCheckins: 0, weekly: [], habits: [] };
   const h = byRole(ctx, db, inst, 'habit.name');
   if (!h) return out;
   const log = byRole(ctx, db, inst, 'log.date');
   out.habitsDatabaseId = h.id;
   out.logDatabaseId = log?.id ?? null;
-  const grace = String(inst.answers.grace ?? 'never_miss_twice');
+  const grace: HabitsView['grace'] = inst.answers.grace === 'strict' || inst.answers.grace === 'skip_days' ? inst.answers.grace : 'never_miss_twice';
+  out.grace = grace;
   // habit → day → best check-in
   type Day = { status: HabitLogStatus; rowId: Id; value: number | null };
   const days = new Map<Id, Map<string, Day>>();
@@ -208,42 +212,64 @@ export function habitsView(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today:
     const e = days.get(id)?.get(d);
     return !e ? 0 : e.status === 'done' ? 1 : e.status === 'partial' ? 0.5 : 0;
   };
-  const dow = (new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7;
-  const monday = addDays(today, -dow);
-  let exp = 0;
-  let sum = 0;
+  const rests = (id: Id, d: string) => {
+    const st = days.get(id)?.get(d)?.status;
+    return st === 'skipped' || st === 'frozen';
+  };
+  const monday = mondayOf(today);
+  const weekDone = (id: Id) => {
+    let n = 0;
+    for (let d = monday; d <= today; d = addDays(d, 1)) if (got(id, d) > 0) n += 1;
+    return n;
+  };
+  const dueToday = (def: HabitDef) => isExpected(def, today) && !rests(def.id, today) && (def.schedule !== 'x_per_week' || got(def.id, today) > 0 || weekDone(def.id) < def.perWeek);
   for (const { def } of defs) {
-    const weekly = def.schedule === 'x_per_week';
-    if (isExpected(def, today) || weekly) {
-      out.due += 1;
-      if (got(def.id, today) > 0) out.done += 1;
-    }
-    for (let d = monday; d <= today; d = addDays(d, 1)) {
-      if (!weekly && !isExpected(def, d)) continue;
-      exp += weekly ? def.perWeek / 7 : 1;
-      sum += got(def.id, d);
-    }
+    if (!dueToday(def)) continue;
+    out.due += 1;
+    if (got(def.id, today) >= 1) out.done += 1;
   }
-  out.week = exp ? Math.min(1, sum / exp) : 0;
-  if (heatDays > 0) {
-    // Weeks before any habit expected a check-in are left out (as in Rust).
-    let started = false;
+  // [done, expected] of one habit in the week that starts on `mon`, up to today. What can still be done (the rest of
+  // today, a weekly target with days left) is not expected yet, so it is never counted as missed (views.rs `week_of`).
+  const weekOf = (def: HabitDef, mon: string): [number, number] => {
+    const from = mon > def.started ? mon : def.started;
+    const sunday = addDays(mon, 6);
+    const to = sunday < today ? sunday : today;
+    let sum = 0;
+    if (from > to) return [0, 0];
+    if (def.schedule === 'x_per_week') {
+      const target = Math.min(def.perWeek, daysBetween(from, sunday) + 1);
+      for (let d = from; d <= to; d = addDays(d, 1)) sum += got(def.id, d);
+      sum = Math.min(sum, target);
+      const next = got(def.id, today) > 0 || rests(def.id, today) ? addDays(today, 1) : today;
+      const left = Math.max(0, daysBetween(next, sunday) + 1);
+      return [sum, sum + Math.max(0, target - sum - left)];
+    }
+    let exp = 0;
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      if (!isExpected(def, d)) continue;
+      const c = got(def.id, d);
+      sum += c;
+      exp += d === today ? c : grace === 'skip_days' && rests(def.id, d) ? 0 : 1;
+    }
+    return [sum, exp];
+  };
+  const share = (mon: string): number | null => {
+    let sum = 0;
+    let exp = 0;
+    for (const { def } of defs) {
+      const [g, e] = weekOf(def, mon);
+      sum += g;
+      exp += e;
+    }
+    return exp > 0 ? sum / exp : null;
+  };
+  out.week = share(monday);
+  if (heatDays > 0)
     for (let w = 11; w >= 0; w--) {
-      const end = addDays(today, -w * 7);
-      const start = addDays(end, -6);
-      let e = 0;
-      let g = 0;
-      for (let d = start; d <= end; d = addDays(d, 1)) {
-        for (const { def } of defs) {
-          if (def.schedule === 'x_per_week' || !isExpected(def, d)) continue;
-          e += 1;
-          if (got(def.id, d) > 0) g += 1;
-        }
-      }
-      started ||= e > 0;
-      if (started) out.weekly.push({ week: start, pct: e ? Math.round((g / e) * 1000) / 10 : 0 });
+      const mon = addDays(monday, -w * 7);
+      const p = share(mon);
+      if (p !== null) out.weekly.push({ week: mon, pct: Math.round(p * 1000) / 10 });
     }
-  }
   for (const { r, def, cols } of defs) {
     const m = days.get(def.id) ?? new Map<string, Day>();
     // Every check-in of the habit (not only the best one of each day): the rate's start date reads them all.
@@ -275,7 +301,8 @@ export function habitsView(ctx: MockCtx, db: DbApi, inst: InstanceRecord, today:
       target: read.num(r, h.p('habit.target')),
       unit: read.text(r, h.p('habit.unit')),
       cue: read.text(r, h.p('habit.cue')),
-      due: isExpected(def, today) || def.schedule === 'x_per_week',
+      due: dueToday(def),
+      weekDone: weekDone(def.id),
       today: t ? { rowId: t.rowId, status: t.status, value: t.value } : null,
       streak: s.current,
       best: s.best,

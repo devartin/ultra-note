@@ -1,0 +1,124 @@
+/* The example Home beside first run's questions: the app's own parts at four fifths of their size, in a window whose top left
+   corner is in sight. Tokens only; what the parts look like is theirs (home.css, shell.css, day.css). */
+
+.onb-window {
+  --k: 0.8;
+  --from: calc(var(--col-left) + var(--col) + clamp(44px, 6.2vw, 120px));
+  position: absolute;
+  left: var(--from);
+  top: clamp(56px, 10.2vh, 92px);
+  /* what is seen is whole: the page's right margin is the window's; a small window is cut off like one behind another */
+  width: max(760px, calc((100vw - var(--from)) / var(--k) + 8px));
+  height: calc((100vh - clamp(56px, 10.2vh, 92px)) / var(--k) + 16px);
+  transform: scale(var(--k));
+  transform-origin: 0 0;
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--edge-float);
+  animation: emp-fade-in var(--dur-row) var(--ease-out) both; /* motion: firstRunStep */
+}
+@media (max-width: 859px) {
+  .onb-window {
+    display: none;
+  }
+}
+.onb-app {
+  --sb-gutter: 10px;
+  --sb-on: var(--bg-current);
+  --sb-on-edge: var(--edge-current);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--bg-window);
+  pointer-events: none;
+  user-select: none;
+}
+.onb-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--sidebar-width);
+  padding-bottom: 20px; /* its foot stays in sight above the window's own */
+}
+.onb-rows {
+  flex: 1;
+  padding: 0 10px;
+}
+.onb-head {
+  padding: 0 4px;
+  font-size: calc(12rem / 14);
+  line-height: calc(16 / 12);
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.onb-lights {
+  display: flex;
+  gap: 8px;
+}
+.onb-lights i {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--state-active);
+}
+/* New and Add, drawn as keys: nothing here can be pressed */
+.onb-key,
+.onb-add {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  font-weight: 500;
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+}
+.onb-key svg {
+  width: 16px;
+  height: 16px;
+  color: var(--icon);
+}
+.onb-add {
+  height: 36px;
+  padding: 0 16px;
+}
+.onb-sheet {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin: var(--sheet-inset) var(--sheet-inset) var(--sheet-inset) 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  box-shadow: var(--edge-sheet);
+}
+.onb-example {
+  position: absolute;
+  top: 16px;
+  left: var(--page-gutter);
+  font-size: calc(13rem / 14);
+  line-height: calc(20 / 13);
+  color: var(--text-tertiary);
+}
+.onb-home {
+  max-width: calc(var(--page-wide) + 2 * var(--page-gutter));
+  padding: 60px var(--page-gutter) 0;
+  container: hm / inline-size;
+}
+.onb-capture {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(16rem / 14);
+  letter-spacing: -0.006em;
+  color: var(--text-tertiary);
+}
+.onb-block {
+  --drop: 4px;
+  animation: emp-slab-settle var(--dur-row) var(--ease-out) both; /* motion: rowInsert */
+}

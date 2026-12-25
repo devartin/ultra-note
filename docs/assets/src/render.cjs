@@ -5,11 +5,12 @@
  *   npm run media:art                 capture fresh screenshots, then render every PNG
  *   npm run media:art -- --port 1907  use (or start) the mock app on this port
  *   npm run media:art -- --compose    re-render from the last captures only (no app needed)
+ *   npm run media:art -- --out /tmp/x  write the PNGs somewhere else (to look before replacing the real ones)
  *
  * Step 1 captures real screens from the mock app (seed "demo", clock frozen at
  * 2026-11-26 15:30 UTC) at 2x into docs/assets/src/.shots/. If nothing answers on the port,
  * the script starts `vite` with the mock backend itself and stops it when done.
- * Step 2 lays those captures out with art.html (IBM Plex Sans from node_modules, the app mark
+ * Step 2 lays those captures out with art.html (the system typeface, so run it on a Mac; the app mark
  * from public/emp.svg) and writes the final PNGs to docs/assets/.
  *
  * Nothing in the art is drawn by hand except the window frame around a screenshot.
@@ -20,31 +21,20 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
+const { launch, resolveRoutes } = require('../../../scripts/gates/lib.js');
 
 const HERE = __dirname;
 const ROOT = path.resolve(HERE, '../../..');
-const OUT = path.resolve(HERE, '..');
+let OUT = path.resolve(HERE, '..');
 const SHOTS = path.join(HERE, '.shots');
 const FREEZE = '2026-11-26T15:30:00Z';
-
-function loadPlaywright() {
-  try {
-    return require('playwright');
-  } catch {
-    try {
-      return require('/opt/node-tools/node_modules/playwright');
-    } catch {
-      console.error('Playwright is not installed. Point NODE_PATH at a global install that has it.');
-      process.exit(2);
-    }
-  }
-}
 
 function args() {
   const out = { port: Number(process.env.MEDIA_PORT || 1907), capture: true, compose: true };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     if (a[i] === '--port') out.port = Number(a[++i]);
+    else if (a[i] === '--out') OUT = path.resolve(a[++i]);
     else if (a[i] === '--compose') out.capture = false;
     else if (a[i] === '--capture') out.compose = false;
   }
@@ -96,15 +86,17 @@ function stopServer(child) {
 // at 960 wide, where its overview is one column, so the feature crop can hold net worth, the chart
 // and the month's figures without catching the edge of a second column.
 const SCREENS = [
-  { id: 'home', open: null, width: 1280, height: 960 },
-  { id: 'money', open: 'Money HQ', width: 960, height: 1040 },
-  { id: 'crm', open: 'Client CRM', width: 1280, height: 900 },
+  { id: 'home', at: '/home', width: 1280, height: 960 },
+  { id: 'money', at: '@money-hq', width: 960, height: 1040 },
+  { id: 'crm', at: '@page:Client CRM', width: 1280, height: 900 },
 ];
 
-async function capture(pw, port) {
+async function capture(port) {
   fs.mkdirSync(SHOTS, { recursive: true });
-  const browser = await pw.chromium.launch();
+  const browser = await launch();
   try {
+    // The routes by name, from the running app: ids change whenever the demo data does.
+    const routes = new Map((await resolveRoutes(browser, { port, seed: 'demo', freeze: FREEZE }, SCREENS.map((s) => s.at))).map((x) => [x.name, x.route]));
     for (const theme of ['light', 'dark']) {
       for (const s of SCREENS) {
         const ctx = await browser.newContext({
@@ -123,15 +115,8 @@ async function capture(pw, port) {
           window.addEventListener('emp:route-ready', (e) => window.__empReady.push(e.detail));
         }, theme);
         const page = await ctx.newPage();
-        await page.goto(`http://localhost:${port}/?seed=demo&freeze=${encodeURIComponent(FREEZE)}#/home`, { waitUntil: 'domcontentloaded' });
+        await page.goto(`http://localhost:${port}/?seed=demo&freeze=${encodeURIComponent(FREEZE)}#${routes.get(s.at)}`, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => window.__empReady.length > 0, null, { timeout: 45000 });
-        if (s.open) {
-          const before = await page.evaluate(() => window.__empReady.length);
-          await page.getByText(s.open, { exact: true }).first().click();
-          await page
-            .waitForFunction((n) => window.__empReady.length > n, before, { timeout: 20000 })
-            .catch(() => {});
-        }
         await page.mouse.move(s.width - 1, s.height - 1);
         await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
         await page.evaluate(() => document.fonts.ready);
@@ -156,14 +141,14 @@ const RENDERS = [
   { kind: 'features', theme: 'dark', w: 1200, h: 536, scale: 2, file: 'features-dark.png' },
 ];
 
-async function compose(pw) {
+async function compose() {
   for (const s of SCREENS) {
     for (const t of ['light', 'dark']) {
       const f = path.join(SHOTS, `${s.id}-${t}.png`);
       if (!fs.existsSync(f)) throw new Error(`missing capture ${path.relative(ROOT, f)}; run without --compose first`);
     }
   }
-  const browser = await pw.chromium.launch();
+  const browser = await launch();
   try {
     for (const r of RENDERS) {
       const ctx = await browser.newContext({ viewport: { width: r.w, height: r.h }, deviceScaleFactor: r.scale, colorScheme: r.theme });
@@ -183,14 +168,14 @@ async function compose(pw) {
 
 (async () => {
   const opts = args();
-  const pw = loadPlaywright();
+  fs.mkdirSync(OUT, { recursive: true });
   let server = null;
   try {
     if (opts.capture) {
       server = await ensureServer(opts.port);
-      await capture(pw, opts.port);
+      await capture(opts.port);
     }
-    if (opts.compose) await compose(pw);
+    if (opts.compose) await compose();
   } finally {
     stopServer(server);
   }

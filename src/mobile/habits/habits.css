@@ -1,0 +1,186 @@
+/* Habits on the phone (docs/design/LOOK.md): keys that stay down, days as small squares in the habit's own colour. */
+.ph-hab-list .ph-row-lead {
+  width: 58px;
+}
+.ph-hab-list .ph-row {
+  min-height: 68px;
+}
+.ph-hab-list .ph-row[data-lead]::after {
+  left: 68px;
+}
+.ph-hab-list .ph-row-meta {
+  padding: 5px 0 1px;
+  line-height: 0;
+}
+.ph-hab-marks {
+  --m: var(--c-slate);
+  display: flex;
+  gap: 4px;
+}
+.ph-hab-marks[data-color="blue"] {
+  --m: var(--c-blue);
+}
+.ph-hab-marks[data-color="teal"] {
+  --m: var(--c-teal);
+}
+.ph-hab-marks[data-color="green"] {
+  --m: var(--c-green);
+}
+.ph-hab-marks[data-color="amber"] {
+  --m: var(--c-amber);
+}
+.ph-hab-marks[data-color="coral"] {
+  --m: var(--c-coral);
+}
+.ph-hab-marks[data-color="rose"] {
+  --m: var(--c-rose);
+}
+.ph-hab-marks > i {
+  position: relative;
+  width: 14px;
+  height: 6px;
+  border-radius: var(--radius-bar);
+  background: var(--state-selected);
+}
+.ph-hab-marks > i[data-m="done"] {
+  background: color-mix(in srgb, var(--m) 58%, var(--bg-canvas));
+}
+.ph-hab-marks > i[data-m="part"] {
+  background: color-mix(in srgb, var(--m) 30%, var(--bg-canvas));
+}
+.ph-hab-marks > i[data-today][data-m="done"] {
+  background: var(--m);
+}
+.ph-hab-marks > i[data-today][data-m="part"] {
+  background: color-mix(in srgb, var(--m) 58%, var(--bg-canvas));
+}
+/* Missed, and the streak went on. */
+.ph-hab-marks > i[data-m="forgiven"] {
+  border: 1px solid color-mix(in srgb, var(--m) 58%, var(--bg-canvas));
+  background: none;
+}
+/* Nothing was asked of that day, or it is still to come: only a dot. */
+.ph-hab-marks > i:is([data-m="off"], [data-m="ahead"], [data-m="rest"]) {
+  background: none;
+}
+.ph-hab-marks > i:is([data-m="off"], [data-m="ahead"], [data-m="rest"])::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 6px;
+  width: 2px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--text-disabled);
+}
+.ph-hab-marks > i[data-m="open"] {
+  background: none;
+  box-shadow: var(--edge-ring);
+}
+.ph-hab-grace {
+  margin: 0;
+  padding: 8px 0 4px;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+}
+.ph-hab-all {
+  display: block;
+  min-height: 44px;
+  margin: 0 auto 8px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+}
+.ph-hab-all:active {
+  opacity: 0.6;
+}
+.ph-hab-month {
+  padding: 4px 0 6px;
+}
+.ph-hab-month .ph-hab-marks {
+  display: grid;
+  grid-template-columns: repeat(15, 1fr);
+  gap: 5px;
+}
+.ph-hab-month .ph-hab-marks > i {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: var(--radius-xs);
+}
+.ph-hab-month .ph-hab-marks > i::after {
+  top: calc(50% - 1px);
+  left: calc(50% - 1px);
+}
+.ph-hab-ideas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 0 4px;
+}
+.ph-hab-ideas > .ph-chip {
+  background: var(--bg-raised-hover);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+}
+
+/* How much */
+.ph-hab-amount {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0 16px;
+}
+.ph-hab-amount > button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-key);
+  background: var(--bg-raised-hover);
+  box-shadow: var(--edge-raised);
+  color: var(--icon-strong);
+}
+.ph-hab-amount > button:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+.ph-hab-amount > button:disabled {
+  color: var(--text-disabled);
+}
+.ph-hab-amount > label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+.ph-hab-amount input {
+  width: 100%;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(40px * var(--type-scale));
+  font-weight: 600;
+  letter-spacing: -0.026em;
+  text-align: center;
+}
+.ph-hab-amount input::placeholder {
+  color: var(--text-disabled);
+}
+.ph-hab-amount span {
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+}

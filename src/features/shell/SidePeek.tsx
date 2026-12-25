@@ -5,9 +5,9 @@
 import { ChartLine, Maximize2 } from "lucide-react";
 import { useEffect, useRef, type ComponentType } from "react";
 import { navigate, type AppRoute } from "@/app/router";
-import { RouteView } from "@/app/routes";
+import { RouteView, useRouteArea } from "@/app/routes";
 import { useNav } from "@/stores/nav";
-import { isProject, useTree } from "@/stores/tree";
+import { useTree } from "@/stores/tree";
 import { docOf, useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
@@ -18,7 +18,10 @@ import { toast } from "@/ui/Toast";
 import { PageIcon } from "./PageIcon";
 import { lifeAppIdentity } from "./Sidebar/lifeAppIdentity";
 
-/** What the peek shows: the page's icon and title, an app's name and glyph (rows opened from the sidebar), Markets. */
+/**
+ * What the peek shows: the page's icon and title, an app's name and glyph (rows opened from the sidebar), or Markets.
+ * A row's page names its database in a bar of its own; this is where that bar belongs (`data-peek-slot`).
+ */
 function PeekTitle({ route }: { route: AppRoute }) {
   const meta = useTree((s) => (route.t === "page" || route.t === "db" || route.t === "sheet" ? s.byId.get(route.id) : undefined));
   const appId = useWorkspace((s) => (route.t === "app" ? s.lifeapps.find((i) => i.id === route.instanceId)?.appId : undefined));
@@ -33,10 +36,11 @@ function PeekTitle({ route }: { route: AppRoute }) {
     return named(app.icon, app.name);
   }
   if (route.t === "markets") return named(ChartLine, "Markets");
-  if (!meta) return <span className="text-body-sm text-tertiary">{route.t === "row" ? "Row" : "Preview"}</span>;
+  if (route.t === "row") return <div data-peek-slot="" className="flex min-w-0 flex-1 items-center" />;
+  if (!meta) return null;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-body-sm font-medium text-secondary">
-      <PageIcon icon={meta.icon} kind={meta.kind} project={isProject(meta)} size={16} />
+      <PageIcon page={meta} size={16} />
       <span className="truncate">{meta.title || "Untitled"}</span>
     </span>
   );
@@ -79,6 +83,15 @@ function usePeekHereFeedback() {
   }, [here]);
 }
 
+/** The peeked route in its own place's ink (the page behind it may belong to another). */
+function PeekBody({ route }: { route: AppRoute }) {
+  return (
+    <div className="emp-peek-route" data-area={useRouteArea(route) ?? "none"}>
+      <RouteView route={route} />
+    </div>
+  );
+}
+
 export function SidePeek() {
   const peek = useUi((s) => s.peek);
   const close = useUi((s) => s.closePeek);
@@ -93,6 +106,20 @@ export function SidePeek() {
     if (peek && mainDoc && mainDoc === docOf(peek)) close();
   }, [peek, mainDoc, close]);
   usePeekHereFeedback();
+  // The page says its own name right under the header: the header's copy waits until that has scrolled away.
+  useEffect(() => {
+    if (!peek) return;
+    document.querySelector(".emp-peek")?.removeAttribute("data-scrolled");
+    // On the document and captured: the sheet is mounted a moment after this, and a screen may scroll inside itself. A wide
+    // table or a short list in it is not the page.
+    const on = (e: Event) => {
+      const t = e.target;
+      const sheet = t instanceof HTMLElement ? t.closest(".emp-peek") : null;
+      if (sheet && t instanceof HTMLElement && t.clientHeight > sheet.clientHeight / 2) sheet.toggleAttribute("data-scrolled", t.scrollTop > 72);
+    };
+    document.addEventListener("scroll", on, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", on, { capture: true });
+  }, [peek]);
   return (
     <Sheet
       open={!!peek}
@@ -111,9 +138,10 @@ export function SidePeek() {
       bodyClassName="!p-0 emp-peek-body"
       header={
         peek ? (
-          <div className="groove-bottom flex h-12 flex-none items-center gap-2 pl-4 pr-12">
-            <PeekTitle route={peek} />
-            <span className="flex-1" />
+          <div className="emp-peek-head">
+            <span className="emp-peek-title" data-repeats={peek.t === "page" || peek.t === "app" || peek.t === "markets" ? "" : undefined}>
+              <PeekTitle route={peek} />
+            </span>
             <Button
               size="sm"
               variant="ghost"
@@ -123,13 +151,13 @@ export function SidePeek() {
                 navigate(peek);
               }}
             >
-              Open as page
+              Open as full page
             </Button>
           </div>
         ) : null
       }
     >
-      {peek ? <RouteView route={peek} /> : null}
+      {peek ? <PeekBody route={peek} /> : null}
     </Sheet>
   );
 }

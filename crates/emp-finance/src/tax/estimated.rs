@@ -8,7 +8,7 @@
 //!
 //! For `safe_harbor` and `current_90`, payments already made (`paid`) are also subtracted before dividing.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -184,7 +184,14 @@ pub fn plan(
     let periods: Vec<(String, NaiveDate)> = est
         .periods
         .iter()
-        .map(|p| (p.id.clone(), calendar.next_business_day_on_or_after(p.due)))
+        .map(|p| {
+            // A year without a pack of its own uses the nearest one's schedule, on that year's dates.
+            let due = p
+                .due
+                .with_year(p.due.year() + req.year - pack.year)
+                .unwrap_or(p.due);
+            (p.id.clone(), calendar.next_business_day_on_or_after(due))
+        })
         .collect();
     let remaining: Vec<usize> = (0..periods.len())
         .filter(|&i| periods[i].1 >= today)
@@ -345,6 +352,24 @@ mod tests {
         // The disclaimer is the screen's footer, not repeated in the plan's note (MO-N08).
         assert!(!c90.note.contains("planning only"));
         assert!(c90.note.starts_with("90% of this year"));
+    }
+
+    #[test]
+    fn another_year_uses_the_schedule_on_its_own_dates() {
+        let us = builtin("us-federal-2026").unwrap();
+        let mut r = req(QuarterlyMethod::SafeHarbor, vec![("2027-04-10", "3300")]);
+        r.year = 2027;
+        let today = "2027-06-10".parse().unwrap();
+        let p = plan(&us, &r, today, &HolidayCalendar::us_irs(2027..=2028)).unwrap();
+        let dates: Vec<String> = p.due.iter().map(|d| d.date.to_string()).collect();
+        // January 15, 2028 is a Saturday, and the Monday after is a holiday.
+        assert_eq!(
+            dates,
+            ["2027-04-15", "2027-06-15", "2027-09-15", "2028-01-18"]
+        );
+        assert_eq!(p.due[0].status, PeriodStatus::Paid);
+        assert_eq!(p.due[1].status, PeriodStatus::DueSoon);
+        assert_eq!(p.due[1].suggested, dec("3300"));
     }
 
     #[test]

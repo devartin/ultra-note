@@ -1,14 +1,14 @@
 /**
- * Life-app landing header (§6.5, PROGRAMME-v3): the h1 (no icon beside it, as Money, Investments and Taxes: DESIGN §5
- * "no icons in headings") and a one-line subtitle, underline tabs, and the app menu — Tune up, sample data, detach and uninstall (with typed confirmation
- * for removing content). `kpis` stays for hubs that still pass a row; Life OS and Habits lead with their work instead.
+ * The header of an app: its name, tabs and actions on the one 60px band every screen shares (shell/PageBand.tsx), and
+ * the app's "…" menu at the right end of the top bar. Its setup lives in that menu with sample data, plain pages and uninstall.
  * Only live apps render it: AppPage shows a detached app's hub as an ordinary page (1.0 brief §2.1).
  */
 import { Settings2 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { LifeAppInstance } from "@/backend/types";
-import { Badge } from "@/ui/Badge";
+import { PageBand } from "@/features/shell/PageBand";
 import { Button } from "@/ui/Button";
+import { MenuItem } from "@/ui/Menu";
 import { Tabs, type TabItem } from "@/ui/Tabs";
 import { AppMenuFor } from "./AppMenuFor";
 import { appVars } from "./identity";
@@ -17,42 +17,53 @@ import { openWizard } from "./wizardStore";
 export interface AppHeaderProps<V extends string> {
   instance: LifeAppInstance;
   title: string;
-  /** One line under the title. `null` while it loads: the line is kept (empty), so nothing below it moves when it
-   *  arrives (a click or typing aimed at the field under the header would otherwise land beside it). */
+  /** One useful sentence under the band. `null` while it loads: the line is kept (empty), so nothing below it moves
+   *  when it arrives (a click or typing aimed at the field under the header would otherwise land beside it). */
   subtitle?: ReactNode;
   kpis?: ReactNode;
   tabs?: TabItem<V>[];
   tab?: V;
   onTab?: (v: V) => void;
-  /** Extra buttons before the menu. */
+  /** At most three; the last one may be the screen's one accent key. */
   actions?: ReactNode;
+  /** More items for the app's "…" menu, above its setup. */
+  menuItems?: ReactNode;
+  /** What the setup item is called where it does one plain thing (Studio: what templates include). */
+  setupLabel?: string;
 }
 
-export function AppHeader<V extends string>({ instance, title, subtitle, kpis, tabs, tab, onTab, actions }: AppHeaderProps<V>) {
+export function AppHeader<V extends string>({ instance, title, subtitle, kpis, tabs, tab, onTab, actions, menuItems, setupLabel = "Change setup…" }: AppHeaderProps<V>) {
   return (
-    <header className="la-hero" style={appVars(instance.appId)}>
-      <div className="la-hero-inner">
-        <div className="la-hero-row">
-          {/* The title keeps its whole width: when it and the actions don't fit on one line (a narrow window), the
-              actions move to a line of their own instead of cutting the title short (fix1 r2, "Spreadshe…" at 900 px). */}
-          <div className="la-hero-title">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate">{title}</h1>
-              {instance.upgradeAvailable ? <Badge tone="accent" dot>Update available</Badge> : null}
-            </div>
-            {subtitle !== undefined && subtitle !== false && subtitle !== "" ? <div className="la-hero-sub mt-0.5 truncate text-body-sm text-secondary">{subtitle ?? "\u00a0"}</div> : null}
-          </div>
-          <div className="la-hero-actions">
-            {actions}
-            <Button variant="secondary" size="sm" icon={Settings2} onClick={() => openWizard(instance.appId, { tuneup: instance.id })}>
-              Tune up
+    <div style={appVars(instance.appId)}>
+      <PageBand
+        title={title}
+        badge={
+          instance.upgradeAvailable ? (
+            <Button size="sm" variant="soft" title={`Look through the setup of ${title} and save it to bring the app up to date`} onClick={() => openWizard(instance.appId, { tuneup: instance.id })}>
+              Update available
             </Button>
-            <AppMenuFor instanceId={instance.id} title={title} />
-          </div>
-        </div>
-        {kpis ? <div className="la-kpis">{kpis}</div> : null}
-        {tabs && tab && onTab ? <Tabs className="la-tabs" value={tab} onValueChange={onTab} items={tabs} aria-label={`${title} sections`} /> : null}
-      </div>
-    </header>
+          ) : null
+        }
+        // Words only: the tabs name the screens, and an icon beside each would say it twice.
+        tabs={tabs && tab && onTab ? <Tabs value={tab} onValueChange={onTab} items={tabs.map(({ icon: _icon, ...t }) => t)} aria-label={`${title} sections`} /> : null}
+        actions={actions}
+        menu={
+          <AppMenuFor
+            instanceId={instance.id}
+            title={title}
+            extra={
+              <>
+                {menuItems}
+                <MenuItem icon={Settings2} onSelect={() => openWizard(instance.appId, { tuneup: instance.id })}>
+                  {setupLabel}
+                </MenuItem>
+              </>
+            }
+          />
+        }
+        sentence={subtitle}
+      />
+      {kpis ? <div className="la-kpis px-[var(--page-gutter)]">{kpis}</div> : null}
+    </div>
   );
 }

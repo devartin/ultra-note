@@ -10,10 +10,10 @@
  * Seed refs: 'lifeapp.instance.<appId>', 'lifeapp.root.<appId>'.
  */
 import { BackendError } from '../../errors';
-import type { CellValue, GenerationPlan, Id, LifeAppInstance, LifeAppSummary, PlanDiff, PlanDiffItem, Insight } from '../../types';
+import type { CellValue, DateValue, GenerationPlan, Id, LifeAppInstance, LifeAppSummary, PlanDiff, PlanDiffItem, Insight } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import type { DbApi, RowRecord } from './db';
-import { createReminder, reminders, type ReminderRecord } from './reminder';
+import { carryOver, createReminder, reminders, type ReminderRecord } from './reminder';
 import { FINANCE_DISCLAIMER, MANIFESTS, manifestById } from '@/features/lifeapps/engine/manifests';
 import { chosenCurrency, fmtMoney, fmtPct, interpolate } from '@/features/lifeapps/engine/expr';
 import { vaultSettings } from '../lib/settings';
@@ -188,7 +188,7 @@ export async function installApp(
   const m = requireManifest(input.appId);
   const answers = checkAnswers(input.answers);
   if (instancesTable(ctx).find((i) => i.appId === m.id && i.workspaceId === input.workspaceId && !i.detached)) {
-    throw new BackendError('CONFLICT', `${m.title} is already set up. Use Tune up to change it.`, { field: 'appId' });
+    throw new BackendError('CONFLICT', `${m.title} is already set up. To change it, choose Change setup in its menu.`, { field: 'appId' });
   }
   const parentId = input.parentId ?? null;
   if (parentId) {
@@ -565,7 +565,7 @@ function outdated(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unkno
   // An app set up before stamps were kept (the demo seed) counts what it has as made.
   const made = inst.made ?? now;
   const asMade = (id: Id) => made[id] !== undefined && made[id] === now[id];
-  const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
+  const on = enabledKeys(plan);
   const item = (key: string, kind: string, title: string, parentKey?: string): PlanItem => ({ key, kind, title, ...(parentKey ? { parentKey } : {}), optional: false, enabled: true }) as PlanItem;
   const live = (id: Id | undefined) => {
     const p = id ? ctx.pages.get(id) : undefined;
@@ -826,7 +826,8 @@ function valueChanges(ctx: MockCtx, inst: InstanceRecord, next: Record<string, u
 }
 
 /** The keys a plan makes (Rust's `enabled`): the pages a dashboard links to and the databases a page shows. */
-const enabledKeys = (plan: GenerationPlan): Set<string> => new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
+/** A ritual whose rule is empty is off: it is listed, and makes nothing. */
+const enabledKeys = (plan: GenerationPlan): Set<string> => new Set(plan.items.filter((i) => i.enabled && !(i.kind === 'recurring' && !i.count)).map((i) => i.key));
 
 /**
  * The app's pages and dashboard whose content the new answers change, as Rust's `diff` lists them (`content`): each
@@ -1065,13 +1066,13 @@ function applyOptionChanges(ctx: MockCtx, changes: OptionChange[]): Id[] {
 /** The recurring items `plan` turns on that the app does not have (a ritual turned back on), keyed as Rust keys them. */
 function ritualAdds(inst: InstanceRecord, plan: GenerationPlan, back: string[], now: number): string[] {
   const m = requireManifest(inst.appId);
-  const was = new Set(buildPlan(m, inst.answers, 'guided', [], isoDay(now), now).items.filter((i) => i.enabled).map((i) => i.key));
-  return plan.items.filter((i) => i.enabled && i.kind === 'recurring' && (!was.has(i.key) || back.includes(i.key))).map((i) => i.key);
+  const was = enabledKeys(buildPlan(m, inst.answers, 'guided', [], isoDay(now), now));
+  return plan.items.filter((i) => i.enabled && i.kind === 'recurring' && !!i.count && (!was.has(i.key) || back.includes(i.key))).map((i) => i.key);
 }
 
 /** What a tune-up took away that `plan` makes again: page keys, reminder template keys and `<db>.row:<key>` keys. */
 function comingBack(ctx: MockCtx, inst: InstanceRecord, next: Record<string, unknown>, plan: GenerationPlan): string[] {
-  const on = new Set(plan.items.filter((i) => i.enabled).map((i) => i.key));
+  const on = enabledKeys(plan);
   const rows = new Set(answerRows(ctx, inst.appId, next).map(rowKey));
   return (inst.removed ?? []).filter((k) => (k.includes('.row:') ? rows.has(k) : on.has(k)));
 }
@@ -1397,7 +1398,7 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
   const linkKeys = { ...inst.keyMap, ...Object.fromEntries(madePages) };
   for (const p of rewrite) {
     const cur = ctx.docs.get(p.id);
-    if (cur) ctx.versions.create({ targetId: p.id, targetKind: 'page_doc', reason: 'pre_lifeapp', label: 'Before tune-up', snapshot: cur.doc });
+    if (cur) ctx.versions.create({ targetId: p.id, targetKind: 'page_doc', reason: 'pre_lifeapp', label: 'Before the setup changed', snapshot: cur.doc });
     const rev = writeRenderedPage(ctx, inst, p.id, p.page, linkKeys);
     ctx.pages.touch(p.id);
     ctx.emit('page:changed', { id: p.id, docRev: rev });
@@ -1474,6 +1475,16 @@ async function applyTuneup(ctx: MockCtx, inst: InstanceRecord, answers: Record<s
 
 // ───────────────────────────────────────────────────────────────────────────── reactive upkeep
 
+/** `v` on `day`, at its own time of day and as long as before. */
+function laterDay(v: DateValue, day: string): DateValue {
+  if (!v.time) return { start: day, time: false };
+  const from = new Date(v.start);
+  const to = new Date(`${day}T00:00:00`);
+  to.setHours(from.getHours(), from.getMinutes(), 0, 0);
+  const end = v.end ? new Date(to.getTime() + (Date.parse(v.end) - from.getTime())).toISOString() : undefined;
+  return { ...v, start: to.toISOString(), ...(end ? { end } : {}) };
+}
+
 /** Completing a recurring Life OS task spawns the next occurrence (§15.8); habit log changes refresh streak columns. */
 function onDbChanged(ctx: MockCtx, databaseId: Id, rowIds: Id[] | undefined): void {
   const inst = instancesTable(ctx).find((i) => !i.detached && Object.values(i.keyMap).includes(databaseId));
@@ -1513,8 +1524,10 @@ function onDbChanged(ctx: MockCtx, databaseId: Id, rowIds: Id[] | undefined): vo
         if (row.values[p.id]) values[p.id] = row.values[p.id];
       }
       values[status.id] = { t: 'status', v: nextOpt ?? null };
-      if (due) values[due.id] = c.date(nextDay)!;
-      db.createRow(ctx, databaseId, { values, afterId: row.id });
+      const was = due ? row.values[due.id] : undefined;
+      // At the same time of day, as in Rust (`moved`).
+      if (due) values[due.id] = was?.t === 'date' && was.v ? { t: 'date', v: laterDay(was.v, nextDay) } : c.date(nextDay)!;
+      carryOver(ctx, row.id, db.createRow(ctx, databaseId, { values, afterId: row.id }).id);
       // As in Rust: the completed occurrence keeps its history and hands the repeat rule to the new one.
       if (repeat) db.updateRows(ctx, [{ id: row.id, values: { [repeat.id]: null } }]);
     }
@@ -1558,7 +1571,7 @@ const moneyHook: LifeAppHooks = {
     const nwMath = [
       { label: 'Assets', value: f(assets, cur), source: 'Accounts' },
       { label: 'Liabilities', value: f(-liab, cur), source: 'Accounts' },
-      ...(o.investments ? [{ label: 'of which Portfolio', value: f(money(o.investments), cur), source: 'Portfolio' }] : []),
+      ...(o.investments ? [{ label: 'of which Investments', value: f(money(o.investments), cur), source: 'Investments' }] : []),
     ];
     const [from, to] = savingsWindow(today);
     const fl = flows(l, from, to);
@@ -1570,7 +1583,8 @@ const moneyHook: LifeAppHooks = {
     const ess = money(o.essentialMonthly);
     const ef = money(o.efBalance);
     const sb = spendingBudget(o.budget);
-    const over = o.budget.filter((b) => money(b.available) < 0).length;
+    // Rust `BudgetMonth::is_over`: under a plan by income a category nobody gave an amount has no limit to be over.
+    const over = o.budget.filter((b) => money(b.available) < 0 && (!!o.toBeAssigned || money(b.assigned) > 0 || money(b.available) - money(b.assigned) - money(b.activity) >= 0.005)).length;
     const until = isoDay(ctx.clock.now() + 7 * 86_400_000);
     const bills = o.upcoming.filter((u) => u.due <= until);
     const billSum = bills.reduce((s2, u) => s2 + Math.abs(money(u.amount)), 0);

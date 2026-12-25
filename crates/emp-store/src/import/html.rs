@@ -79,7 +79,7 @@ const DROP: &[&str] = &[
     "select", "textarea", "svg",
 ];
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_owned();
     }

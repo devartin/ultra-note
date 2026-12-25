@@ -1,5 +1,6 @@
 //! Reminders and jobs commands (SPEC §11.3 "Reminders and jobs"). Reminders fire only while the app runs (v1); the
-//! scheduler tick lives in `crate::background`.
+//! scheduler tick lives in `crate::background`. On a phone, where the app is rarely running, the next ones are also
+//! handed to iOS (`crate::lifecycle`) after every change.
 
 use emp_store::repo::reminders::{MAX_EVENT_ID, Reminder, ReminderTarget, ReminderUpsert};
 use serde::{Deserialize, Serialize};
@@ -17,9 +18,12 @@ use crate::validate;
 pub struct ReminderListReq {
     from: i64,
     to: i64,
+    #[serde(default)]
+    workspace_id: Option<String>,
 }
 
-/// `reminder_list({ from, to }) → { id, fireAt, targetKind, targetId, text, fired }[]`.
+/// `reminder_list({ from, to, workspaceId? }) → { id, fireAt, targetKind, targetId, text, fired }[]`. With `workspaceId`:
+/// reminders on its pages and rows, and those on calendar events.
 #[tauri::command]
 pub async fn reminder_list(app: AppHandle, req: ReminderListReq) -> ApiResult<Vec<Reminder>> {
     validate::ts("from", req.from)?;
@@ -27,11 +31,13 @@ pub async fn reminder_list(app: AppHandle, req: ReminderListReq) -> ApiResult<Ve
     if req.to < req.from {
         return Err(ApiError::invalid("to", "must not be before from"));
     }
+    validate::opt_id("workspaceId", req.workspace_id.as_deref())?;
     blocking(move || {
-        let mut list = app
-            .state::<AppState>()
-            .session()?
-            .reminder_list(req.from, req.to)?;
+        let mut list = app.state::<AppState>().session()?.reminder_list_in(
+            req.workspace_id.as_deref(),
+            req.from,
+            req.to,
+        )?;
         list.truncate(validate::MAX_LIST);
         Ok(list)
     })
@@ -63,6 +69,8 @@ pub async fn reminder_upsert(app: AppHandle, req: ReminderUpsert) -> ApiResult<I
         validate::block_id("blockId", b)?;
     }
     validate::bounded("text", &req.text, validate::MAX_TITLE)?;
+    #[cfg(mobile)]
+    let handle = app.clone();
     let out = blocking(move || {
         let id = app.state::<AppState>().session()?.reminder_upsert(req)?;
         Ok(IdDto { id })
@@ -70,6 +78,12 @@ pub async fn reminder_upsert(app: AppHandle, req: ReminderUpsert) -> ApiResult<I
     .await;
     // The ticker sleeps until the next reminder: a new or moved one may be sooner.
     crate::background::wake();
+    #[cfg(mobile)]
+    if out.is_ok() {
+        // iOS asks the person the first time only: now, when it is clear what the notifications are for.
+        crate::platform::ios::request_notification_permission();
+        crate::lifecycle::refresh_reminders(&handle);
+    }
     out
 }
 
@@ -84,13 +98,18 @@ pub struct ReminderIdReq {
 #[tauri::command]
 pub async fn reminder_delete(app: AppHandle, req: ReminderIdReq) -> ApiResult<()> {
     validate::id("id", &req.id)?;
-    blocking(move || {
+    #[cfg(mobile)]
+    let handle = app.clone();
+    let out = blocking(move || {
         Ok(app
             .state::<AppState>()
             .session()?
             .reminder_delete(&req.id)?)
     })
-    .await
+    .await;
+    #[cfg(mobile)]
+    crate::lifecycle::refresh_reminders(&handle);
+    out
 }
 
 /// `reminder_snooze` request.
@@ -111,6 +130,8 @@ pub async fn reminder_snooze(app: AppHandle, req: SnoozeReq) -> ApiResult<()> {
     if !SNOOZE_MINUTES.contains(&req.minutes) {
         return Err(ApiError::invalid("minutes", "must be 5, 15, 60 or 1440"));
     }
+    #[cfg(mobile)]
+    let handle = app.clone();
     let out = blocking(move || {
         Ok(app
             .state::<AppState>()
@@ -119,6 +140,8 @@ pub async fn reminder_snooze(app: AppHandle, req: SnoozeReq) -> ApiResult<()> {
     })
     .await;
     crate::background::wake();
+    #[cfg(mobile)]
+    crate::lifecycle::refresh_reminders(&handle);
     out
 }
 

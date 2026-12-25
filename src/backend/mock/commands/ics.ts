@@ -10,9 +10,12 @@ import { BackendError } from '../../errors';
 import type { CellValue, Id, Property } from '../../types';
 import type { MockHandlers } from '../ctx';
 import type { DbApi } from './db';
-import { eventProps, ICS_COLORS, icsCalendars, icsEvents } from './calendar';
+import { ICS_COLORS, icsCalendars, icsEvents } from './calendar';
 import { reminders } from './reminder';
 import { expand, parseIcs, writeIcs, type IcsEvent } from '@/features/calendar/engine/ics';
+import { eventProps } from '@/features/calendar/engine/props';
+import { readSkipped } from '@/features/calendar/series';
+import { vaultSettings } from '../lib/settings';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
@@ -69,7 +72,10 @@ export const handlers: MockHandlers = {
         const t = r.values[title.id];
         // Timed values without an end last an hour (as in Rust).
         const end = v.v.end ?? (v.v.time ? new Date(Date.parse(v.v.start) + 3_600_000).toISOString() : v.v.start);
-        events.push({ uid: `${r.id}@emp.local`, kind: 'event', title: t && t.t === 'text' ? t.v.map((x) => x.text).join('') || 'Untitled' : 'Untitled', start: v.v.start, end, allDay: !v.v.time, location: plain(r, props.location), description: plain(r, props.notes) });
+        const rec = props.repeat ? r.values[props.repeat.id] : undefined;
+        const rrule = rec && rec.t === 'recurrence' ? rec.v?.rrule : undefined;
+        const series = rrule ? { rrule, tz: v.v.tz ?? vaultSettings(ctx).timezone, skipped: readSkipped(plain(r, props.skipped) ?? '') } : {};
+        events.push({ ...series, uid: `${r.id}@emp.local`, kind: 'event', title: t && t.t === 'text' ? t.v.map((x) => x.text).join('') || 'Untitled' : 'Untitled', start: v.v.start, end, allDay: !v.v.time, location: plain(r, props.location), description: plain(r, props.notes) });
       }
     } else {
       for (const id of req.source.pageIds) {

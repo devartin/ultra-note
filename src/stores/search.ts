@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import { api, latestRequest } from '@/backend';
 import type { Id, SearchFilters, SearchHit } from '@/backend/types';
+import { useWorkspace } from './workspace';
 
 interface SearchState {
   query: string;
@@ -35,6 +36,9 @@ interface SearchState {
    */
   load(opts?: { status?: boolean }): Promise<void>;
 }
+
+/** Search stays in the open workspace (events from Google and imported calendars belong to all of them). */
+const here = (): Id | undefined => useWorkspace.getState().workspace?.id;
 
 const DEBOUNCE_MS = 60;
 const RECENT_MAX = 8;
@@ -69,7 +73,7 @@ export const useSearch = create<SearchState>()((set, get) => ({
       timer = null;
       const reqId = latest.next();
       try {
-        const res = await api.search.query({ q, filters, limit, reqId });
+        const res = await api.search.query({ q, filters, workspaceId: here(), limit, reqId });
         if (!latest.isLatest(res.reqId)) return;
         set({ hits: res.hits, loading: false, indexReady: res.indexReady, tookMs: res.tookMs, error: null });
       } catch (e) {
@@ -80,7 +84,7 @@ export const useSearch = create<SearchState>()((set, get) => ({
   },
 
   async query1(q, filters, limit = 10) {
-    const res = await api.search.query({ q, filters, limit, reqId: 0 });
+    const res = await api.search.query({ q, filters, workspaceId: here(), limit, reqId: 0 });
     return res.hits;
   },
 

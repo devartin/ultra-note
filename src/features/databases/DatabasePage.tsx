@@ -1,16 +1,16 @@
 /**
- * Database route entry (kind 'database' pages and `{t:'db'}` routes): icon, title, description and row counts above
- * the shared DatabaseView. The view id in the route selects the initial tab.
+ * Database route entry (kind 'database' pages and `{t:'db'}` routes): the name with its icon at the start of the shared
+ * DatabaseView's header line, and the description under it. The view id in the route selects the initial tab.
  */
-import { Database, FileText } from 'lucide-react';
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useContext, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { api } from '@/backend';
 import type { DbSchema, Id, RichText } from '@/backend/types';
 import { navigate } from '@/app/router';
 import { useNav } from '@/stores/nav';
 import { notify } from '@/stores/toasts';
 import { useTree } from '@/stores/tree';
-import { glyphName, PageGlyph } from '@/ui/icons/Icon';
+import { glyphName } from '@/ui/icons/Icon';
+import { BarSlot } from '@/features/shell/barSlot';
 import { PageIcon } from '@/features/shell/PageIcon';
 import { IconPicker } from '@/ui/IconPicker';
 import { DatabaseView } from './DatabaseView';
@@ -25,7 +25,8 @@ export interface DatabasePageProps {
 
 function TitleInput({ id, title }: { id: Id; title: string }) {
   const [v, setV] = useState(title);
-  const ref = useRef<HTMLTextAreaElement>(null);
+  const ref = useRef<HTMLInputElement>(null);
+  const main = !!useContext(BarSlot);
   useEffect(() => setV(title), [title]);
   // A database made a moment ago opens with its title ready for a name (DB-20), however it was made (palette, New,
   // slash): the caller can't focus it while the previous page is still on screen, and the sidebar's New menu hands
@@ -43,12 +44,6 @@ function TitleInput({ id, title }: { id: Id; title: string }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = '0px';
-    el.style.height = el.scrollHeight + 'px';
-  }, [v]);
   const save = () => {
     const t = v.trim();
     if (t === title) return;
@@ -61,23 +56,28 @@ function TitleInput({ id, title }: { id: Id; title: string }) {
         .catch((e: unknown) => notify.fromError(e, "Couldn’t rename the database"));
   };
   return (
-    <textarea
-      ref={ref}
-      className="edb-page-title"
-      value={v}
-      rows={1}
-      placeholder="Untitled"
-      onChange={(e) => setV(e.target.value.replace(/\n/g, ''))}
-      onBlur={save}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          save();
-          (e.target as HTMLTextAreaElement).blur();
-        }
-      }}
-      aria-label="Database title"
-    />
+    <>
+    {main ? <h1 className="sr-only">{v || 'Untitled'}</h1> : null}
+    <div className="edb-title-fit" data-value={v || 'Untitled'}>
+      <input
+        ref={ref}
+        className="edb-page-title"
+        value={v}
+        placeholder="Untitled"
+        title={v.length > 40 ? v : undefined}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            save();
+            e.currentTarget.blur();
+          }
+        }}
+        aria-label="Database title"
+      />
+    </div>
+    </>
   );
 }
 
@@ -85,24 +85,38 @@ function Description({ id, value }: { id: Id; value?: RichText }) {
   const text = plainText(value);
   const [v, setV] = useState(text);
   useEffect(() => setV(text), [text]);
+  const [adding, setAdding] = useState(false);
+  if (!text && !adding) {
+    return (
+      <button type="button" className="edb-desc-add" onClick={() => setAdding(true)}>
+        Add a description
+      </button>
+    );
+  }
   return (
-    <input
-      className="edb-page-desc"
-      value={v}
-      placeholder="Add a description…"
-      onChange={(e) => setV(e.target.value)}
-      onBlur={async () => {
-        if (v.trim() === text) return;
-        try {
-          const s = await api.db.update({ id, patch: { description: rt(v.trim()) } });
-          useSchemas.getState().set(s);
-        } catch (e) {
-          notify.fromError(e, "Couldn’t save the description");
-        }
-      }}
-      onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-      aria-label="Description"
-    />
+    <div className="edb-below">
+      <input
+        className="edb-page-desc"
+        value={v}
+        autoFocus={adding}
+        placeholder="What is this for?"
+        onChange={(e) => setV(e.target.value)}
+        onBlur={async () => {
+          setAdding(false);
+          if (v.trim() === text) return;
+          try {
+            const s = await api.db.update({ id, patch: { description: rt(v.trim()) } });
+            useSchemas.getState().set(s);
+          } catch (e) {
+            notify.fromError(e, 'Couldn’t save the description');
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+        }}
+        aria-label="Description"
+      />
+    </div>
   );
 }
 
@@ -153,33 +167,30 @@ export default function DatabasePage({ pageId, viewId }: DatabasePageProps) {
         databaseId={pageId}
         viewId={viewId}
         onViewChange={(v) => navigate({ t: 'db', id: pageId, viewId: v }, { replace: true })}
-        header={(schema, counts) => {
+        title={(schema, counts) => {
           seen.current = { schema, total: counts.total };
           const icon = meta?.icon ?? schema.database.icon;
-          const title = meta?.title ?? schema.database.title;
           return (
-            <header className="edb-page-head">
+            <>
               <IconPicker
                 value={glyphName(icon)}
                 onSelect={(name) => void useTree.getState().updateMeta(pageId, { icon: { t: 'lucide', v: name } })}
                 onRemove={icon ? () => void useTree.getState().updateMeta(pageId, { icon: null }) : undefined}
               >
-                <button type="button" className="edb-page-icon" aria-label="Change icon">
-                  {icon?.t === 'asset' ? <PageIcon icon={icon} kind="database" size={44} /> : glyphName(icon) ? <PageGlyph icon={icon} context="header" size={28} /> : <Database size={28} strokeWidth={1.75} absoluteStrokeWidth className="text-tertiary" aria-hidden />}
+                <button type="button" className="edb-page-icon" data-empty={icon ? undefined : ''} aria-label={icon ? 'Change icon' : 'Add icon'} title={icon ? undefined : 'Add icon'}>
+                  <PageIcon icon={icon} kind="database" size={20} />
                 </button>
               </IconPicker>
-              <TitleInput id={pageId} title={title} />
-              <div className="edb-page-meta">
-                <Description id={pageId} value={schema.database.description} />
+              <TitleInput id={pageId} title={meta?.title ?? schema.database.title} />
+              {counts.shown !== null ? (
                 <span className="edb-page-count tabular-nums">
-                  <FileText size={13} aria-hidden />
-                  {counts.total.toLocaleString()} {counts.total === 1 ? 'row' : 'rows'}
-                  {counts.shown !== null ? <span className="text-tertiary"> · {counts.shown.toLocaleString()} shown</span> : null}
+                  {counts.shown.toLocaleString()} of {counts.total.toLocaleString()} rows
                 </span>
-              </div>
-            </header>
+              ) : null}
+            </>
           );
         }}
+        below={(schema) => <Description id={pageId} value={schema.database.description} />}
       />
     </div>
   );

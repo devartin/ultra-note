@@ -37,8 +37,8 @@ use crate::query::model::{
     RowUpdate, SecretMask, TemplateValue,
 };
 use crate::repo::databases::{
-    bump, bump_edited, live_properties, load_db, load_world_cached, page_info, patch_cached_rows,
-    save_db, uid_value, warm_dbs,
+    bump, bump_edited, live_properties, load_db, load_props, load_world_cached, page_info,
+    patch_cached_rows, save_db, uid_value, warm_dbs,
 };
 use crate::repo::docs::{insert_or_replace_doc, load_doc};
 use crate::repo::views::load_view;
@@ -48,6 +48,8 @@ use crate::{Result, Store, StoreError};
 
 /// Maximum rows per bulk call (SPEC §11.3 `db_rows_update` ≤ 1,000).
 pub const MAX_BATCH: usize = 1_000;
+/// Characters of a row's fields kept for search.
+const MAX_FIELD_TEXT: usize = 2_000;
 /// Maximum rows per database.
 pub const MAX_ROWS: usize = 1_000_000;
 /// Maximum rows returned by `db_query_range`.
@@ -144,6 +146,33 @@ const DECODE_BATCH: usize = 500;
 /// share a sort key move, and a stable sort of rows already in sort-key order is one pass.
 fn into_manual_order(rows: &mut [RawRow]) {
     rows.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then_with(|| a.id.cmp(&b.id)));
+}
+
+/// Deletes the stored secrets of every row of the databases among `pages` (before the databases go for good: the rows
+/// that name them go too, so nothing could delete them later).
+pub(crate) fn delete_row_secrets(tx: &Connection, codec: &Codec, pages: &[String]) -> Result<()> {
+    for db in pages {
+        let holds = load_props(tx, codec, db, true)?
+            .iter()
+            .any(|p| p.payload.kind == PropType::Secret);
+        if !holds {
+            continue;
+        }
+        let ids: Vec<String> = tx
+            .prepare_cached("SELECT id FROM db_rows WHERE database_id = ?1")?
+            .query_map([db], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in ids {
+            let Some((r, _, _)) = load_row(tx, codec, &id)? else {
+                continue;
+            };
+            for sid in r.payload.secrets.values() {
+                tx.prepare_cached("DELETE FROM secrets WHERE id = ?1")?
+                    .execute([sid])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every live row of a database in manual order; damaged rows are skipped (the integrity check reports them).
@@ -1091,12 +1120,13 @@ impl Store {
         }
         let Some(ord) = world.ord(db_id) else { return };
         let d = world.at(ord);
-        // Row bodies are searchable like page text (block ids let a hit jump to the block).
+        // Row bodies are searchable like page text (block ids let a hit jump to the block), and what they link to counts
+        // as a link like any page's ("Linked from").
         let with_body: Vec<&String> = ids
             .iter()
             .filter(|id| d.row_index(id).is_some_and(|i| d.rows[i].has_body))
             .collect();
-        let bodies: std::collections::HashMap<String, Vec<(String, String)>> =
+        let mut bodies: std::collections::HashMap<String, crate::doc::index::DocExtract> =
             if with_body.is_empty() {
                 std::collections::HashMap::new()
             } else {
@@ -1105,34 +1135,125 @@ impl Store {
                     for id in &with_body {
                         // A damaged body is reported by the integrity check; the row stays findable by title.
                         if let Ok(Some((doc, _))) = crate::repo::docs::load_doc(c, &s.codec, id) {
-                            let blocks = crate::doc::index::extract(&doc)
-                                .blocks
-                                .into_iter()
-                                .map(|b| (b.id, b.text))
-                                .collect();
-                            out.insert((*id).clone(), blocks);
+                            out.insert((*id).clone(), crate::doc::index::extract(&doc));
                         }
                     }
                     Ok(out)
                 })
                 .unwrap_or_default()
             };
-        let mut idx = s.search.write();
-        for id in ids {
-            match d.row_index(id) {
-                Some(i) => idx.upsert(SearchDoc {
-                    id: id.clone(),
-                    kind: SearchHitKind::Row,
-                    title: d.row_title(i),
-                    icon: d.rows[i].payload.icon.clone(),
-                    parent_id: Some(db_id.to_owned()),
-                    db_id: Some(db_id.to_owned()),
-                    updated_at: d.rows[i].updated_at,
-                    blocks: bodies.get(id).cloned().unwrap_or_default(),
-                    hidden: false,
-                }),
-                None => idx.remove(id),
+        // A person looks for a contact by its e-mail, a book by its tag or a bill by its amount or day: rows are found
+        // by what their fields show, not by the title alone. Hidden columns stay out (import ids and the like), and so
+        // do secrets.
+        let fields: Vec<&Property> = d
+            .props
+            .iter()
+            .filter(|p| {
+                !p.hidden
+                    && matches!(
+                        p.kind,
+                        PropType::Text
+                            | PropType::Url
+                            | PropType::Email
+                            | PropType::Phone
+                            | PropType::Select
+                            | PropType::Status
+                            | PropType::MultiSelect
+                            | PropType::Number
+                            | PropType::Money
+                            | PropType::Date
+                            | PropType::Relation
+                            | PropType::Files
+                            | PropType::Ticker
+                    )
+            })
+            .collect();
+        let blocks_of = |i: usize, idx: &crate::search::SearchIndex| {
+            let mut blocks = Vec::new();
+            let mut text = String::new();
+            let mut days = String::new();
+            for p in &fields {
+                let Some(v) = d.rows[i].payload.values.get(&p.id) else {
+                    continue;
+                };
+                let shown = match v {
+                    // The names of the rows it points to, as the cell shows them.
+                    CellValue::Relation { v } => v
+                        .iter()
+                        .filter_map(|r| {
+                            world
+                                .locate(r)
+                                .map(|(o, j)| world.at(o).row_title(j))
+                                .or_else(|| idx.get(r).map(|t| t.title.clone()))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    CellValue::Date { v: Some(d) } => {
+                        // "30 December 2026" for "30 dec"; the day in figures goes in a block of its own.
+                        let day = |s: &str| {
+                            s.get(..10)
+                                .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
+                        };
+                        let (from, to) = (day(&d.start), d.end.as_deref().and_then(day));
+                        for d in from.iter().chain(&to) {
+                            days.push_str(&format!("{d} "));
+                        }
+                        from.iter()
+                            .chain(&to)
+                            .map(|d| d.format("%-d %B %Y").to_string())
+                            .collect::<Vec<_>>()
+                            .join(" to ")
+                    }
+                    _ => cells::display(v, p),
+                };
+                if shown.trim().is_empty() {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push_str(" · ");
+                }
+                text.extend(shown.trim().chars().take(MAX_FIELD_TEXT));
+                if text.len() >= MAX_FIELD_TEXT {
+                    break;
+                }
             }
+            if !text.is_empty() {
+                // No block id: a hit on it opens the row, not a place in its text.
+                blocks.push((String::new(), text));
+            }
+            if !days.is_empty() {
+                blocks.push((String::new(), days.trim_end().to_owned()));
+            }
+            blocks
+        };
+        let mut idx = s.search.write();
+        let mut links = s.links.write();
+        for id in ids {
+            let Some(i) = d.row_index(id) else {
+                idx.remove(id);
+                links.remove(id);
+                continue;
+            };
+            let mut blocks: Vec<(String, String)> = Vec::new();
+            match bodies.remove(id) {
+                Some(x) => {
+                    links.set(id, x.links);
+                    blocks.extend(x.blocks.into_iter().map(|b| (b.id, b.text)));
+                }
+                None => links.remove(id),
+            }
+            blocks.extend(blocks_of(i, &idx));
+            idx.upsert(SearchDoc {
+                id: id.clone(),
+                kind: SearchHitKind::Row,
+                title: d.row_title(i),
+                icon: d.rows[i].payload.icon.clone(),
+                parent_id: Some(db_id.to_owned()),
+                db_id: Some(db_id.to_owned()),
+                updated_at: d.rows[i].updated_at,
+                blocks,
+                hidden: false,
+            });
         }
     }
 
@@ -1143,8 +1264,10 @@ impl Store {
             Ok(w) => w,
             Err(StoreError::NotFound(_)) => {
                 let mut idx = s.search.write();
+                let mut links = s.links.write();
                 for id in ids {
                     idx.remove(id);
+                    links.remove(id);
                 }
                 return Ok(());
             }
@@ -1381,7 +1504,7 @@ impl Store {
     /// `db_row_get`: the row, its body document and its neighbours in manual order.
     pub fn db_row_get(&self, id: &str) -> Result<RowGet> {
         let s = self.session()?;
-        let (db_id, doc, prev, next) = self.read(|c| {
+        let (db_id, deleted_at, doc, prev, next) = self.read(|c| {
             let (r, db, deleted) = load_row(c, &s.codec, id)?.ok_or(StoreError::NotFound("row"))?;
             let doc = load_doc(c, &s.codec, id)?;
             // Neighbours in manual order through the (database_id, sort_key) index, not a scan of every key.
@@ -1406,7 +1529,7 @@ impl Store {
                     .optional()?;
                 (prev, next)
             };
-            Ok((db, doc, prev, next))
+            Ok((db, deleted, doc, prev, next))
         })?;
         let row = match self.rows_dto(&s, &db_id, &[id.to_owned()])?.pop() {
             Some(r) => r,
@@ -1437,6 +1560,7 @@ impl Store {
             doc,
             doc_rev,
             database_id: db_id,
+            deleted_at,
             prev_id: prev,
             next_id: next,
         })
@@ -1667,8 +1791,10 @@ impl Store {
         let touched: Vec<String> = by_db.into_keys().collect();
         {
             let mut idx = s.search.write();
+            let mut links = s.links.write();
             for id in ids {
                 idx.remove(id);
+                links.remove(id);
             }
         }
         if !touched.is_empty() {
@@ -1772,8 +1898,10 @@ impl Store {
         })?;
         {
             let mut idx = s.search.write();
+            let mut links = s.links.write();
             for id in ids {
                 idx.remove(id);
+                links.remove(id);
             }
         }
         self.notify_dbs(touched);
@@ -2404,6 +2532,11 @@ impl Store {
         })?;
         // New rows join the cached copy of the database instead of every row being decoded again.
         self.patch_cache(&s, &BTreeMap::from([(database_id.to_owned(), ids.clone())]));
+        // Imported rows are found at once, not after the next launch (power-docs-data#2). Best effort, like the cache:
+        // the rows are saved either way.
+        for chunk in ids.chunks(1_000) {
+            let _ = self.db_index_rows_of(database_id, chunk);
+        }
         self.db_edited(&touched);
         self.notify_dbs(touched);
         if is_txn && user_rows {

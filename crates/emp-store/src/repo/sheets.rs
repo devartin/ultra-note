@@ -2,7 +2,10 @@
 //! the emp-sheets engine of the workbook (see [`crate::repo::workbooks`] for persistence). Sheet ids on the wire
 //! are the `sheets.id` UUIDs; the engine's numeric ids never leave the store.
 
+use emp_sheets::workbook::lists::ListSpec;
+use emp_sheets::workbook::ops::SheetContent;
 use emp_sheets::workbook::sheet::CondFormatRule;
+use emp_sheets::workbook::table::TableInfo;
 use emp_sheets::{
     AutoFilter, Axis, CellEdit, CellError, CellInfo, ChartData, ClearWhat, CopyResult, EditOutcome,
     FillMode, FilterColumn, FilterValue, PackedCells, PasteMode, RangeData, Rect, SheetChartSpec,
@@ -82,6 +85,18 @@ pub struct RangeResult {
     /// The sheet's conditional-format rules (so the rule editor lists them after a reload; the browser backend
     /// sends the same).
     pub rules: Vec<CondFormatRule>,
+    /// The sheet's dropdown lists.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<ListSpec>,
+}
+
+/// `sheet_list_values` result: the choices a cell offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ListValues {
+    /// The choices, in order.
+    pub values: Vec<String>,
+    /// Nothing else may be typed.
+    pub strict: bool,
 }
 
 /// Result of edits (`sheet_set_cells`, `sheet_paste`, `sheet_clear`, …).
@@ -99,6 +114,26 @@ pub struct EditResult {
     /// Rejected edits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<CellError>>,
+    /// `sheet_sort`: the rows that were sorted, heading left out (wider than the request when the rest of the table
+    /// came along).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sorted: Option<Rect>,
+    /// `sheet_paste`: the cells that were filled (a block repeats over a larger selection it fits).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pasted: Option<Rect>,
+    /// The engine's report behind `sorted` and `pasted`.
+    #[serde(skip)]
+    area: Option<Rect>,
+}
+
+/// `sheet_paste.cutFrom`: the cells a cut took, on a sheet of the same workbook. Pasting moves them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CutFrom {
+    /// Sheet the cells were cut on.
+    pub sheet_id: String,
+    /// The cells.
+    pub rect: Rect,
 }
 
 /// `sheet_set_style` result.
@@ -242,6 +277,9 @@ fn edit_result(
         dirty_rects: dirty,
         recalc_ms: ms,
         errors: (!out.errors.is_empty()).then(|| out.errors.clone()),
+        sorted: None,
+        pasted: None,
+        area: out.area,
     }
 }
 
@@ -296,12 +334,13 @@ impl Store {
                     .sheet(sid)
                     .map(|s| s.cond_formats.clone())
                     .unwrap_or_default(),
+                lists: e.wb.list_specs(sid),
             })
         })
     }
 
     /// `sheet_selection_stats`: sum, counts, average, min and max of the cells in `rects` (overlaps counted once;
-    /// spilled values included). At most 64 rectangles.
+    /// spilled values included; rows a filter hides left out, as on screen). At most 64 rectangles.
     pub fn sheet_selection_stats(&self, sheet_id: &str, rects: &[Rect]) -> Result<SelectionStats> {
         if rects.is_empty() || rects.len() > 64 {
             return Err(StoreError::invalid_field(
@@ -317,8 +356,16 @@ impl Store {
             let Some(sheet) = e.wb.sheet(sid) else {
                 return Ok(st);
             };
+            let hidden = e.wb.filter_hidden_rows(sid);
+            let is_hidden = |r: u32| {
+                let i = hidden.partition_point(|run| run.1 < r);
+                hidden.get(i).is_some_and(|run| run.0 <= r)
+            };
             for (i, rect) in rects.iter().enumerate() {
                 for (r, c, v) in sheet.values_in(rect) {
+                    if is_hidden(r) {
+                        continue;
+                    }
                     // A cell inside an earlier rectangle was counted there.
                     if rects[..i].iter().any(|p| p.contains(r, c)) {
                         continue;
@@ -479,7 +526,10 @@ impl Store {
         })
     }
 
-    /// `sheet_paste` (internal clip preferred, else TSV).
+    /// `sheet_paste` (internal clip preferred, else TSV). With `cut_from` and everything pasted, the cells move instead:
+    /// their formulas stay as they are, and every formula that read them follows ([`emp_sheets::Workbook::move_range`]).
+    /// `over`: the selected cells, which a pasted block repeats to fill when it fits them a whole number of times.
+    #[allow(clippy::too_many_arguments)]
     pub fn sheet_paste(
         &self,
         sheet_id: &str,
@@ -488,15 +538,39 @@ impl Store {
         tsv: Option<String>,
         mode: PasteMode,
         visible: Rect,
+        cut_from: Option<CutFrom>,
+        over: Option<Rect>,
     ) -> Result<EditResult> {
         if clip.as_ref().is_some_and(|c| c.len() > 64 << 20)
             || tsv.as_ref().is_some_and(|c| c.len() > 64 << 20)
         {
             return Err(StoreError::TooLarge("clipboard"));
         }
-        self.sheet_edit(sheet_id, Some(visible), move |e, sid| {
-            e.wb.paste(sid, at, clip.as_deref(), tsv.as_deref(), mode)
-        })
+        if let Some(cut) = cut_from.filter(|_| mode == PasteMode::All) {
+            check_rect(&cut.rect)?;
+            if self.workbook_of(&cut.sheet_id)? != self.workbook_of(sheet_id)? {
+                return Err(StoreError::invalid_field(
+                    "cutFrom",
+                    "the cut cells are in another spreadsheet",
+                ));
+            }
+            let mut r = self.sheet_edit(sheet_id, Some(visible), move |e, sid| {
+                let from = e
+                    .engine_id(&cut.sheet_id)
+                    .map_err(|_| emp_sheets::SheetError::NotFound("sheet".into()))?;
+                e.wb.move_range(from, cut.rect, sid, at)
+            })?;
+            r.pasted = r.area.take();
+            return Ok(r);
+        }
+        if let Some(o) = &over {
+            check_rect(o)?;
+        }
+        let mut r = self.sheet_edit(sheet_id, Some(visible), move |e, sid| {
+            e.wb.paste(sid, at, clip.as_deref(), tsv.as_deref(), mode, over)
+        })?;
+        r.pasted = r.area.take();
+        Ok(r)
     }
 
     /// `sheet_fill`.
@@ -514,13 +588,14 @@ impl Store {
         })
     }
 
-    /// `sheet_sort`.
+    /// `sheet_sort`: whole rows of the table around `rect` move, unless `only` asks for exactly the selected columns.
     pub fn sheet_sort(
         &self,
         sheet_id: &str,
         rect: Rect,
         keys: Vec<SortSpec>,
         has_header: bool,
+        only: bool,
     ) -> Result<EditResult> {
         check_rect(&rect)?;
         let keys: Vec<emp_sheets::SortKey> = keys
@@ -530,25 +605,41 @@ impl Store {
                 desc: k.dir == crate::query::model::SortDir::Desc,
             })
             .collect();
-        self.sheet_edit(sheet_id, Some(rect), move |e, sid| {
-            e.wb.sort_range(sid, rect, &keys, has_header)
-        })
+        // The changed cells come back for the selected rows across the sheet: a sort can take the whole table along.
+        let window = Rect {
+            c0: 0,
+            c1: emp_sheets::limits::MAX_COLS - 1,
+            ..rect
+        };
+        let mut r = self.sheet_edit(sheet_id, Some(window), move |e, sid| {
+            e.wb.sort_range(sid, rect, &keys, has_header, only)
+        })?;
+        r.sorted = r.area.take();
+        Ok(r)
     }
 
-    /// `sheet_add` → the new sheet.
+    /// `sheet_add` → the new sheet. With `content` it comes filled, as one undo step, and a taken name gets a number.
     pub fn sheet_add(
         &self,
         workbook_id: &str,
         name: Option<&str>,
         after_id: Option<&str>,
+        content: Option<SheetContent>,
     ) -> Result<SheetMeta> {
+        if content.as_ref().is_some_and(|c| c.cells.len() > MAX_EDITS) {
+            return Err(StoreError::TooLarge("content"));
+        }
         let (name, after) = (name.map(str::to_owned), after_id.map(str::to_owned));
         let (uuid, _) = self.sheet_mutate(workbook_id, move |e| {
             if e.wb.sheets().len() >= crate::repo::workbooks::MAX_SHEETS {
                 return Err(StoreError::TooLarge("sheets"));
             }
             let after = after.map(|a| e.engine_id(&a)).transpose()?;
-            let sid = e.wb.add_sheet(name.as_deref(), after).map_err(sheet_err)?;
+            let sid = match &content {
+                Some(c) => e.wb.add_filled_sheet(name.as_deref(), after, c),
+                None => e.wb.add_sheet(name.as_deref(), after),
+            }
+            .map_err(sheet_err)?;
             Ok(e.register(sid))
         })?;
         self.sheet_meta(&uuid)
@@ -617,6 +708,50 @@ impl Store {
             e.wb.set_cond_formats(sid, rules)
         })?;
         Ok(())
+    }
+
+    /// `sheet_list_set`: gives cells a dropdown list, or takes it away (`None`). One undo step.
+    pub fn sheet_list_set(
+        &self,
+        sheet_id: &str,
+        rects: &[Rect],
+        list: Option<&ListSpec>,
+    ) -> Result<()> {
+        if rects.is_empty() || rects.len() > 64 {
+            return Err(StoreError::invalid_field(
+                "rects",
+                "invalid number of ranges",
+            ));
+        }
+        for r in rects {
+            check_rect(r)?;
+        }
+        self.sheet_edit(sheet_id, None, |e, sid| e.wb.set_list(sid, rects, list))?;
+        Ok(())
+    }
+
+    /// `sheet_table_at`: the table around a selection and what its columns hold.
+    pub fn sheet_table_at(&self, sheet_id: &str, rect: Rect) -> Result<TableInfo> {
+        check_rect(&rect)?;
+        self.sheet_view(sheet_id, |e, sid| {
+            e.wb.table_at(sid, rect).map_err(sheet_err)
+        })
+    }
+
+    /// `sheet_list_values`: the choices of a cell's list (`None` without one).
+    pub fn sheet_list_values(
+        &self,
+        sheet_id: &str,
+        row: u32,
+        col: u32,
+    ) -> Result<Option<ListValues>> {
+        self.sheet_view(sheet_id, |e, sid| {
+            let list = e.wb.sheet(sid).and_then(|s| s.list_at(row, col));
+            Ok(list.map(|l| ListValues {
+                values: e.wb.list_values(l),
+                strict: l.strict,
+            }))
+        })
     }
 
     /// `sheet_chart_set`: upserts (`{id?, spec, anchor}`), changes (`{id, spec, anchor, update:true}`: only a chart

@@ -24,7 +24,7 @@
 //     "Married filing jointly" opens a hub that says so; its preview's "Documents 0 of N" matches "Document
 //     checklist ×N" and no warning says a date is both due and passed. The palette finds "taxs" → Taxes and
 //     "mony" → Money.
-//   - fix2c: with no apps, the empty palette suggests no "Hide numbers" or security shortcut and a short Modes list;
+//   - fix2c: with no apps, the empty palette suggests no "Hide numbers" or security shortcut, and ends with two rows for everything else;
 //     Home captures fill Focus's blank to-dos and put a note under Notes (nothing below "End of day"); a day and month
 //     typed without a year that passed yesterday stays this year, one long past says its year; "New project" does not
 //     tick "Write a document"; Investments' key note is true for the workspace and its Review says "Free prices, no key
@@ -300,7 +300,7 @@ export default async function run({ shots }) {
     await u.shot('00-home');
 
     // ── fix2c fv-ee#3: the empty palette suggests what fits a workspace with no apps: no "Hide numbers" (nothing shows
-    // money), no security shortcut for a newcomer, and a short Modes list (no quotes, no keyboard shortcuts entry).
+    // money), no security shortcut for a newcomer, and everything else behind two rows (all commands, what you can type).
     {
       await s.exec(`document.activeElement?.blur?.()`);
       await s.chord([''], 'k');
@@ -310,15 +310,15 @@ export default async function run({ shots }) {
           const g = await s.exec(
             `const o={};for(const gr of document.querySelectorAll('[cmdk-group]')){const h=gr.querySelector('[cmdk-group-heading]')?.textContent.trim()||'';o[h]=[...gr.querySelectorAll('.cmdk-item')].map(i=>(i.querySelector('.cmdk-title')?.innerText||i.innerText).trim())}return o`,
           );
-          return g.Suggested?.length && g.Modes?.length ? g : null;
+          return g.Suggested?.length && g.More?.length ? g : null;
         },
         5000,
         'the palette suggestions',
       ).catch(() => ({}));
       const sugg = groups.Suggested ?? [];
-      const modes = groups.Modes ?? [];
+      const more = groups.More ?? [];
       check(sugg.length > 0 && !sugg.some((t) => /Hide numbers|Hide amounts|Privacy & security/.test(t)), `Palette with no apps suggests: ${JSON.stringify(sugg)}`);
-      check(modes.length > 0 && !modes.some((t) => /Look up a quote|Keyboard shortcuts/.test(t)) && modes.some((t) => /Jump to a date/.test(t)), `Palette with no apps lists the modes: ${JSON.stringify(modes)}`);
+      check(more.length === 2 && /^All commands/.test(more[0]) && /^What you can type/.test(more[1]), `Palette with no apps ends with: ${JSON.stringify(more)}`);
       await u.shot('fix2c-palette-empty');
       for (let i = 0; i < 2 && (await s.exec(`return !!document.querySelector('.cmdk-input')`)); i++) {
         await s.keys('');
@@ -891,7 +891,7 @@ export default async function run({ shots }) {
       const wc = await call(s, 'lifeapp_metrics', { instanceId: id, names: ['workbook_count'] });
       check(Number(wc.workbook_count?.value) >= templates.length + 1, `Studio: workbook_count is ${wc.workbook_count?.value}`);
       await u.route(`#/app/${id}`);
-      await u.waitText('Recent spreadsheets', 10000).catch(() => failures.push('Studio: no recent spreadsheets'));
+      await u.waitText('Recent', 10000).catch(() => failures.push('Studio: no recent spreadsheets'));
       await u.shot('31-studio');
     }
 

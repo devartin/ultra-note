@@ -8,7 +8,8 @@
  * it and measured it once more in the next frame (the anchor can still move in the frame it opens), and the
  * content-size observer skips its initial notification, which used to move the panel again after it had appeared. The
  * pointer entrance starts at that first visible frame, so all of its 120ms is seen.
- * Closes on outside pointer down and Esc when `onClose` is given.
+ * Closes on outside pointer down and Esc when `onClose` is given. A panel that had the focus gives it back to where it
+ * came from, unless it went somewhere else already: never to nowhere, where neither typing nor undo does anything.
  */
 import { autoUpdate, flip, offset, shift, size, useFloating, type Placement } from '@floating-ui/react';
 import { AnimatePresence, m } from 'motion/react';
@@ -106,6 +107,25 @@ export function Floating({ open, anchor, context, placement = 'bottom-start', of
 
   // Opened by typing or another key (data-input=keyboard, MotionProvider): no entrance animation.
   const instant = useMemo(() => (open ? typeof document !== 'undefined' && document.documentElement.getAttribute('data-input') === 'keyboard' : false), [open]);
+
+  // Read while rendering: a field in the panel takes the focus as the panel mounts, before any effect runs.
+  const cameFrom = useRef<Element | null>(null);
+  const wasOpen = useRef(false);
+  if (open && !wasOpen.current) cameFrom.current = document.activeElement;
+  wasOpen.current = open;
+  useEffect(() => {
+    if (!open || passive) return;
+    return () => {
+      const back = cameFrom.current;
+      const give = () => {
+        const at = document.activeElement;
+        if ((!at || at === document.body) && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+      };
+      // At once when the panel is gone at once (opened by a key), and after its fade when the pointer opened it.
+      requestAnimationFrame(give);
+      setTimeout(give, REGISTER.menuOpen.out + 40);
+    };
+  }, [open, passive]);
 
   useLayoutEffect(() => {
     if (!open) return;

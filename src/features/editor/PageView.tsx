@@ -1,6 +1,6 @@
 /**
- * Doc page route entry (§6.1, §7): cover, icon, title, backlinks, the block editor, find & replace, page history and
- * conflict handling. Keeps the doc in sync with `page:changed` and flushes autosave on route change.
+ * Doc page route entry (§6.1, §7): cover, icon, title, the block editor, the pages that link here, find & replace, page
+ * history and conflict handling. Keeps the doc in sync with `page:changed` and flushes autosave on route change.
  *
  *   <PageView pageId="…" blockId?="…" />     // blockId scrolls to and flashes that block
  */
@@ -12,6 +12,7 @@ import { FileWarning, RotateCcw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasCode, listen } from '@/backend';
 import type { Cover, Id, PageFlags, PageGetResult, PageMeta, TipTapDoc } from '@/backend/types';
+import { countPage, countSentence, editorOpened } from './lib/wordCount';
 import { registerCommands } from '@/app/commands';
 import { navigate } from '@/app/router';
 import { cn } from '@/lib/cn';
@@ -26,21 +27,22 @@ import { Banner } from '@/ui/Banner';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { Skeleton, useSkeletonDelay } from '@/ui/Skeleton';
-import { spring } from '@/ui/motion/tokens';
 import '@/styles/editor.css';
 import { Editor } from './Editor';
 import { existingSaver } from './useDocSave';
 import { registerFlush } from '@/app/boot';
 import { claimFocus } from './lib/claimFocus';
-import { REMOTE_META, type ConflictInfo, type DocSaver, type SaverSnapshot } from './useDocSave';
+import { REMOTE_META, type DocSaver, type SaverSnapshot } from './useDocSave';
 import { findBlockById, makeContainer, revealPos, toggleAll } from './lib/blocks';
 import { insertBlocksSlice, insertImageFiles } from './extensions/clipboard';
 import { internalHref } from './lib/links';
 import { normaliseDocJson } from './lib/normalize';
 import { rememberPage } from './lib/pageInfo';
 import { scrollToBlock } from './nodeviews/dom';
-import { ConflictSheet } from './page/ConflictSheet';
+import { Backlinks } from './page/Backlinks';
 import { FindBar } from './page/FindBar';
+import { addToTasks, currentLine, hasTasks } from './lib/blockTasks';
+import { insertCommands } from './menus/insertCommands';
 import { HistoryDrawer } from './page/HistoryDrawer';
 import { PageHeader } from './page/PageHeader';
 
@@ -117,10 +119,6 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
   const [status, setStatus] = useState<SaverSnapshot | null>(null);
   const [find, setFindOpen] = useState<{ replace: boolean; token: number } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  // Keyed by page so navigating resets it without an effect.
-  const [backlinks, setBacklinks] = useState<{ id: Id; open: boolean }>({ id: pageId, open: false });
-  const backlinksOpen = backlinks.id === pageId && backlinks.open;
-  const [conflict, setConflict] = useState<ConflictInfo | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const wsDefaults = useWorkspace((s) => s.workspace?.defaults);
@@ -355,25 +353,51 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [hooks]);
 
-  // Palette commands while a page is open.
+  // Palette commands while a page is open. Registered once per page: what they need is read when they run.
+  const now = useRef({ hooks, patchMeta, flags: meta?.flags, defaults: wsDefaults, editor });
+  now.current = { hooks, patchMeta, flags: meta?.flags, defaults: wsDefaults, editor };
   useEffect(() => {
+    const page = { section: 'Page', scope: 'doc' as const, searchOnly: true };
+    const open = () => !now.current.flags?.locked;
+    const click = (sel: string) => rootRef.current?.querySelector<HTMLElement>(sel)?.click();
     return registerCommands([
-      { id: 'page.find', title: 'Find in page', section: 'Page', icon: 'search', shortcut: 'mod+f', run: () => hooks.find(false) },
-      { id: 'page.findReplace', title: 'Find and replace', section: 'Page', icon: 'replace', shortcut: 'mod+alt+f', run: () => hooks.find(true) },
-      { id: 'page.history', title: 'Page history', section: 'Page', icon: 'history', keywords: ['versions', 'restore', 'undo'], run: () => setHistoryOpen(true) },
-      { id: 'page.saveVersion', title: 'Save a version of this page', section: 'Page', icon: 'save', keywords: ['snapshot', 'version'], run: () => setHistoryOpen(true) },
-      { id: 'page.font.sans', title: 'Page font: Default', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'sans' } }) },
-      { id: 'page.font.serif', title: 'Page font: Serif', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'serif' } }) },
-      { id: 'page.font.mono', title: 'Page font: Mono', section: 'Page', icon: 'type', run: () => patchMeta({ flags: { font: 'mono' } }) },
-      { id: 'page.fullWidth', title: 'Toggle full width', section: 'Page', icon: 'move-horizontal', run: () => patchMeta({ flags: { fullWidth: !(meta?.flags.fullWidth ?? wsDefaults?.fullWidth) } }) },
-      { id: 'page.smallText', title: 'Toggle small text', section: 'Page', icon: 'a-large-small', run: () => patchMeta({ flags: { smallText: !(meta?.flags.smallText ?? wsDefaults?.smallText) } }) },
-      { id: 'page.lock', title: meta?.flags.locked ? 'Unlock page' : 'Lock page', section: 'Page', icon: 'lock', run: () => patchMeta({ flags: { locked: !meta?.flags.locked } }) },
-      { id: 'page.toggleAll', title: 'Expand or collapse all toggles', section: 'Page', icon: 'chevrons-up-down', shortcut: 'mod+alt+t', run: () => void (editor && toggleAll(editor.state, (tr) => editor.view.dispatch(tr))) },
+      { ...page, id: 'page.find', title: 'Find in page', icon: 'search', shortcut: 'mod+f', searchOnly: false, run: () => now.current.hooks.find(false) },
+      { ...page, id: 'page.findReplace', title: 'Find and replace', icon: 'replace', shortcut: 'mod+alt+f', keywords: ['change', 'substitute'], run: () => now.current.hooks.find(true) },
+      { ...page, id: 'page.wordCount', title: 'Word count', icon: 'sigma', scope: ['doc', 'row'], keywords: ['count words', 'characters', 'length', 'reading time', 'how long'], run: () => void countPage(pageId).then((c) => notify.info(countSentence(c), { id: 'word-count' })).catch((e) => notify.fromError(e, 'Couldn’t count the words')) },
+      { ...page, id: 'page.history', title: 'Page history', icon: 'history', keywords: ['versions', 'restore', 'undo'], searchOnly: false, run: () => setHistoryOpen(true) },
+      { ...page, id: 'page.saveVersion', title: 'Save a version of this page', icon: 'save', keywords: ['snapshot', 'version'], run: () => setHistoryOpen(true) },
+      { ...page, id: 'page.rename', title: 'Rename this page', icon: 'pencil', keywords: ['title', 'name'], when: open, run: () => (titleRef.current?.focus(), titleRef.current?.select()) },
+      { ...page, id: 'page.icon', title: 'Page icon', icon: 'shapes', keywords: ['add icon', 'change icon', 'remove icon', 'emoji'], when: open, run: () => click('.emp-page-head button.emp-page-icon, [data-add-icon]') },
+      { ...page, id: 'page.cover', title: 'Page cover', icon: 'image', keywords: ['add cover', 'header image', 'banner', 'picture'], when: open, run: () => click('.emp-cover-actions button, [data-add-cover]') },
+      { ...page, id: 'page.font.sans', title: 'Page font: Default', icon: 'type', run: () => now.current.patchMeta({ flags: { font: 'sans' } }) },
+      { ...page, id: 'page.font.serif', title: 'Page font: Serif', icon: 'type', run: () => now.current.patchMeta({ flags: { font: 'serif' } }) },
+      { ...page, id: 'page.font.mono', title: 'Page font: Mono', icon: 'type', run: () => now.current.patchMeta({ flags: { font: 'mono' } }) },
+      // These two stand in front of the general ones: a page without a setting of its own follows the workspace's.
+      { ...page, id: 'page.fullWidth', title: 'Full width on or off', icon: 'move-horizontal', keywords: ['wide', 'wider', 'page width', 'margins'], run: () => now.current.patchMeta({ flags: { fullWidth: !(now.current.flags?.fullWidth ?? now.current.defaults?.fullWidth) } }) },
+      { ...page, id: 'page.smallText', title: 'Small text on or off', icon: 'a-large-small', keywords: ['smaller text', 'font size'], run: () => now.current.patchMeta({ flags: { smallText: !(now.current.flags?.smallText ?? now.current.defaults?.smallText) } }) },
+      { ...page, id: 'page.toggleAll', title: 'Expand or collapse all toggles', icon: 'chevrons-up-down', shortcut: 'mod+alt+t', keywords: ['fold', 'unfold'], run: () => now.current.editor && toggleAll(now.current.editor.state, (tr) => now.current.editor?.view.dispatch(tr)) },
+      {
+        ...page,
+        id: 'page.addToTasks',
+        title: 'Add this line to Tasks',
+        icon: 'list-todo',
+        keywords: ['task', 'todo', 'to-do', 'make a task', 'action point'],
+        when: () => open() && hasTasks(),
+        run: () => {
+          const e = now.current.editor;
+          const line = e && currentLine(e);
+          if (e && line) void addToTasks(e, [line]);
+          else notify.info('Click in the line first', { description: 'The line the cursor is in becomes the task.' });
+        },
+      },
+      ...insertCommands(() => (open() ? now.current.editor : null)),
     ]);
-  }, [hooks, patchMeta, meta?.flags.fullWidth, meta?.flags.smallText, meta?.flags.locked, editor, wsDefaults]);
+  }, [pageId]);
 
   // Flush when leaving the page.
   useEffect(() => () => void saverRef.current?.flush(), [pageId]);
+
+  useEffect(() => (editor ? editorOpened(pageId, editor) : undefined), [pageId, editor]);
 
   const onReady = useCallback((ed: TEditor, saver: DocSaver | null) => {
     setEditor(ed);
@@ -527,13 +551,10 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
         onTitleExit={focusEditorStart}
         onIcon={(emoji) => patchMeta({ icon: emoji ? { t: 'emoji', v: emoji } : null })}
         onCover={(cover) => patchMeta({ cover })}
-        onHistory={() => setHistoryOpen(true)}
-        backlinksOpen={backlinksOpen}
-        onBacklinksOpen={(open) => setBacklinks({ id: pageId, open })}
+        onUnlock={meta.flags.locked && !meta.deletedAt ? () => patchMeta({ flags: { locked: false } }) : undefined}
+        onConflict={() => saverRef.current?.askAgain()}
       />
-      {/* FLIPs (transform only) when the backlinks list above opens/closes; layoutDependency keeps every other render
-          measurement-free. */}
-      <m.div className="emp-page-column emp-page-body" layout="position" layoutDependency={backlinksOpen} transition={spring.morph}>
+      <div className="emp-page-column emp-page-body">
         <Editor
           key={pageId}
           ownerId={pageId}
@@ -549,9 +570,9 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
           hoverRoot={rootRef.current}
           onReady={onReady}
           onStatus={setStatus}
-          onConflict={setConflict}
         />
-      </m.div>
+      </div>
+      <Backlinks pageId={pageId} />
       <AnimatePresence>
         {dragOver ? (
           <m.div className="emp-drop-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
@@ -571,19 +592,6 @@ export default function PageView({ pageId, blockId }: PageViewProps) {
           saverRef.current?.setRev(rev);
           editor.chain().setMeta(REMOTE_META, true).setContent(doc, { emitUpdate: true }).run();
           cache.delete(pageId);
-        }}
-      />
-      <ConflictSheet
-        open={!!conflict}
-        pageId={pageId}
-        draft={conflict?.draft ?? null}
-        onOpenChange={(o) => !o && setConflict(null)}
-        onResolved={({ doc, rev }) => {
-          setConflict(null);
-          const saver = saverRef.current;
-          saver?.setRev(rev);
-          saver?.discard();
-          if (doc && editor) editor.chain().setMeta(REMOTE_META, true).setMeta('addToHistory', false).setContent(doc, { emitUpdate: true }).run();
         }}
       />
     </div>

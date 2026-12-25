@@ -78,6 +78,7 @@ fn fired_anchored_reminders_rearm_when_their_event_moves_ahead() {
                 block_id: None,
                 text: "Dentist".into(),
                 anchor: Some(iso(start)),
+                repeat: None,
             })
             .unwrap();
         let sched = Scheduler::new(e.store.clone());
@@ -156,6 +157,7 @@ fn fired_anchored_reminders_rearm_when_their_event_moves_ahead() {
                 block_id: None,
                 text: "Call back".into(),
                 anchor: None,
+                repeat: None,
             })
             .unwrap();
         e.advance(2 * MINUTE);

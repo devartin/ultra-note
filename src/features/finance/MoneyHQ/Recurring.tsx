@@ -1,163 +1,302 @@
 /**
- * Recurring & subscriptions (§15.4, §16.2): a 30-day cash calendar, bills and income on a schedule, subscriptions
- * with annual cost and price-rise flags, and detected recurring payments to accept with one click.
+ * Bills (§15.4, §16.2, calm plan of Money C5): what is due this week in one figure, what a normal month looks like in one
+ * sentence, the next 30 days as a strip, everything scheduled by date, and what subscriptions cost, dearest first. A row
+ * opens the item to correct it. Payments found in the transactions are offered in one line and opened on request.
  */
-import { ArrowUpRight, CalendarClock, Check, ExternalLink, Plus, Radar, Repeat, X } from "lucide-react";
-import { AnimatePresence, m } from "motion/react";
-import { useMemo, useState } from "react";
+import { X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
-import type { RecurringCadence, RecurringCandidate } from "@/backend/types";
+import { navigate } from "@/app/router";
+import type { Id, RecurringCadence, RecurringCandidate, RecurringItemKind } from "@/backend/types";
 import { notify } from "@/stores/toasts";
 import { Amount } from "@/ui/Amount";
-import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
-import { IconButton } from "@/ui/IconButton";
-import { Sensitive } from "@/ui/Sensitive";
-import { Skeleton } from "@/ui/Skeleton";
-import { Delta } from "@/ui/Delta";
-import { Tooltip } from "@/ui/Tooltip";
-import { dayLabel, fmtMoney, num, relDays, toMoney, todayIso, fmtWhole } from "../shared/format";
-import { useAsync, useDbChanged } from "../shared/hooks";
-import { Glyph, Quiet, Section } from "../shared/ui";
-import { useLedgerCtx, type RecurringRow } from "./ledger";
-import { useMoney } from "./MoneyHQ";
-import { cadenceLabel, nextDue, occurrences, perMonth } from "./recurrence";
-import { checklistEvent } from "../shared/checklist";
-import { baseCurrency } from "../shared/currency";
 import { Dialog } from "@/ui/Dialog";
+import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
 import { MoneyField } from "@/ui/MoneyField";
+import { Section } from "@/ui/Section";
 import { Segmented } from "@/ui/Segmented";
 import { Select } from "@/ui/Select";
+import { Sensitive } from "@/ui/Sensitive";
+import { Skeleton } from "@/ui/Skeleton";
+import { Tooltip } from "@/ui/Tooltip";
+import { Figure } from "../shared/Figure";
+import { useSpoken } from "../shared/spoken";
+import { dayLabel, fmtMoney, fmtPct, fmtWhole, num, plural, todayIso, toMoney, weekdayLabel } from "../shared/format";
+import { useAsync, useDbChanged } from "../shared/hooks";
+import { comingUp, isMove } from "./coming";
+import { amountStr, DEBT_TYPES, useLedgerCtx, type RecurringRow } from "./ledger";
+import { useMoney, useMoneyAction } from "./MoneyHQ";
+import { cadenceLabel, cadenceOf, cadenceWords, nextDue, occurrences, parseRule, perYear, monthDayName } from "./recurrence";
+import { HeroMoney } from "./widgets";
+import { checklistEvent } from "../shared/checklist";
+
+/** Rows at rest; the others open in place. */
+const ROWS = 8;
 
 export default function Recurring() {
   const l = useLedgerCtx();
-  const { instanceId } = useMoney();
+  const { instanceId, overview } = useMoney();
   const today = todayIso();
-  const [adding, setAdding] = useState<"bill" | "subscription" | "income" | null>(null);
+  const [adding, setAdding] = useState<RecurringItemKind | null>(null);
+  const [editing, setEditing] = useState<RecurringRow | null>(null);
+  const [all, setAll] = useState(false);
+  useMoneyAction((a) => {
+    if (a.do !== "addBill") return false;
+    setAdding("bill");
+    return true;
+  });
   const detected = useAsync(() => api.finance.recurringDetect({ instanceId }), [instanceId]);
   useDbChanged(l.dbIds, detected.reload, 400);
   const items = useMemo(() => l.recurring.map((r) => ({ r, next: nextDue(r.rrule, r.dtstart, today) })).sort((a, b) => (a.next ?? "9") < (b.next ?? "9") ? -1 : 1), [l.recurring, today]);
-  const subs = items.filter((x) => x.r.kind === "subscription");
-  const bills = items.filter((x) => x.r.kind === "bill");
-  const income = items.filter((x) => x.r.kind === "income");
+  const subs = useMemo(() => items.filter((x) => x.r.kind === "subscription").sort((a, b) => perYear(Math.abs(b.r.amount), b.r.rrule) - perYear(Math.abs(a.r.amount), a.r.rrule)), [items]);
+  // Bills, transfers and paychecks, whatever else a row is called in the database: nothing scheduled is left off this screen.
+  const rows = items.filter((x) => x.r.kind !== "subscription");
+  const shown = all ? rows : rows.slice(0, ROWS);
   // Summed in Rust in decimals (3c perf P2-13).
   const monthlyOut = num(l.totals?.monthlyOut);
   const monthlyIn = num(l.totals?.monthlyIn);
   const subsYear = num(l.totals?.subscriptionsYear);
+  const week = comingUp(overview, l.recurring).week;
+  const cur = l.currency || undefined;
+  const whole = (v: number) => <Sensitive>{fmtWhole(v, { currency: cur })}</Sensitive>;
+  const some = l.recurring.some((r) => r.autopay);
+  const moved = l.recurring.some((r) => isMove(r.kind));
+  if (l.loading) return <Skeleton height={360} radius={10} />;
   return (
-    <div className="flex flex-col gap-4">
-      <div className="fh-kpis">
-        <Tile label="Scheduled income" value={fmtWhole(monthlyIn)} sub="per month" />
-        <Tile label="Bills & transfers" value={fmtWhole(monthlyOut - subsYear / 12)} sub="per month" />
-        <Tile label="Subscriptions" value={fmtWhole(subsYear)} sub={`a year · ${subs.length} active`} />
-        <Tile label="Left after schedule" value={fmtWhole(monthlyIn - monthlyOut)} sub="per month, before everyday spending" />
-      </div>
-      <div className="flex items-center justify-end">
-        <Button size="sm" variant="secondary" icon={Plus} onClick={() => setAdding("bill")}>
-          Add recurring
-        </Button>
-      </div>
-      <CashCalendar items={l.recurring} />
+    <>
+      <section className="mo-stand">
+        <p className="mo-label">Due in the next 7 days</p>
+        <div className="mo-figure">
+          <Figure id="upcoming.7d" block>
+            <HeroMoney value={week} currency={cur} />
+          </Figure>
+        </div>
+        <p className="mo-said">
+          {!l.recurring.length ? (
+            "Add the bills, subscriptions and income that repeat, and see what is coming."
+          ) : monthlyIn > 0 ? (
+            <>
+              In a normal month {whole(monthlyIn)} comes in, {whole(monthlyOut)} goes to bills{moved ? ", subscriptions and transfers" : " and subscriptions"}, and {whole(monthlyIn - monthlyOut)} is left for everything else.
+            </>
+          ) : (
+            <>In a normal month {whole(monthlyOut)} goes to bills{moved ? ", subscriptions and transfers" : " and subscriptions"}.</>
+          )}
+        </p>
+      </section>
+      {l.recurring.length ? <CashCalendar items={l.recurring} currency={cur} /> : null}
       {detected.data?.length ? <Detected list={detected.data} onAccepted={() => { detected.reload(); l.reload(); }} /> : null}
-      <div className="fh-grid">
-        <div className="fh-span-7 flex flex-col gap-4">
-          <Section title="Bills & transfers" subtitle={`${bills.length} scheduled`} pad={false}>
-            <List rows={bills} />
-          </Section>
-          <Section title="Income" pad={false}>
-            <List rows={income} />
-          </Section>
-        </div>
-        <div className="fh-span-5">
-          <Section title="Subscriptions" subtitle={<><Sensitive>{fmtWhole(subsYear)}</Sensitive> a year</>} pad={false}>
-            {subs.length ? (
-              <div className="pb-1">
-                {subs.map(({ r, next }) => (
-                  <SubRow key={r.id} r={r} next={next} share={subsYear ? (Math.abs(r.amount) * perMonth(r.rrule) * 12) / subsYear : 0} />
-                ))}
-              </div>
-            ) : (
-              <Quiet
-                icon={Repeat}
-                title="No subscriptions yet"
-                body="Accept one found in your transactions, or add one yourself."
-                action={
-                  <Button size="sm" variant="secondary" icon={Plus} onClick={() => setAdding("subscription")}>
-                    Add a subscription
-                  </Button>
-                }
-              />
-            )}
-          </Section>
-        </div>
+      <div className="mo-two">
+        <Section title="Coming up">
+          {rows.length ? (
+            <ul className="mo-list">
+              {shown.map(({ r, next }, i) => {
+                const words = [cadenceOf(r.rrule) === "monthly" ? null : cadenceLabel(r.rrule).toLowerCase(), isMove(r.kind) ? "transfer" : null, r.variable ? "amount varies" : null, some && !r.autopay && r.kind !== "income" && !isMove(r.kind) ? "pay by hand" : null].filter(Boolean).join(", ");
+                return (
+                  <li key={r.id}>
+                    {/* The whole row opens the item: a wrong amount or date is corrected here. */}
+                    <button type="button" className="mo-due" onClick={() => setEditing(r)} aria-label={`Edit ${r.name}`}>
+                      <span className="mo-when mp-when">{next && shown[i - 1]?.next !== next ? `${weekdayLabel(next)}, ${dayLabel(next)}` : ""}</span>
+                      <span className="mo-who mo-named">
+                        <span className="truncate">{r.name}</span>
+                        {words ? <span className="mo-note">{words[0].toUpperCase() + words.slice(1)}</span> : null}
+                      </span>
+                      <Amount value={toMoney(r.kind === "income" ? r.amount : Math.abs(r.amount), cur)} signed={r.kind === "income"} className={r.kind === "income" ? "mo-amt emp-gain" : "mo-amt"} align="end" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="mo-none">Nothing is scheduled yet.</p>
+          )}
+          {rows.length > shown.length ? (
+            <Button variant="link" size="sm" onClick={() => setAll(true)}>
+              {rows.length - shown.length} more
+            </Button>
+          ) : null}
+        </Section>
+        <Section title="Subscriptions" summary={subs.length ? <>{whole(subsYear)} a year</> : undefined}>
+          {subs.length ? (
+            <ul className="mo-list">
+              {subs.map(({ r }) => (
+                <SubRow key={r.id} r={r} currency={cur} onEdit={() => setEditing(r)} />
+              ))}
+            </ul>
+          ) : (
+            <p className="mo-none">
+              None yet.{" "}
+              <button type="button" className="mo-inline" onClick={() => setAdding("subscription")}>
+                Add one
+              </button>
+            </p>
+          )}
+        </Section>
       </div>
-      {adding ? (
-        <AddRecurring
-          initialKind={adding}
-          currency={l.currency}
-          onClose={() => setAdding(null)}
-          onAdded={() => {
+      {adding || editing ? (
+        <RecurringDialog
+          key={editing?.id ?? "new"}
+          item={editing ?? undefined}
+          initialKind={adding ?? "bill"}
+          share={editing?.kind === "subscription" && subsYear ? perYear(Math.abs(editing.amount), editing.rrule) / subsYear : undefined}
+          onClose={() => {
+            setAdding(null);
+            setEditing(null);
+          }}
+          onSaved={() => {
             l.reload();
             detected.reload();
           }}
         />
       ) : null}
-    </div>
+    </>
+  );
+}
+
+function SubRow({ r, currency, onEdit }: { r: RecurringRow; currency?: string; onEdit: () => void }) {
+  const rise = r.prevAmount !== null && Math.abs(r.amount) > Math.abs(r.prevAmount) + 0.005;
+  return (
+    <li className="mp-sub">
+      <button type="button" className="mo-due" onClick={onEdit} aria-label={`Edit ${r.name}`}>
+        <span className="mo-who mo-named">
+          <span className="truncate">{r.name}</span>
+          {rise ? <span className="mo-note">Up {fmtPct((Math.abs(r.amount) - Math.abs(r.prevAmount!)) / Math.abs(r.prevAmount!), 0)}</span> : null}
+        </span>
+        <span className="mp-price">
+          <b>
+            <Sensitive>{fmtMoney(Math.abs(r.amount), currency)}</Sensitive>
+          </b>{" "}
+          {cadenceWords(r.rrule)}
+        </span>
+      </button>
+    </li>
   );
 }
 
 const CADENCES: { value: RecurringCadence; label: string }[] = [
   { value: "weekly", label: "Every week" },
   { value: "biweekly", label: "Every 2 weeks" },
+  { value: "semimonthly", label: "Twice a month" },
   { value: "monthly", label: "Every month" },
   { value: "quarterly", label: "Every 3 months" },
   { value: "yearly", label: "Every year" },
 ];
 
-/** Add a bill, subscription or income by hand (the same rows a detected payment becomes when accepted). */
-function AddRecurring({ initialKind, currency, onClose, onAdded }: { initialKind: "bill" | "subscription" | "income"; currency: string; onClose: () => void; onAdded: () => void }) {
+const KINDS: { value: RecurringItemKind; label: string }[] = [
+  { value: "bill", label: "Bill" },
+  { value: "subscription", label: "Subscription" },
+  { value: "income", label: "Income" },
+  { value: "transfer", label: "Transfer" },
+];
+const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: i === 30 ? "The last day" : monthDayName(i + 1).replace(/^t/, "T") }));
+/** A schedule the six choices cannot say (every 6 months, a rule edited in the database): kept as it is. */
+const KEEP = "keep";
+const ANY_ACCOUNT = "__any";
+
+/**
+ * Add a bill, subscription, income or a transfer to your own account, or correct one. A transfer names where it goes, so
+ * the forecast moves the money instead of spending it.
+ */
+function RecurringDialog({ item, initialKind, share, onClose, onSaved }: { item?: RecurringRow; initialKind: RecurringItemKind; /** Of a year of subscriptions. */ share?: number; onClose: () => void; onSaved: () => void }) {
   const { instanceId } = useMoney();
-  const [kind, setKind] = useState(initialKind);
-  const [name, setName] = useState("");
-  const [amount, setAmount] = useState<string | null>(null);
-  const [cadence, setCadence] = useState<RecurringCadence>("monthly");
-  const [next, setNext] = useState(todayIso());
+  const l = useLedgerCtx();
+  const [kind, setKind] = useState<RecurringItemKind>(item ? (KINDS.find((k) => k.value === item.kind)?.value ?? (item.kind === "savings" ? "transfer" : "bill")) : initialKind);
+  const [name, setName] = useState(item?.name ?? "");
+  const [amount, setAmount] = useState<string | null>(item ? amountStr(Math.abs(item.amount)) : null);
+  const was = item ? cadenceOf(item.rrule) : null;
+  const [cadence, setCadence] = useState<RecurringCadence | typeof KEEP>(item ? (was ?? KEEP) : "monthly");
+  // The two days of "twice a month", 31 for the last day of the month.
+  const [days, setDays] = useState<[number, number]>(() => {
+    const d = item ? parseRule(item.rrule).monthDays : [];
+    return d.length === 2 ? [d[0], d[1]] : [15, 31];
+  });
+  const wasDays = useRef(days);
+  const due = item ? (nextDue(item.rrule, item.dtstart, todayIso()) ?? item.dtstart) : todayIso();
+  const [next, setNext] = useState(due);
+  const accounts = l.accounts.filter((a) => !a.closed);
+  const [from, setFrom] = useState<Id | null>(item ? item.accountId : (accounts.find((a) => a.type === "checking")?.id ?? null));
+  const [to, setTo] = useState<Id | null>(item?.toAccountId ?? null);
+  // Where a transfer goes unless another account is chosen: the first savings account (the forecast assumes the same).
+  const goesTo = to ?? accounts.find((a) => a.type === "savings" && a.id !== from)?.id ?? null;
   const [busy, setBusy] = useState(false);
-  const valid = !!name.trim() && num(amount ?? "0") > 0 && /^\d{4}-\d{2}-\d{2}$/.test(next);
+  const twice = cadence === "semimonthly";
+  const pickDays = (next: [number, number]) => {
+    setDays(next);
+    // The next date follows the days, so the two never say different things.
+    if (next[0] !== next[1]) setNext(nextDue(`FREQ=MONTHLY;BYMONTHDAY=${next.map((d) => (d >= 31 ? -1 : d)).join(",")}`, todayIso(), todayIso()) ?? todayIso());
+  };
+  const valid = (!twice || days[0] !== days[1]) && !!name.trim() && num(amount ?? "0") > 0 && /^\d{4}-\d{2}-\d{2}$/.test(next) && (kind !== "transfer" || (!!goesTo && goesTo !== from));
   const save = async () => {
     if (!valid || busy) return;
     setBusy(true);
     try {
-      const value = (amount ?? "0").trim().replace(/^[-+]/, "");
-      await api.finance.recurringAccept({
+      const moved = !item || next !== due || (cadence !== KEEP && cadence !== was) || (twice && days.join() !== wasDays.current.join());
+      await api.finance.recurringUpsert({
         instanceId,
-        items: [{ payee: name.trim(), cadence, amount: { amount: kind === "income" ? value : `-${value}`, currency: currency || baseCurrency() }, nextDue: next, kind }],
+        ...(item ? { id: item.id } : {}),
+        name: name.trim(),
+        amount: (amount ?? "0").trim().replace(/^[-+\u2212]/, ""),
+        // An untouched schedule is not written again: it keeps its start and any rule the choices cannot show.
+        ...(moved ? { nextDue: next, ...(cadence !== KEEP ? { cadence, ...(twice ? { monthDays: days } : {}) } : {}) } : {}),
+        kind,
+        accountId: from,
+        ...(kind === "transfer" ? { toAccountId: goesTo } : item?.toAccountId ? { toAccountId: null } : {}),
       });
-      notify.success(`${name.trim()} added to Recurring`);
+      notify.success(item ? `${name.trim()} updated` : `${name.trim()} added to your bills`);
       if (kind === "subscription") checklistEvent("subscriptions.reviewed");
-      onAdded();
+      onSaved();
       onClose();
     } catch (e) {
-      notify.fromError(e, "Couldn’t add it");
+      notify.fromError(e, item ? "Couldn’t change it" : "Couldn’t add it");
     } finally {
       setBusy(false);
     }
   };
+  const remove = async (r: RecurringRow) => {
+    setBusy(true);
+    try {
+      await api.db.rowsDelete({ ids: [r.id] });
+      onSaved();
+      onClose();
+      notify.undo(`${r.name} deleted`, async () => {
+        await api.db.rowsRestore({ ids: [r.id] });
+        onSaved();
+      });
+    } catch (e) {
+      notify.fromError(e, "Couldn’t delete it");
+      setBusy(false);
+    }
+  };
+  const list = accounts.map((a) => ({ value: a.id, label: a.name }));
+  const cur = l.currency || undefined;
+  // What the row itself leaves out: a year of it, its share of the subscriptions, what it cost before.
+  const facts = item
+    ? [
+        item.kind === "income" || (parseRule(item.rrule).freq === "YEARLY" && parseRule(item.rrule).interval === 1) ? "" : `${fmtWhole(perYear(Math.abs(item.amount), item.rrule), { currency: cur })} a year${share ? `, ${fmtPct(share, 0)} of your subscriptions` : ""}.`,
+        item.prevAmount !== null && Math.abs(item.prevAmount) !== Math.abs(item.amount) ? `It was ${fmtMoney(Math.abs(item.prevAmount), cur)}.` : "",
+        item.autopay ? "It pays itself." : "",
+      ].filter(Boolean)
+    : [];
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Add recurring"
-      description="A bill, subscription or income that repeats. It shows in the 30-day calendar, the forecast and Upcoming bills."
+      title={item ? `Edit ${item.name}` : "Add a bill or income"}
+      description={item ? (facts.length ? <Sensitive>{facts.join(" ")}</Sensitive> : undefined) : "Money that comes or goes on a schedule. It counts in the forecast and shows before it is due."}
       size="sm"
       footer={
         <>
+          {item ? (
+            <Button variant="destructive-ghost" className="mr-auto" disabled={busy} onClick={() => void remove(item)}>
+              Delete
+            </Button>
+          ) : null}
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" disabled={!valid} loading={busy} onClick={save} kbd="↵">
-            Add
+            {item ? "Save" : "Add"}
           </Button>
         </>
       }
@@ -169,134 +308,56 @@ function AddRecurring({ initialKind, currency, onClose, onAdded }: { initialKind
           void save();
         }}
       >
-        <Segmented
-          block
-          value={kind}
-          onValueChange={setKind}
-          aria-label="Kind"
-          options={[
-            { value: "bill", label: "Bill" },
-            { value: "subscription", label: "Subscription" },
-            { value: "income", label: "Income" },
-          ]}
-        />
-        <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "income" ? "e.g. Salary" : kind === "subscription" ? "e.g. Netflix" : "e.g. Rent"} autoFocus />
+        <Segmented block value={kind} onValueChange={setKind} aria-label="Kind" options={KINDS} />
+        <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "income" ? "e.g. Salary" : kind === "subscription" ? "e.g. Netflix" : kind === "transfer" ? "e.g. To savings" : "e.g. Rent"} autoFocus />
         <div className="grid grid-cols-2 gap-3">
-          <MoneyField label={kind === "income" ? "Amount you get" : "Amount you pay"} value={amount} onChange={setAmount} />
-          <Select label="How often" value={cadence} onValueChange={setCadence} options={CADENCES} />
+          <MoneyField label={kind === "income" ? "Amount you get" : kind === "transfer" ? "Amount you move" : "Amount you pay"} value={amount} onChange={setAmount} />
+          <Select
+            label="How often"
+            value={cadence}
+            onValueChange={(v) => {
+              setCadence(v);
+              if (v === "semimonthly") pickDays(days);
+            }}
+            options={cadence === KEEP || (item && !was) ? [{ value: KEEP, label: cadenceLabel(item!.rrule) }, ...CADENCES] : CADENCES}
+          />
         </div>
-        <Input label="Next date" type="date" value={next} onChange={(e) => setNext(e.target.value)} />
+        {twice ? (
+          <div className="grid grid-cols-2 gap-3">
+            {([0, 1] as const).map((i) => (
+              <Select key={i} label={i ? "And on" : "On"} value={String(days[i])} onValueChange={(v) => pickDays(i ? [days[0], Number(v)] : [Number(v), days[1]])} options={MONTH_DAYS} error={i === 1 && days[0] === days[1] ? "Choose two different days." : undefined} />
+            ))}
+          </div>
+        ) : null}
+        <div className="grid grid-cols-2 gap-3">
+          <Input label="Next date" type="date" value={next} onChange={(e) => setNext(e.target.value)} />
+          <Select label={kind === "income" ? "Into" : "From"} value={from ?? ANY_ACCOUNT} onValueChange={(v) => setFrom(v === ANY_ACCOUNT ? null : v)} options={[...(from === null || !item ? [{ value: ANY_ACCOUNT, label: "Any account" }] : []), ...list]} />
+        </div>
+        {kind === "transfer" ? (
+          <Select label="To" value={goesTo} onValueChange={setTo} options={list.filter((a) => a.value !== from)} placeholder="Choose an account" helper={list.length < 2 ? "Add the other account first, on the Accounts tab." : goesTo && DEBT_TYPES.has(l.acct.get(goesTo)?.type ?? "") ? "A payment on what you owe." : undefined} />
+        ) : null}
+        {item?.cancelUrl || (item && l.dbs.recurring) ? (
+          <div className="flex flex-wrap gap-4">
+            {item?.cancelUrl ? (
+              <a className="emp-btn" data-variant="link" data-size="sm" href={item.cancelUrl} target="_blank" rel="noreferrer noopener">
+                Open the cancellation page
+              </a>
+            ) : null}
+            {item ? (
+              <Button variant="link" size="sm" type="button" onClick={() => navigate({ t: "row", id: item.id })}>
+                Open as a record
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         <button type="submit" hidden />
       </form>
     </Dialog>
   );
 }
 
-function Tile({ label, value, sub }: { label: string; value: string; sub: string }) {
-  return (
-    <div className="fh-card">
-      <div className="text-caption text-secondary" style={{ fontWeight: 500 }}>
-        {label}
-      </div>
-      <div className="tabular mt-1 text-kpi">
-        <Sensitive>{value}</Sensitive>
-      </div>
-      <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
-        {sub}
-      </div>
-    </div>
-  );
-}
-
-function List({ rows }: { rows: { r: RecurringRow; next: string | null }[] }) {
-  const l = useLedgerCtx();
-  if (!rows.length) return <div className="px-5 pb-5 text-body-sm text-tertiary">Nothing scheduled.</div>;
-  return (
-    <div className="pb-1">
-      {rows.map(({ r, next }) => {
-        const cat = r.categoryId ? l.cat.get(r.categoryId) : undefined;
-        const acct = r.accountId ? l.acct.get(r.accountId) : undefined;
-        return (
-          <div key={r.id} className="fh-acct" style={{ paddingTop: 10, paddingBottom: 10 }}>
-            <Glyph name={cat?.icon ?? "repeat"} color={cat?.color ?? "gray"} size={30} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-body-sm font-medium">{r.name}</div>
-              <div className="text-caption text-tertiary truncate" style={{ fontWeight: 400 }}>
-                {cadenceLabel(r.rrule)}
-                {acct ? ` · ${acct.name}` : ""}
-                {r.variable ? " · varies" : ""}
-              </div>
-            </div>
-            {r.autopay ? (
-              <Badge tone="neutral" icon={Repeat}>
-                Autopay
-              </Badge>
-            ) : null}
-            <div className="w-[92px] text-right">
-              <div className="text-caption text-secondary" style={{ fontWeight: 500 }}>
-                {next ? relDays(next) : "—"}
-              </div>
-              <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
-                {next ? dayLabel(next) : ""}
-              </div>
-            </div>
-            <div className="w-[96px] flex justify-end">
-              <Amount value={toMoney(r.amount)} signed={r.amount > 0} className="text-body-sm font-medium" align="end" />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function SubRow({ r, next, share }: { r: RecurringRow; next: string | null; share: number }) {
-  const rise = r.prevAmount !== null && Math.abs(r.amount) > Math.abs(r.prevAmount) + 0.005;
-  const annual = Math.abs(r.amount) * perMonth(r.rrule) * 12;
-  return (
-    <div className="fh-sub">
-      <span className="fh-sub-logo" aria-hidden>
-        {r.name.slice(0, 1)}
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate text-body-sm font-medium">{r.name}</span>
-          {rise ? (
-            <Tooltip content={`Was ${fmtMoney(Math.abs(r.prevAmount!))} · +${fmtMoney((Math.abs(r.amount) - Math.abs(r.prevAmount!)) * 12)} a year`}>
-              <span className="fh-rise" tabIndex={0}>
-                <Delta percent={(Math.abs(r.amount) - Math.abs(r.prevAmount!)) / Math.abs(r.prevAmount!)} digits={0} invert />
-              </span>
-            </Tooltip>
-          ) : null}
-        </div>
-        <div className="mt-1.5 fh-meter" style={{ height: 4 }}>
-          <i style={{ transform: `scaleX(${Math.max(0.02, share)})` }} />
-        </div>
-      </div>
-      <div className="w-[110px] text-right">
-        <div className="text-body-sm font-semibold tabular">
-          <Sensitive>{fmtMoney(Math.abs(r.amount))}</Sensitive>
-          <span className="text-tertiary font-normal">/mo</span>
-        </div>
-        <div className="text-caption text-tertiary tabular" style={{ fontWeight: 400 }}>
-          <Sensitive>{fmtWhole(annual)}</Sensitive>/yr{next ? ` · ${dayLabel(next)}` : ""}
-        </div>
-      </div>
-      {r.cancelUrl ? (
-        <Tooltip content="Open the cancellation page">
-          <a className="fh-link inline-flex p-1" href={r.cancelUrl} target="_blank" rel="noreferrer noopener" aria-label={`Manage ${r.name}`}>
-            <ExternalLink size={14} />
-          </a>
-        </Tooltip>
-      ) : (
-        <span className="w-[22px]" />
-      )}
-    </div>
-  );
-}
-
 /** 30-day strip: each day with its scheduled in/outflows, cumulative net along the bottom. */
-function CashCalendar({ items }: { items: RecurringRow[] }) {
+function CashCalendar({ items, currency }: { items: RecurringRow[]; currency?: string }) {
   const today = todayIso();
   const days = useMemo(() => {
     const out: { day: string; flows: { name: string; amount: number }[] }[] = [];
@@ -309,29 +370,50 @@ function CashCalendar({ items }: { items: RecurringRow[] }) {
     for (const r of items) for (const d of occurrences(r.rrule, r.dtstart, today, last)) out.find((x) => x.day === d)?.flows.push({ name: r.name, amount: r.amount });
     return out;
   }, [items, today]);
+  const say = useSpoken();
   const max = Math.max(1, ...days.map((d) => Math.max(d.flows.filter((f) => f.amount < 0).reduce((s, f) => s - f.amount, 0), d.flows.filter((f) => f.amount > 0).reduce((s, f) => s + f.amount, 0))));
   return (
-    <Section title="Next 30 days" subtitle="Scheduled money in and out" actions={<CalendarClock size={16} className="text-tertiary" />}>
+    <section aria-label="The next 30 days">
       <div className="fh-cal">
         {days.map((d, i) => {
           const out = d.flows.filter((f) => f.amount < 0).reduce((s, f) => s - f.amount, 0);
           const inn = d.flows.filter((f) => f.amount > 0).reduce((s, f) => s + f.amount, 0);
           const dt = new Date(`${d.day}T12:00:00`);
           const weekend = dt.getDay() === 0 || dt.getDay() === 6;
-          return (
-            <Tooltip key={d.day} content={d.flows.length ? <div className="flex flex-col gap-0.5"><b>{dayLabel(d.day)}</b>{d.flows.map((f, k) => <span key={k}>{f.name} · {fmtMoney(f.amount, undefined, { signed: true })}</span>)}</div> : `${dayLabel(d.day)} · nothing scheduled`}>
-              <div className="fh-cal-day" data-weekend={weekend ? "" : undefined} data-today={i === 0 ? "" : undefined} tabIndex={0}>
-                <div className="fh-cal-bars">
-                  {inn ? <span className="fh-cal-in" style={{ height: `${Math.sqrt(inn / max) * 100}%` }} /> : null}
-                  {out ? <span className="fh-cal-out" style={{ height: `${Math.sqrt(out / max) * 100}%` }} /> : null}
-                </div>
-                <span className="fh-cal-num">{dt.getDate()}</span>
+          const said = d.flows.map((f) => `${f.name} ${say(fmtMoney(f.amount, currency, { signed: true }))}`).join(", ");
+          const day = (
+            <div className="fh-cal-day" data-weekend={weekend ? "" : undefined} data-today={i === 0 ? "" : undefined} tabIndex={d.flows.length ? 0 : undefined} role="img" aria-label={`${dayLabel(d.day)}: ${said || "nothing scheduled"}`}>
+              <div className="fh-cal-bars">
+                {inn ? <span className="fh-cal-in" style={{ height: `${Math.sqrt(inn / max) * 100}%` }} /> : null}
+                {out ? <span className="fh-cal-out" style={{ height: `${Math.sqrt(out / max) * 100}%` }} /> : null}
               </div>
+              <span className="fh-cal-num">{dt.getDate()}</span>
+            </div>
+          );
+          return d.flows.length ? (
+            <Tooltip
+              key={d.day}
+              content={
+                <div className="flex flex-col gap-0.5">
+                  <b>{dayLabel(d.day)}</b>
+                  {d.flows.map((f, k) => (
+                    <span key={k}>
+                      {f.name} <Sensitive>{fmtMoney(f.amount, currency, { signed: true })}</Sensitive>
+                    </span>
+                  ))}
+                </div>
+              }
+            >
+              {day}
             </Tooltip>
+          ) : (
+            <span key={d.day} className="contents">
+              {day}
+            </span>
           );
         })}
       </div>
-    </Section>
+    </section>
   );
 }
 
@@ -342,9 +424,9 @@ function Detected({ list, onAccepted }: { list: RecurringCandidate[]; onAccepted
   const accept = async (c: RecurringCandidate, kind: "bill" | "subscription" | "income") => {
     setBusy(c.payee);
     try {
-      await api.finance.recurringAccept({ instanceId, items: [{ payee: c.payee, cadence: c.cadence, amount: c.amount, nextDue: c.nextDue, kind }] });
+      await api.finance.recurringAccept({ instanceId, items: [{ payee: c.payee, cadence: c.cadence, amount: c.amount, nextDue: c.nextDue, kind, ...(c.monthDays ? { monthDays: c.monthDays } : {}) }] });
       setGone((s) => new Set(s).add(c.payee));
-      notify.success(`${c.payee} added to Recurring`);
+      notify.success(`${c.payee} added to your bills`);
       if (kind === "subscription") checklistEvent("subscriptions.reviewed");
       onAccepted();
     } catch (e) {
@@ -362,53 +444,58 @@ function Detected({ list, onAccepted }: { list: RecurringCandidate[]; onAccepted
   const dismiss = (c: RecurringCandidate) => {
     const next = [...new Set([...(dismissed.data ?? []), c.payee])].slice(-500);
     setGone((s) => new Set(s).add(c.payee));
-    void api.kv.set({ ns: "ui.money", key: kvKey, value: next }).catch((e) => notify.fromError(e, "Couldn’t save that"));
+    const save = (value: string[]) => api.kv.set({ ns: "ui.money", key: kvKey, value }).catch((e) => notify.fromError(e, "Couldn’t save that"));
+    void save(next);
+    notify.undo(`${c.payee} won’t be suggested again`, async () => {
+      setGone((s) => new Set([...s].filter((x) => x !== c.payee)));
+      await save(next.filter((x) => x !== c.payee));
+      dismissed.reload();
+    });
   };
+  const [open, setOpen] = useState(false);
   const visible = list.filter((c) => !gone.has(c.payee) && !(dismissed.data ?? []).includes(c.payee));
   if (!dismissed.data || !visible.length) return null;
+  const every: Record<RecurringCandidate["cadence"], string> = { weekly: "Every week", biweekly: "Every 2 weeks", semimonthly: "Twice a month", monthly: "Every month", quarterly: "Every 3 months", yearly: "Every year" };
   return (
-    <Section title={<span className="inline-flex items-center gap-2"><Radar size={15} className="text-accent-text" />{visible.length} recurring {visible.length === 1 ? "payment" : "payments"} found in your transactions</span>} subtitle="Add them to include them in the forecast and reminders.">
-      <div className="flex flex-col gap-2">
-        <AnimatePresence initial={false} mode="popLayout">
+    <section className="mp-found">
+      <p className="mo-said">
+        {plural(visible.length, "payment")} in your transactions {visible.length === 1 ? "looks" : "look"} like {visible.length === 1 ? "a bill" : "bills"}.{" "}
+        <button type="button" className="mo-inline" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? "Close" : "Look"}
+        </button>
+      </p>
+      {open ? (
+        <ul className="mo-list">
           {visible.map((c) => (
-            <m.div key={c.payee} layout exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } }} className="fh-detect">
-              <Repeat size={15} className="text-accent-text flex-none" />
-              <div className="flex-1 min-w-0">
-                <div className="text-body-sm font-medium truncate">{c.payee}</div>
-                <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
-                  {c.cadence[0].toUpperCase() + c.cadence.slice(1)} · seen {c.rowIds.length}× · next around {dayLabel(c.nextDue)} · {Math.round(c.confidence * 100)}% confident
-                  {c.priceChange ? (
-                    <span className="text-warning-text">
-                      {" "}
-                      · price changed {fmtMoney(c.priceChange.from)} → {fmtMoney(c.priceChange.to)} <ArrowUpRight size={11} className="inline" />
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <Amount value={c.amount} signed={Number(c.amount.amount) > 0} className="text-body-sm font-medium w-[90px] text-right" align="end" />
+            <li key={c.payee} className="mo-fact mp-detect">
+              <span className="mo-who">
+                <span className="block truncate">{c.payee}</span>
+                <span className="block mo-note" title={`${Math.round(c.confidence * 100)}% sure`}>
+                  {every[c.cadence]}
+                  {c.monthDays ? ` on ${c.monthDays.map(monthDayName).join(" and ")}` : ""}, seen {c.rowIds.length} times, next around {dayLabel(c.nextDue)}
+                  {c.priceChange ? `. Was ${fmtMoney(Math.abs(num(c.priceChange.from)))}, now ${fmtMoney(Math.abs(num(c.priceChange.to)))}` : ""}
+                </span>
+              </span>
+              <Amount value={c.amount} signed={Number(c.amount.amount) > 0} className={Number(c.amount.amount) > 0 ? "mo-amt emp-gain" : "mo-amt"} align="end" />
               {Number(c.amount.amount) > 0 ? (
-                <Button size="xs" variant="secondary" icon={Plus} loading={busy === c.payee} onClick={() => accept(c, "income")}>
+                <Button size="sm" variant="secondary" loading={busy === c.payee} onClick={() => accept(c, "income")}>
                   Income
                 </Button>
               ) : (
                 <>
-                  <Button size="xs" variant="ghost" loading={busy === c.payee} onClick={() => accept(c, "bill")}>
+                  <Button size="sm" variant="secondary" disabled={busy === c.payee} onClick={() => accept(c, "bill")}>
                     Bill
                   </Button>
-                  <Button size="xs" variant="secondary" icon={Check} loading={busy === c.payee} onClick={() => accept(c, "subscription")}>
+                  <Button size="sm" variant="secondary" disabled={busy === c.payee} onClick={() => accept(c, "subscription")}>
                     Subscription
                   </Button>
                 </>
               )}
-              <IconButton size="xs" icon={X} label="Not recurring, don’t suggest it again" onClick={() => dismiss(c)} />
-            </m.div>
+              <IconButton size="sm" icon={X} label={`${c.payee} is not a bill`} onClick={() => dismiss(c)} />
+            </li>
           ))}
-        </AnimatePresence>
-      </div>
-    </Section>
+        </ul>
+      ) : null}
+    </section>
   );
-}
-
-export function RecurringSkeleton() {
-  return <Skeleton height={300} radius={10} />;
 }

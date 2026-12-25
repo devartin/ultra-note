@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::provider::{MarketProvider, ProviderMeta};
-use super::{Bar, Capability, Freshness, FxRates, MarketState, Quote, Symbol, date_to_millis, pct};
+use super::{Bar, Capability, Freshness, FxRates, MarketState, Quote, Symbol, pct};
 use crate::error::{IntegrationError, Result};
 use crate::netguard::{ConnectorId, NetGuard, NetRequest};
 
@@ -190,7 +190,7 @@ impl MarketProvider for Frankfurter {
             volume: None,
             currency: quote.to_string(),
             market_state: MarketState::Closed,
-            as_of: date_to_millis(last.date),
+            as_of: super::session::noon_millis(last.date),
             source: "frankfurter".into(),
             freshness: Freshness::Eod,
             delayed_min: 0,

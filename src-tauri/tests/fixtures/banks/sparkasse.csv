@@ -1,0 +1,4 @@
+"Auftragskonto";"Buchungstag";"Valutadatum";"Buchungstext";"Verwendungszweck";"Beguenstigter/Zahlungspflichtiger";"Kontonummer";"BLZ";"Betrag";"Waehrung";"Info"
+"DE1234";"27.11.26";"27.11.26";"LASTSCHRIFT";"Miete November";"Hausverwaltung Nord";"DE99";"NOLADE21";"-1.150,00";"EUR";"Umsatz gebucht"
+"DE1234";"26.11.26";"26.11.26";"GEHALT";"Gehalt 11/26";"Muster GmbH";"DE98";"COBADEFF";"3.214,56";"EUR";"Umsatz gebucht"
+"DE1234";"02.11.26";"02.11.26";"KARTENZAHLUNG";"REWE SAGT DANKE 4711";"REWE Markt";"DE97";"DEUTDEFF";"-37,08";"EUR";"Umsatz gebucht"

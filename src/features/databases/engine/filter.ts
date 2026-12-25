@@ -232,3 +232,19 @@ export function filterProps(f: Filter | undefined, out: Set<string> = new Set())
   else out.add(f.prop);
   return out;
 }
+
+/** The words of a search, case-folded. */
+export function searchTerms(q: string): string[] {
+  return q.trim().slice(0, 512).toLocaleLowerCase().split(/\s+/).filter(Boolean);
+}
+
+const SEARCHED = new Set(['title', 'text', 'url', 'email', 'phone', 'select', 'multi_select', 'status', 'unique_id']);
+
+/** Whether every word is somewhere in the row's text-like values (`db_query` `search`). */
+export function matchesSearch(row: RowDTO, props: readonly Property[], terms: readonly string[]): boolean {
+  if (!terms.length) return true;
+  let hay = '';
+  for (const p of props) if (SEARCHED.has(p.type)) hay += ' ' + formatCell(row.values[p.id], p);
+  hay = hay.toLocaleLowerCase();
+  return terms.every((t) => hay.includes(t));
+}

@@ -11,7 +11,7 @@ const HasProvider = createContext(false);
  */
 export function TooltipProvider({ children }: { children: ReactNode }) {
   return (
-    <RT.Provider delayDuration={tooltipDelay.open} skipDelayDuration={tooltipDelay.skip}>
+    <RT.Provider delayDuration={tooltipDelay.open} skipDelayDuration={tooltipDelay.skip} disableHoverableContent>
       <HasProvider.Provider value>{children}</HasProvider.Provider>
     </RT.Provider>
   );
@@ -43,12 +43,16 @@ function keyboardFocus(el: Element): boolean {
   }
 }
 
-/** Tooltip (§5.7): opens on hover and on keyboard focus, opaque, 12/16 500, max width 240. */
+/**
+ * Tooltip (§5.7): opens on hover and on keyboard focus, opaque, 12/16 500, max width 240. A tooltip is a label, never a
+ * thing to point at: it closes when the pointer leaves its trigger and lets every click through (`pointer-events: none`
+ * in components.css), so it can never cover the control beside it.
+ */
 export function Tooltip({ content, shortcut, side = "top", align = "center", sideOffset = 6, disabled, open, onOpenChange, children }: TooltipProps) {
   const has = useContext(HasProvider);
   if (disabled || (!content && !shortcut)) return children;
   const root = (
-    <RT.Root open={open} onOpenChange={onOpenChange}>
+    <RT.Root open={open} onOpenChange={onOpenChange} disableHoverableContent>
       {/* preventDefault on a pointer-made or scripted focus skips Radix's own open-on-focus. */}
       <RT.Trigger asChild onFocus={(e) => !keyboardFocus(e.currentTarget) && e.preventDefault()}>
         {children}

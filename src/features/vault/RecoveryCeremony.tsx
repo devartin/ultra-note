@@ -4,7 +4,7 @@
  * the webview cannot download files), a plain warning, and one checkbox, "I've saved my recovery key". Continuing
  * with the box ticked records the key as saved (`vault_recovery_confirm` with words the person already holds).
  */
-import { AlertTriangle, Check, Copy, Download } from "lucide-react";
+import { Check, Copy, Download } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { api, errorMessage } from "@/backend";
@@ -25,6 +25,10 @@ export interface RecoveryCeremonyProps {
   continueLabel?: string;
   /** The caller is still working after `onDone` (e.g. opening Home): keeps the button spinning. */
   busy?: boolean;
+  /** The heading, when the ceremony is the whole screen (first run) rather than a dialog's body. */
+  intro?: ReactNode;
+  /** A problem the caller ran into after `onDone`. */
+  problem?: string | null;
 }
 
 /** Three distinct positions (the confirm command checks three words). */
@@ -41,7 +45,7 @@ function pickPositions(n: number, count = 3): number[] {
   return Array.from(out).sort((a, b) => a - b);
 }
 
-export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart, continueLabel = "Continue", busy: outerBusy = false }: RecoveryCeremonyProps) {
+export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart, continueLabel = "Continue", busy: outerBusy = false, intro, problem }: RecoveryCeremonyProps) {
   const positions = useMemo(() => pickPositions(words.length || 24), [words]);
   const [saved, setSaved] = useState(false);
   const [fileSaved, setFileSaved] = useState<string | null>(null);
@@ -87,8 +91,10 @@ export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart,
     }
   };
 
+  const wrong = error ?? problem;
   return (
-    <div className="flex flex-col">
+    <div className="emp-recovery">
+      {intro}
       <m.ol
         className="emp-words"
         aria-label="Recovery key, 24 words"
@@ -103,39 +109,37 @@ export function RecoveryCeremony({ words, onDone, allowSkip = true, footerStart,
           </li>
         ))}
       </m.ol>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" icon={Copy} onClick={() => copySensitive(words.join(" "))}>
-          Copy
-        </Button>
-        <Button size="sm" icon={fileSaved ? Check : Download} loading={saving} onClick={() => void saveToFile()}>
-          {fileSaved ? "Saved to a file" : "Save to a file…"}
-        </Button>
-      </div>
-      <div className="emp-recovery-warn" role="note">
-        <AlertTriangle size={16} className="mt-px flex-none" aria-hidden />
-        <span>Store this somewhere safe. If you lose both your password and this key, your data can’t be recovered.</span>
-      </div>
-
-      <div className="mt-5">
+      <div className="emp-recovery-keep">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button icon={fileSaved ? Check : Download} loading={saving} onClick={() => void saveToFile()}>
+            {fileSaved ? "Saved to a file" : "Save to a file…"}
+          </Button>
+          <Button icon={Copy} onClick={() => copySensitive(words.join(" "))}>
+            Copy
+          </Button>
+        </div>
+        <p className="emp-recovery-warn" role="note">
+          Keep it away from this computer. Without your password and this key, nobody can open your workspace, not even us.
+        </p>
         <Checkbox checked={saved} onCheckedChange={(v) => setSaved(v === true)} label="I’ve saved my recovery key" />
+        <AnimatePresence initial={false}>
+          {wrong ? (
+            // motion: rowInsert (the error line)
+            <m.p key="err" className="emp-helper mt-2" data-invalid="" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.12 } }} exit={{ opacity: 0 }}>
+              <span>{wrong}</span>
+            </m.p>
+          ) : null}
+        </AnimatePresence>
       </div>
-      <AnimatePresence initial={false}>
-        {error ? (
-          // motion: rowInsert (the error line)
-          <m.p key="err" className="emp-helper mt-2" data-invalid="" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { duration: 0.12 } }} exit={{ opacity: 0 }}>
-            <span>{error}</span>
-          </m.p>
-        ) : null}
-      </AnimatePresence>
 
-      <div className="emp-onb-foot">
+      <div className={intro ? "onb-foot" : "emp-recovery-foot"}>
         {footerStart}
         {allowSkip ? (
           <Button variant="ghost" className="text-tertiary" onClick={() => onDone(false)}>
             Not now
           </Button>
         ) : null}
-        <Button variant="primary" className="ml-auto" disabled={!saved} loading={busy || outerBusy} onClick={() => void finish()}>
+        <Button variant="primary" size={intro ? "xl" : "md"} className={intro ? "onb-go" : "ml-auto"} disabled={!saved} loading={busy || outerBusy} onClick={() => void finish()}>
           {continueLabel}
         </Button>
       </div>

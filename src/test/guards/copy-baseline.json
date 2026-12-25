@@ -8,7 +8,7 @@
     "needs_attention": "\"Needs attention\"",
     "dollar_job": "\"Give every dollar a job\"",
     "we_voice": "the app as \"we\" (\"we spotted…\", \"we'll\", \"let's\"); security truths (\"we can't…\") excepted",
-    "device_verb": "touch verbs on a desktop app (\"tap\", \"long-press\", \"swipe\")",
+    "device_verb": "touch verbs on a desktop app (\"tap\", \"long-press\", \"swipe\"); the iPhone app (src/mobile/) is exempt",
     "exclamation": "UI string ending in \"!\"",
     "em_dash": "em dash in a UI string",
     "coming_soon": "\"Coming soon\"",
@@ -17,14 +17,14 @@
   "totals": {
     "greeting": 0,
     "coach_voice": 0,
-    "hedge": 5,
+    "hedge": 4,
     "show_math": 0,
     "needs_attention": 0,
     "dollar_job": 0,
     "we_voice": 7,
     "device_verb": 0,
     "exclamation": 0,
-    "em_dash": 61,
+    "em_dash": 57,
     "coming_soon": 0,
     "title_case": 0
   },
@@ -67,22 +67,16 @@
     "src/features/finance/shared/ui.tsx": {
       "hedge": 1
     },
-    "src/features/integrations/NetworkLog.tsx": {
-      "em_dash": 1
-    },
     "src/features/integrations/mock/sampleCalendar.ts": {
       "em_dash": 1
     },
     "src/features/lifeapps/mock/finance.ts": {
-      "em_dash": 13
+      "em_dash": 11
     },
     "src/features/lifeapps/mock/lifeos.ts": {
       "em_dash": 3
     },
     "src/features/settings/sections/Appearance.tsx": {
-      "em_dash": 1
-    },
-    "src/features/settings/security/dialogs.tsx": {
       "em_dash": 1
     },
     "src/features/settings/security/panels.tsx": {
@@ -92,7 +86,7 @@
       "em_dash": 8
     },
     "src/features/taxes/TaxHub.tsx": {
-      "hedge": 2
+      "hedge": 1
     },
     "src/ui/Gallery.tsx": {
       "we_voice": 1

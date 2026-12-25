@@ -169,3 +169,305 @@ fn rejects_garbage_and_bombs() {
     let bytes = export_xlsx(&sample()).unwrap_or_default();
     assert!(import_xlsx(&bytes, Arc::new(CacheHost::new()), &small).is_err());
 }
+
+/// Reported by a demanding reader: an ordinary Excel file with a table lost its totals (`=SUM(Sales[Amount])` came in as
+/// `#REF!`, and the formula was gone).
+#[test]
+fn formulas_over_excel_tables_keep_calculating() {
+    use rust_xlsxwriter::{Formula, Table, TableColumn, TableFunction};
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let data = book.add_worksheet().set_name("Data").expect("name");
+    let rows = [("Tea", 2.0, 3.5), ("Milk", 4.0, 1.25), ("Rice", 1.0, 6.0)];
+    for (i, (item, qty, price)) in rows.iter().enumerate() {
+        let r = i as u32 + 1;
+        data.write(r, 0, *item).expect("cell");
+        data.write(r, 1, *qty).expect("cell");
+        data.write(r, 2, *price).expect("cell");
+    }
+    let table = Table::new()
+        .set_name("Sales")
+        .set_total_row(true)
+        .set_columns(&[
+            TableColumn::new()
+                .set_header("Item")
+                .set_total_label("Total"),
+            TableColumn::new()
+                .set_header("Qty")
+                .set_total_function(TableFunction::Sum),
+            TableColumn::new().set_header("Unit price"),
+            TableColumn::new()
+                .set_header("Amount")
+                .set_formula("=[@Qty]*[@[Unit price]]")
+                .set_total_function(TableFunction::Sum),
+        ]);
+    data.add_table(0, 0, 4, 3, &table).expect("table");
+    let sums = book.add_worksheet().set_name("Sums").expect("name");
+    for (r, f, saved) in [
+        (0, "=SUM(Sales[Amount])", "18"),
+        (
+            1,
+            "=SUMIFS(Sales[Amount],Sales[Item],\"Tea\",Sales[Qty],\">1\")",
+            "7",
+        ),
+        (2, "=SUM(Sales[[Qty]:[Unit price]])", "17.75"),
+        (3, "=Sales[[#Totals],[Amount]]", "18"),
+        (4, "=ROWS(Sales)", "3"),
+        (5, "='[Prices 2026.xlsx]List'!$A$1*2", "84"),
+    ] {
+        sums.write(r, 0, Formula::new(f).set_result(saved))
+            .expect("formula");
+    }
+    let bytes = book.save_to_buffer().expect("xlsx");
+
+    let got = import_xlsx(
+        &bytes,
+        Arc::new(CacheHost::new()),
+        &ImportOptions::default(),
+    )
+    .expect("import");
+    let mut w = got.workbook;
+    let (d, s) = (
+        w.sheet_by_name("Data").expect("Data").id,
+        w.sheet_by_name("Sums").expect("Sums").id,
+    );
+    let shown = |w: &Workbook| (0..6).map(|r| w.display(s, r, 0)).collect::<Vec<_>>();
+    assert_eq!(shown(&w), ["18", "7", "17.75", "18", "3", "84"]);
+    assert_eq!(w.cell_info(s, 0, 0).input, "=SUM(Data!$D$2:$D$4)");
+    assert_eq!(w.cell_info(d, 1, 3).input, "=$B2*$C2");
+    // They are live: another price changes the row, the total row and the sums.
+    w.set_input(d, 1, 2, "10").expect("edit");
+    assert_eq!(w.display(d, 1, 3), "20");
+    assert_eq!(w.display(d, 4, 3), "31");
+    assert_eq!(shown(&w)[..2], ["31", "20"]);
+    // Only the formula over another file is named, and it keeps its last value.
+    assert_eq!(got.warnings.len(), 1, "{:?}", got.warnings);
+    assert!(
+        got.warnings[0].contains("another file"),
+        "{:?}",
+        got.warnings
+    );
+    // The table's filter keys come along, over its rows and not its totals.
+    assert_eq!(w.filter(d).map(|f| f.rect), Some(Rect::new(0, 0, 3, 3)));
+}
+
+/// Reported by a demanding reader: our own rules did not survive our own export, and Excel's were dropped without a word.
+#[test]
+fn color_rules_survive_excel_both_ways() {
+    use emp_sheets::workbook::sheet::CondFormatRule;
+    let mut w = Workbook::empty(Arc::new(CacheHost::new()));
+    let s = w.add_sheet(Some("Plan"), None).unwrap_or(0);
+    for (r, v) in [120, 80, 95, 300].iter().enumerate() {
+        w.set_input(s, r as u32, 0, &v.to_string()).expect("cell");
+        w.set_input(s, r as u32, 1, if r == 2 { "late again" } else { "fine" })
+            .expect("cell");
+    }
+    let rule = |kind: &str, rect: Rect| CondFormatRule {
+        id: None,
+        rect,
+        kind: kind.into(),
+        op: None,
+        values: None,
+        formula: None,
+        style_id: None,
+        colors: None,
+    };
+    let red = Some(vec!["#FDE2E1".to_string(), "#C9302C".to_string()]);
+    let a = Rect::new(0, 0, 3, 0);
+    let b = Rect::new(0, 1, 3, 1);
+    let mut rules = Vec::new();
+    for (op, values) in [
+        ("gt", vec!["100"]),
+        ("lt", vec!["90"]),
+        ("eq", vec!["95"]),
+        ("between", vec!["80", "120"]),
+    ] {
+        rules.push(CondFormatRule {
+            op: Some(op.into()),
+            values: Some(values.into_iter().map(String::from).collect()),
+            colors: red.clone(),
+            ..rule("cell", a)
+        });
+    }
+    rules.push(CondFormatRule {
+        op: Some("text_contains".into()),
+        values: Some(vec!["late".into()]),
+        colors: red.clone(),
+        ..rule("cell", b)
+    });
+    rules.push(CondFormatRule {
+        formula: Some("=$A1>AVERAGE($A$1:$A$4)".into()),
+        colors: red,
+        ..rule("formula", b)
+    });
+    rules.push(CondFormatRule {
+        colors: Some(vec!["#5D95C4".into()]),
+        ..rule("data_bar", a)
+    });
+    rules.push(CondFormatRule {
+        colors: Some(vec!["#F8696B".into(), "#FFEB84".into(), "#63BE7B".into()]),
+        ..rule("color_scale", a)
+    });
+    rules.push(CondFormatRule {
+        colors: Some(vec!["#FFFFFF".into(), "#63BE7B".into()]),
+        ..rule("color_scale", a)
+    });
+    w.set_cond_formats(s, rules).expect("rules");
+    let bytes = export_xlsx(&w).expect("export");
+    let got = import_xlsx(
+        &bytes,
+        Arc::new(CacheHost::new()),
+        &ImportOptions::default(),
+    )
+    .expect("import");
+    assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+    let back = got.workbook;
+    let shape = |w: &Workbook| {
+        w.sheet_by_name("Plan")
+            .expect("Plan")
+            .cond_formats
+            .iter()
+            .map(|r| {
+                let look = r
+                    .style_id
+                    .map(|i| w.styles().get(i))
+                    .map(|s| (s.fill.clone(), s.font.clone()));
+                let values = r.values.clone().filter(|_| r.kind == "cell");
+                let colors = r.colors.clone().filter(|_| r.kind.contains('_'));
+                (
+                    r.kind.clone(),
+                    r.op.clone(),
+                    values,
+                    r.formula.clone(),
+                    r.rect,
+                    look,
+                    colors,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&back), shape(&w));
+}
+
+/// What the app has no place for is said, never dropped without a word; the rules it can show in its own way are kept.
+#[test]
+fn an_excel_sheet_says_what_it_left_behind() {
+    use rust_xlsxwriter::{
+        ConditionalFormatAverage, ConditionalFormatCell, ConditionalFormatCellRule,
+        ConditionalFormatDuplicate, ConditionalFormatIconSet, ConditionalFormatIconType,
+        DataValidation, Format, Note,
+    };
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet().set_name("Status").expect("name");
+    for (r, n) in [5.0, 7.0, 7.0, 1.0].iter().enumerate() {
+        sheet.write(r as u32, 0, *n).expect("cell");
+    }
+    let bold = Format::new().set_bold();
+    let not7 = ConditionalFormatCell::new()
+        .set_rule(ConditionalFormatCellRule::NotEqualTo(7))
+        .set_format(&bold);
+    sheet
+        .add_conditional_format(0, 0, 3, 0, &not7)
+        .expect("rule");
+    sheet
+        .add_conditional_format(
+            0,
+            0,
+            3,
+            0,
+            &ConditionalFormatDuplicate::new().set_format(&bold),
+        )
+        .expect("rule");
+    sheet
+        .add_conditional_format(
+            0,
+            0,
+            3,
+            0,
+            &ConditionalFormatAverage::new().set_format(&bold),
+        )
+        .expect("rule");
+    let icons =
+        ConditionalFormatIconSet::new().set_icon_type(ConditionalFormatIconType::ThreeArrows);
+    sheet
+        .add_conditional_format(0, 0, 3, 0, &icons)
+        .expect("rule");
+    let list = DataValidation::new()
+        .allow_list_strings(&["Open", "Done"])
+        .expect("list");
+    sheet.add_data_validation(0, 1, 3, 1, &list).expect("list");
+    sheet
+        .insert_note(0, 0, &Note::new("Ask Sam"))
+        .expect("note");
+    sheet.write_url(5, 0, "https://example.com").expect("link");
+    let bytes = book.save_to_buffer().expect("xlsx");
+    let got = import_xlsx(
+        &bytes,
+        Arc::new(CacheHost::new()),
+        &ImportOptions::default(),
+    )
+    .expect("import");
+    let w = got.workbook;
+    let s = w.sheet_by_name("Status").expect("Status");
+    let formulas: Vec<_> = s
+        .cond_formats
+        .iter()
+        .filter_map(|r| r.formula.clone())
+        .collect();
+    assert_eq!(
+        formulas,
+        [
+            "=AND(NOT(ISBLANK(A1)),A1<>(7))",
+            "=AND(NOT(ISBLANK(A1)),COUNTIF($A$1:$A$4,A1)>1)",
+            "=AND(ISNUMBER(A1),A1>AVERAGE($A$1:$A$4))",
+        ]
+    );
+    let marked = |i: usize| {
+        let hits = w.range_data(s.id, &Rect::new(0, 0, 3, 0)).cf;
+        let id = s.cond_formats[i].style_id;
+        hits.iter().filter(|h| Some(h.style_id) == id).count()
+    };
+    assert!(marked(0) > 0);
+    // The dropdown list and the link come along; the rest is said.
+    assert!(s.list_at(2, 1).is_some_and(|l| l.strict));
+    assert_eq!(
+        w.cell_info(s.id, 5, 0).input,
+        "=HYPERLINK(\"https://example.com\",\"https://example.com\")"
+    );
+    assert_eq!(got.warnings, ["Status: left out 1 note and 1 color rule."]);
+}
+
+/// A table keeps its lines: borders came back from Excel without any.
+#[test]
+fn borders_survive_excel_both_ways() {
+    use emp_sheets::workbook::style::{BorderEdge, BorderStyle, Borders};
+    let mut w = Workbook::empty(Arc::new(CacheHost::new()));
+    let s = w.add_sheet(Some("Lines"), None).unwrap_or(0);
+    w.set_input(s, 0, 0, "Total").expect("cell");
+    let edge = |style, color: &str| {
+        Some(BorderEdge {
+            style,
+            color: color.into(),
+        })
+    };
+    let borders = Borders {
+        t: edge(BorderStyle::Medium, "#71717A"),
+        b: edge(BorderStyle::Thin, "#C9302C"),
+        l: edge(BorderStyle::Dashed, "#000000"),
+        r: None,
+    };
+    let patch = StylePatch {
+        border: Some(Some(borders.clone())),
+        ..StylePatch::default()
+    };
+    w.set_style(s, &[Rect::cell(0, 0)], &patch).expect("style");
+    let bytes = export_xlsx(&w).expect("export");
+    let got = import_xlsx(
+        &bytes,
+        Arc::new(CacheHost::new()),
+        &ImportOptions::default(),
+    )
+    .expect("import")
+    .workbook;
+    let id = got.cell_info(0, 0, 0).style_id;
+    assert_eq!(got.styles().get(id).border, Some(borders));
+}

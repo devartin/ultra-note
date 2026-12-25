@@ -3,6 +3,7 @@ import type { NodeViewProps } from '@tiptap/react';
 import { NodeSelection } from '@tiptap/pm/state';
 import { Sigma } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { caretBelow, blockFromResolved } from '../lib/blocks';
 import { renderKatex } from '../lib/katex';
 import { Floating } from '../menus/Floating';
 import { MathEditor } from '../menus/OverlayHost';
@@ -32,6 +33,20 @@ export default function MathBlockView({ node, updateAttributes, editor, getPos, 
   const select = () => {
     const pos = getPos();
     if (typeof pos === 'number') editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)));
+  };
+
+  /** Take the equation away and leave the caret in the empty line it was on. */
+  const remove = () => {
+    deleteNode();
+    editor.commands.focus();
+  };
+  /** The equation is finished: go on writing on the line below it. */
+  const done = (v: string) => {
+    updateAttributes({ latex: v });
+    const pos = getPos();
+    const info = typeof pos === 'number' ? blockFromResolved(editor.state.doc.resolve(pos)) : null;
+    if (info) editor.view.dispatch(caretBelow(editor.state.tr, info).scrollIntoView());
+    editor.commands.focus();
   };
 
   return (
@@ -73,18 +88,17 @@ export default function MathBlockView({ node, updateAttributes, editor, getPos, 
             setEditing(false);
             const typed = draft.current.trim();
             if (typed && typed !== latex.trim()) updateAttributes({ latex: draft.current });
-            else if (!typed && !latex.trim()) return deleteNode();
+            else if (!typed && !latex.trim()) return remove();
             editor.commands.focus();
           }}
           onDelete={() => {
             setEditing(false);
-            deleteNode();
+            remove();
           }}
           onCommit={(v) => {
             setEditing(false);
-            if (!v.trim()) return deleteNode();
-            updateAttributes({ latex: v });
-            editor.commands.focus();
+            if (v.trim()) done(v);
+            else remove();
           }}
         />
       </Floating>

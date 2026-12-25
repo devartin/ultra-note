@@ -47,6 +47,9 @@ export const STRONG_FILL_SWATCHES: Swatch[] = [
   { name: 'Coral', hex: '#F7C8C6' },
 ];
 
+/** Lines of the borders tool: stored as a gray, drawn as the theme's rule (GridCanvas `isGray`). */
+export const BORDER_GRAY = '#71717A';
+
 export const TAB_COLORS: BlockColor[] = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
 
 export const SCALE_PRESETS: { name: string; colors: string[] }[] = [
@@ -54,17 +57,17 @@ export const SCALE_PRESETS: { name: string; colors: string[] }[] = [
   { name: 'Green → yellow → red', colors: ['#A7DDB9', '#FBE7A1', '#F8B4B4'] },
   { name: 'White → green', colors: ['#FFFFFF', '#7CCB98'] },
   { name: 'White → blue', colors: ['#FFFFFF', '#8EC1EA'] },
-  { name: 'White → iris', colors: ['#FFFFFF', '#AFAEF4'] },
+  { name: 'White → violet', colors: ['#FFFFFF', '#AFAEF4'] },
   { name: 'Blue → white → red', colors: ['#8EC1EA', '#FFFFFF', '#F3A5A5'] },
 ];
 
 export const BAR_PRESETS: { name: string; color: string }[] = [
-  { name: 'Iris', color: '#7D7BF5' },
-  { name: 'Sky', color: '#38BDF8' },
-  { name: 'Teal', color: '#14B8A6' },
-  { name: 'Amber', color: '#F59E0B' },
-  { name: 'Pink', color: '#EC4899' },
-  { name: 'Lime', color: '#65A30D' },
+  { name: 'Blue', color: '#5D95C4' },
+  { name: 'Teal', color: '#579D9F' },
+  { name: 'Green', color: '#619F78' },
+  { name: 'Amber', color: '#AC8947' },
+  { name: 'Coral', color: '#CA7270' },
+  { name: 'Rose', color: '#B97897' },
 ];
 
 export const HIGHLIGHT_PRESETS: { name: string; fill: string; text: string }[] = [
@@ -72,7 +75,7 @@ export const HIGHLIGHT_PRESETS: { name: string; fill: string; text: string }[] =
   { name: 'Amber', fill: '#FCEFD0', text: '#A15C00' },
   { name: 'Green', fill: '#DCF2E3', text: '#0B7F45' },
   { name: 'Blue', fill: '#DDEBF8', text: '#1F6FA8' },
-  { name: 'Iris', fill: '#E8E7FC', text: '#4B49C8' },
+  { name: 'Violet', fill: '#E8E7FC', text: '#4B49C8' },
   { name: 'Bold only', fill: '', text: '' },
 ];
 

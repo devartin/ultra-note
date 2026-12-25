@@ -1,11 +1,9 @@
 /**
- * Backlinks (§7.10): a pill under the title, "N backlinks"; expands to sources with ±60-char snippets.
- * DESIGN §1.6: nothing animates height. The list mounts at its full size and fades in (items rise in a CSS stagger);
- * on close it pops out of flow (`popLayout`) while it fades. The page body below glides with a `layout="position"`
- * FLIP keyed on `open` (PageView), so `open` is controlled by the page.
+ * Pages that link here (§7.10): one quiet line at the foot of the text, "Linked from 3 pages", that opens in place to the
+ * sources with a few words around each link. Nothing links here: nothing is drawn.
  */
 import { AnimatePresence, m } from 'motion/react';
-import { ArrowUpRight, ChevronRight, Link2 } from 'lucide-react';
+import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, listen } from '@/backend';
 import type { Backlink, Id } from '@/backend/types';
@@ -15,7 +13,9 @@ import { spring } from '@/ui/motion/tokens';
 import { PageGlyph } from '@/ui/icons/Icon';
 import { readableSnippet } from '../lib/dateText';
 
-export function Backlinks({ pageId, open, onOpenChange }: { pageId: Id; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function Backlinks({ pageId }: { pageId: Id }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [pageId]);
   const [links, setLinks] = useState<Backlink[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -39,13 +39,12 @@ export function Backlinks({ pageId, open, onOpenChange }: { pageId: Id; open: bo
   }, [pageId]);
   if (!links || !links.length) return null;
   const sources = new Set(links.map((l) => l.sourceId)).size;
+  const rows = new Set(links.filter((l) => l.sourceKind === 'row').map((l) => l.sourceId)).size;
   return (
     <div className="emp-backlinks">
-      <button type="button" className={cn('emp-backlinks-pill', open && 'is-open')} onClick={() => onOpenChange(!open)} aria-expanded={open}>
-        <Link2 size={13} />
+      <button type="button" className={cn('emp-backlinks-pill', open && 'is-open')} onClick={() => setOpen(!open)} aria-expanded={open}>
         <span>
-          {links.length} backlink{links.length === 1 ? '' : 's'}
-          {sources !== links.length ? ` · ${sources} page${sources === 1 ? '' : 's'}` : ''}
+          Linked from {sources} {rows === sources ? (sources === 1 ? 'item' : 'items') : rows ? 'pages and items' : sources === 1 ? 'page' : 'pages'}
         </span>
         <ChevronRight size={13} className="emp-backlinks-chev" />
       </button>
@@ -60,11 +59,12 @@ export function Backlinks({ pageId, open, onOpenChange }: { pageId: Id; open: bo
           >
             {links.map((l, i) => (
               <li key={`${l.sourceId}:${l.blockId ?? i}`}>
-                <button type="button" className="emp-backlink" onClick={() => navigate(l.blockId ? { t: 'page', id: l.sourceId, blockId: l.blockId } : { t: 'page', id: l.sourceId })}>
+                <button type="button" className="emp-backlink" onClick={() => navigate(l.sourceKind === 'row' ? { t: 'row', id: l.sourceId } : l.blockId ? { t: 'page', id: l.sourceId, blockId: l.blockId } : { t: 'page', id: l.sourceId })}>
                   <span className="emp-backlink-icon"><PageGlyph icon={l.sourceIcon?.t === 'asset' ? null : l.sourceIcon} context="inline" fallback="file" /></span>
                   <span className="emp-backlink-body">
                     <span className="emp-backlink-title">
-                      {l.sourceTitle}
+                      {l.sourceTitle || 'Untitled'}
+                      {l.sourcePath?.length ? <span className="emp-backlink-where">{l.sourcePath[l.sourcePath.length - 1]}</span> : null}
                       <ArrowUpRight size={12} className="emp-backlink-arrow" />
                     </span>
                     <span className="emp-backlink-snippet">{readableSnippet(l.snippet)}</span>

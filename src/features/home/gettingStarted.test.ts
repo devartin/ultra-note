@@ -57,4 +57,9 @@ describe("Getting started", () => {
     expect(readyApps(rows, installed)).toEqual([{ appId: "life-os", instanceId: "i-t-new" }]);
     expect(readyApps(rows, [])).toEqual([]);
   });
+
+  test("Home has one step the page has not: a safe copy, for a workspace whose backups are off (newcomer#2)", async () => {
+    const { CHECK_KEYS, HOME_KEYS } = await import("./checklist");
+    expect(HOME_KEYS.filter((k) => !(CHECK_KEYS as readonly string[]).includes(k))).toEqual(["backup"]);
+  });
 });

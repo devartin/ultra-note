@@ -91,6 +91,24 @@ export async function clickRow(s, section, title, ms = 6000) {
   throw new Error(`no row "${title}" in ${section}`);
 }
 
+/**
+ * Export lives in the page's More menu: open "Page options", then its Export submenu, and leave the formats showing.
+ * Radix menus open on pointerdown (a plain click() does not).
+ */
+export async function openExport(s) {
+  await s.exec(`document.querySelector('button[aria-label="Page options"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`);
+  await sleep(500);
+  await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Export').click()`);
+  await sleep(300);
+}
+
+/** "Tune up" in the open app's menu (AppHeader). */
+export async function openTuneUp(s) {
+  await s.exec(`document.querySelector('main [aria-label="App menu"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`);
+  await sleep(500);
+  await s.exec(`[...document.querySelectorAll('[role=menuitem]')].find(e=>/^(Tune up|Change setup|Choose what templates include)/.test(e.textContent.trim())).click()`);
+}
+
 /** Which region has keyboard focus (sidebar, topbar, content, panel). */
 export const focusedRegion = (s) => s.exec(`const a=document.activeElement;const r=a&&a.closest('[data-region]');return r?r.dataset.region:'none'`);
 

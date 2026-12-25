@@ -136,7 +136,7 @@ export async function installLifeOs(env: Env): Promise<void> {
   const daily = env.database('daily', {
     title: 'Daily notes',
     icon: lucide('notebook'),
-    props: [P.title('Day'), P.date('Date', 'daily.date'), P.text('Top 3', 'daily.top3'), P.text('Log', 'daily.log'), P.text('Gratitude', 'daily.gratitude'), P.check('Shutdown done', 'daily.shutdown')],
+    props: [P.title('Day'), P.date('Date', 'daily.date'), P.text('Top 3', 'daily.top3'), P.text('Log', 'daily.log'), P.text('Gratitude', 'daily.gratitude'), P.check('Shutdown done', 'daily.shutdown'), P.check('Weekly review done', 'daily.weekly_review')],
     firstView: { name: 'Recent', layout: 'table' },
   });
 

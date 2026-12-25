@@ -77,8 +77,13 @@ fn run_case(e: &Env, ws: &str, i: usize, c: &Value) -> Value {
         "mdy"
     };
     e.store
-        .settings_set_vault(&json!({ "dateFormat": format }))
+        .settings_set_vault(
+            &json!({ "dateFormat": format, "locale": "en-US", "baseCurrency": "USD" }),
+        )
         .unwrap();
+    if c["settings"].is_object() {
+        e.store.settings_set_vault(&c["settings"]).unwrap();
+    }
     let config: Option<Map<String, Value>> =
         c.get("toConfig").map(|x| x.as_object().unwrap().clone());
     let to = match e

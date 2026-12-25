@@ -63,15 +63,15 @@ describe('Spreadsheet Studio templates (mock = desktop manifest)', () => {
     const { api, backend } = await mockApi();
     const t = await open(api, await studio(api, backend.ctx.workspaceId()), 'loan');
     expect(await t.show('Inputs', 'D5')).toBe('Payment per period');
-    expect(await t.show('Inputs', 'E5')).toBe('1,580.17');
+    expect(await t.show('Inputs', 'E5')).toBe('$1,580.17');
     // The template's yyyy-mm-dd date shows in the workspace date format ('full' by default).
     expect(await t.show('Inputs', 'E7')).toBe('Dec 1, 2056');
     const interest = money(await t.show('Inputs', 'E6'));
     expect(interest).toBeCloseTo(money(await t.show('Calculations', 'B3')), 0);
     const e8 = await t.show('Inputs', 'E8');
-    expect(e8, e8).toBe('0.00');
+    expect(e8, e8).toBe('$0.00');
     await t.put('Inputs', 'B8', '200');
-    expect(await t.show('Inputs', 'E5')).toBe('1,780.17');
+    expect(await t.show('Inputs', 'E5')).toBe('$1,780.17');
     const withExtra = money(await t.show('Inputs', 'E6'));
     const saved = money(await t.show('Inputs', 'E8'));
     expect(withExtra).toBeLessThan(interest - 50_000);

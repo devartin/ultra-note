@@ -215,15 +215,18 @@ const weekdayOf = (day: string) => new Date(toMs(day)).getUTCDay();
  *  - the streak walks due days (weekly targets: Monday weeks that met the target) from the first done day to today;
  *    today, or this week, never breaks it while still open; `never_miss_twice` forgives one miss in a row;
  *  - the 30-day rate is done ÷ due over the last 30 days counted from the start date (moved back to the first
- *    check-in), today included; weekly targets expect `perWeek` × days ÷ 7.
+ *    check-in); weekly targets expect `perWeek` × days ÷ 7. A partly done day is half a day, a skipped or frozen one is
+ *    left out with `skip_days` grace, and what is left of today is not a miss yet.
  */
 export function habitColumns(h: HabitColumnsInput, entries: readonly { date: string; status?: string | null }[], today: string, graceIn: string): HabitColumns {
   const grace = graceIn === 'strict' || graceIn === 'skip_days' ? graceIn : 'never_miss_twice';
   const done = new Set<string>();
+  const full = new Set<string>();
   const frozen = new Set<string>();
   let firstLog: string | null = null;
   for (const e of entries) {
     const st = e.status ?? '';
+    if (st === 'done' || st === '') full.add(e.date);
     if (st === 'done' || st === 'partial' || st === '') done.add(e.date);
     else if (st === 'frozen' || st === 'skipped') frozen.add(e.date);
     if (firstLog === null || e.date < firstLog) firstLog = e.date;
@@ -284,21 +287,16 @@ export function habitColumns(h: HabitColumnsInput, entries: readonly { date: str
   const floor = addDays(today, -29);
   const started = h.started ? (firstLog !== null && firstLog < h.started ? firstLog : h.started) : null;
   const from = started && started > floor ? started : floor;
-  let rate30 = 0;
-  if (from <= today) {
-    let expected = 0;
-    let got = 0;
-    if (h.schedule === 'x_per_week') {
-      expected = (times * (Math.round((toMs(today) - toMs(from)) / DAY) + 1)) / 7;
-      for (const d of done) if (d >= from && d <= today) got += 1;
-    } else {
-      for (let d = from; d <= today; d = addDays(d, 1)) {
-        if (!due(d)) continue;
-        expected += 1;
-        if (done.has(d)) got += 1;
-      }
-    }
-    rate30 = expected > 0 ? Math.min(1, got / expected) : 0;
+  const perDay = h.schedule === 'x_per_week' ? times / 7 : 1;
+  let expected = 0;
+  let got = 0;
+  for (let d = from; d <= today; d = addDays(d, 1)) {
+    if (!due(d)) continue;
+    const credit = full.has(d) ? 1 : done.has(d) ? 0.5 : 0;
+    if (!credit && grace === 'skip_days' && frozen.has(d)) continue;
+    expected += d === today ? perDay * credit : perDay;
+    got += credit;
   }
+  const rate30 = expected > 0 ? Math.min(1, got / expected) : 0;
   return { current, best, rate30 };
 }

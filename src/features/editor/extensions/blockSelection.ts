@@ -208,6 +208,8 @@ function handleKey(editor: Editor, view: EditorView, e: KeyboardEvent): boolean 
     view.dispatch(tr.scrollIntoView());
     return true;
   }
+  // F6 moves between the parts of the window and the paging keys scroll, also while blocks are selected.
+  if (/^F\d{1,2}$/.test(e.key) || ['PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) return false;
   return true;
 }
 

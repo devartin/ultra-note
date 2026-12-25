@@ -49,7 +49,7 @@ export const presets = {
   },
   /** Dialog (C2): 180ms fade + .98 → 1. */
   dialogPanel: {
-    initial: { opacity: 0, scale: 0.98 },
+    initial: { opacity: 0, scale: 0.985 },
     animate: { opacity: 1, scale: 1, transition: t(0.18, ease.out) },
     exit: { opacity: 0, scale: 0.99, transition: transitions.dialogOut },
   },
@@ -61,7 +61,7 @@ export const presets = {
   },
   /** Menu / popover (C1): .98 → 1 + fade in 120ms. Menus opened by typing pass `initial={false}`. */
   menu: {
-    initial: { opacity: 0, scale: 0.98 },
+    initial: { opacity: 0, scale: 0.985 },
     animate: { opacity: 1, scale: 1, transition: transitions.menuIn },
     exit: { opacity: 0, transition: transitions.menuOut },
   },

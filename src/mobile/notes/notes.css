@@ -1,0 +1,375 @@
+/*
+ * Documents on the iPhone (docs/design/LOOK.md §4 to §6). The text is the desktop's editor in the phone's size; only what a
+ * finger needs is different. Everything of its own starts with .ph-note-.
+ */
+
+/* ── the head: a line that stands in the way, the icon, the title ── */
+.ph-note-head {
+  padding: 2px 0 2px;
+}
+.ph-note-icon {
+  display: inline-flex;
+  /* The drawing starts at the margin, not the box around it. */
+  margin: 4px 0 8px -4px;
+  color: var(--icon);
+}
+.ph-note-icon[data-c="green"] { color: var(--c-green); }
+.ph-note-icon[data-c="blue"] { color: var(--c-blue); }
+.ph-note-icon[data-c="red"] { color: var(--c-coral); }
+.ph-note-icon:is([data-c="yellow"], [data-c="orange"], [data-c="brown"]) { color: var(--c-amber); }
+.ph-note-icon:is([data-c="purple"], [data-c="pink"]) { color: var(--c-rose); }
+.ph-note-title {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(28px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(34 / 28);
+  letter-spacing: -0.018em;
+  overflow-wrap: anywhere;
+}
+.ph-note-title::placeholder {
+  color: var(--text-quaternary, var(--text-tertiary));
+}
+.ph-note-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0 0 12px;
+  padding: 6px 6px 6px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+  color: var(--text-secondary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(21 / 15);
+}
+.ph-note-notice > span {
+  flex: 1 1 180px;
+  padding: 6px 0;
+}
+.ph-note-notice > button {
+  position: relative;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  font-size: calc(15px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+}
+.ph-note-notice > button::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.ph-note-notice > button:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+.ph-note-none {
+  margin: 0;
+  padding: 10px 0 6px;
+  color: var(--text-tertiary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+}
+
+/* ── the text ── */
+.ph-note-body {
+  --editor-body: calc(16px * var(--type-scale));
+  margin-top: 14px;
+}
+.ph-section + .ph-note-body {
+  margin-top: 26px;
+}
+.ph-note-body .emp-prose {
+  --indent: 22px;
+  /* A line of text has 2 px of its own: it stands under the title. */
+  margin-inline: -2px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.ph-note-body .emp-editor-tail {
+  min-height: 30vh;
+}
+/* What a thumb presses inside the text: the circle of a to-do (as large as a task's), the arrow of a folded part and a line
+   of the contents, each 44 px where it can be. */
+.ph-note-body .emp-todo .emp-check {
+  width: 22px;
+  height: 22px;
+  margin-top: calc((var(--prose-lh) * 1em - 22px) / 2);
+}
+.ph-note-body .emp-todo .emp-check svg {
+  width: 13px;
+  height: 13px;
+}
+.ph-note-body .emp-todo .emp-check::after {
+  inset: -11px;
+}
+.ph-note-body .emp-chevron {
+  position: relative;
+}
+.ph-note-body .emp-chevron::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+.ph-note-body .emp-toc-item {
+  padding-block: 0;
+  line-height: 44px;
+}
+
+/* A database, a spreadsheet, a chart: a row that opens it. */
+.ph-note-embed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  margin: 4px 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--icon);
+  font: inherit;
+  text-align: start;
+  touch-action: manipulation;
+}
+.ph-note-embed:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+.ph-note-embed > svg {
+  flex: none;
+}
+.ph-note-embed > span {
+  flex: 1;
+  min-width: 0;
+}
+.ph-note-embed b,
+.ph-note-embed span > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-note-embed b {
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+  line-height: calc(22 / 16);
+}
+.ph-note-embed span > span {
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(19 / 14);
+}
+
+/* ── the keys above the keyboard ── */
+.ph-footer:has(> .ph-note-bar) {
+  padding: 0;
+  background: var(--bg-window);
+}
+.ph-note-keys {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 6px;
+}
+.ph-note-keys > i {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 3px;
+  background: var(--line);
+}
+.ph-note-key {
+  display: grid;
+  flex: 1 1 44px;
+  place-items: center;
+  max-width: 56px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-primary);
+  touch-action: manipulation;
+}
+.ph-note-key:active {
+  background: var(--state-active);
+}
+.ph-note-key[aria-pressed="true"] {
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+}
+.ph-note-key:disabled {
+  color: var(--text-disabled);
+}
+.ph-note-aa {
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.ph-note-done {
+  flex: none;
+  height: 44px;
+  margin-inline-start: auto;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: 16px;
+  font-weight: 600;
+}
+.ph-note-panel {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 8px;
+  overflow-y: auto;
+  padding: 6px 12px calc(var(--sab) + 12px);
+  border-top: 1px solid var(--line);
+}
+.ph-note-tools {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+}
+.ph-note-tools > .ph-note-key {
+  max-width: none;
+  height: 44px;
+}
+.ph-note-styles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.ph-note-styles > .ph-note-line {
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 4px;
+  font-size: 14px;
+}
+.ph-note-lines {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(38px, 1fr);
+  gap: 8px;
+}
+.ph-note-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--icon);
+  font-size: calc(15px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+  text-align: start;
+  touch-action: manipulation;
+}
+.ph-note-line > span {
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-note-line:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+.ph-note-line[aria-pressed="true"],
+.ph-note-line[aria-pressed="true"] > span {
+  background: var(--accent-solid);
+  color: var(--accent-contrast);
+}
+.ph-note-line[aria-pressed="true"] {
+  box-shadow: var(--edge-accent);
+}
+
+/* A table keeps its columns readable and scrolls sideways inside the page. */
+.ph-note-body .emp-table {
+  font-size: calc(15px * var(--type-scale));
+}
+.ph-note-body .emp-table td {
+  min-width: 92px;
+  max-width: 240px;
+  padding: 9px 12px;
+  overflow-wrap: break-word;
+}
+.ph-note-body .emp-table-scroll {
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+}
+/* Wider than the page: it runs off the edge of the screen and fades there for as long as more of it is to come. */
+.ph-note-body .emp-table-scroll[data-wide] {
+  margin-right: calc(-1 * var(--ph-margin));
+  border-right: 0;
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+}
+.ph-note-body .emp-table-scroll[data-wide][data-more] {
+  mask-image: var(--mask-more);
+}
+/* Columns stand under each other: side by side they are too narrow to read. */
+.ph-note-body .emp-columns {
+  display: block;
+}
+.ph-note-body .emp-column + .emp-column {
+  margin-top: 14px;
+}
+
+/* The menus of "/" and "@" sit on the keys, over the whole width, with rows a finger can hit. The editor keeps the line that
+   is being written above them. */
+[data-phone] [data-floating-keep]:has(> .emp-slash) {
+  inset: auto 8px calc(max(var(--kb), var(--sab)) + 56px) !important;
+  transform: none !important;
+}
+[data-phone] .emp-slash {
+  width: 100%;
+  max-height: min(236px, 34vh);
+}
+[data-phone] :is(.emp-slash-item, .emp-mention-item) {
+  height: auto;
+  min-height: 44px;
+  font-size: calc(16px * min(var(--type-scale), 1.3));
+}
+/* What a choice does and its keys: for a pointer and a keyboard. */
+[data-phone] .emp-slash-foot {
+  display: none;
+}
+/* "This page changed somewhere else" is the desktop's panel: here it is as tall as its words, clear of the island and the
+   home bar. */
+[data-phone] .emp-sheet {
+  inset: auto 8px calc(var(--sab) + 8px);
+  width: auto;
+  height: auto;
+  max-height: calc(100% - var(--sat) - var(--sab) - 24px);
+}
+[data-phone] .emp-sheet-footer {
+  flex-wrap: wrap;
+}
+[data-phone] .emp-sheet-footer > button {
+  flex: 1 1 auto;
+  min-height: 48px;
+}

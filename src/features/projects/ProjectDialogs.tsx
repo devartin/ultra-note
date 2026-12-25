@@ -1,31 +1,36 @@
 /**
  * The project pickers (brief §2.2), mounted once by the shell:
  *
- *   Move to project…            pick a project for a page or an app (or create one by typing its name)
+ *   Move to…                    pick a project or a document for a page, a project for an app (or create the project by
+ *                               typing its name), or take it out to the top level
  *   Move an existing page here… pick pages to move into this project
  *   Add an app…                 an installed app moves into the project; an app not yet installed opens its set-up,
  *                               which installs it with its hub inside the project (`lifeapp_install.parentId`)
  *
  * One instance per app stays the rule, so an installed app is moved, never installed twice.
  */
-import { Check, FolderKanban, Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Check, CornerUpLeft, FolderKanban, Plus } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { navigate } from "@/app/router";
+import { routePageId, useRoute } from "@/app/router";
 import type { Id, LifeAppSummary, PageMeta } from "@/backend/types";
-import { openWizard } from "@/features/lifeapps/wizardStore";
+import { openWizard, useWizard } from "@/features/lifeapps/wizardStore";
 import { PageIcon } from "@/features/shell/PageIcon";
 import { lifeAppIdentity } from "@/features/shell/Sidebar/lifeAppIdentity";
 import { notify } from "@/stores/toasts";
-import { appIndexOf, isAppOwned, isProject, isTreeVisible, selectAncestors, selectProjects, useTree, type AppIndex } from "@/stores/tree";
+import { appIndexOf, isAppOwned, isProject, isTreeVisible, selectAncestors, useTree, type AppIndex } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SearchField } from "@/ui/SearchField";
 import { Skeleton } from "@/ui/Skeleton";
-import { moveIntoProject } from "./actions";
+import { moveIntoProject, movePage } from "./actions";
 import { cachedAppCatalog, loadAppCatalog } from "./catalog";
+import { AlertDialog } from "@/ui/AlertDialog";
+import { feedWords, type FeedTable } from "@/features/calendar/eventsTable";
 import { useProjectDialogs } from "./dialogs";
+import { moveTargets } from "./targets";
+import { pageHostsWizard } from "./wizardHost";
 import "./projects.css";
 
 const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
@@ -41,43 +46,86 @@ export function ProjectDialogs() {
   const close = useProjectDialogs((s) => s.close);
   return (
     <>
-      <MoveToProjectDialog pageId={dialog?.kind === "moveTo" ? dialog.pageId : null} onClose={close} />
+      <MoveDialog pageId={dialog?.kind === "moveTo" ? dialog.pageId : null} onClose={close} />
       <MoveHereDialog projectId={dialog?.kind === "moveHere" ? dialog.projectId : null} onClose={close} />
       <AddAppDialog projectId={dialog?.kind === "addApp" ? dialog.projectId : null} onClose={close} />
+      <TrashTables asked={dialog?.kind === "trashTables" ? dialog : null} onClose={close} />
+      <WizardHost />
     </>
   );
 }
 
-// ───────────────────────────────────────────────────────────────────────────── Move to project…
+function TrashTables({ asked, onClose }: { asked: { tables: FeedTable[]; answer: (yes: boolean) => void } | null; onClose: () => void }) {
+  return (
+    <AlertDialog
+      open={!!asked}
+      onOpenChange={(o) => {
+        if (o) return;
+        asked?.answer(false);
+        onClose();
+      }}
+      tone="danger"
+      {...feedWords(asked?.tables ?? [])}
+      confirmLabel="Move to Trash"
+      onConfirm={() => asked?.answer(true)}
+    />
+  );
+}
 
-function MoveToProjectDialog({ pageId, onClose }: { pageId: Id | null; onClose: () => void }) {
+const WizardSheet = lazy(() => import("@/features/lifeapps/WizardSheet").then((m) => ({ default: m.WizardSheet })));
+
+/**
+ * An app's set-up (or its settings) opened from a page that does not show it itself: a project, Money, Investments or
+ * Taxes. It opens over that page, so cancelling leaves you where you were. Once used it stays until you go somewhere
+ * else, so its closing animation plays.
+ */
+function WizardHost() {
+  const open = useWizard((s) => s.open);
+  const route = useRoute();
+  const lifeapps = useWorkspace((s) => s.lifeapps);
+  const pageId = routePageId(route);
+  const page = useTree((s) => (pageId ? s.byId.get(pageId) : undefined));
+  const [used, setUsed] = useState(false);
+  useEffect(() => {
+    if (open) setUsed(true);
+  }, [open]);
+  useEffect(() => setUsed(useWizard.getState().open), [route]);
+  if (!(open || used) || pageHostsWizard(route, page, lifeapps)) return null;
+  return (
+    <Suspense fallback={null}>
+      <WizardSheet />
+    </Suspense>
+  );
+}
+
+// ───────────────────────────────────────────────────────────────────────────── Move to…
+
+/** Rows of a long list drawn at once; the field above finds the rest. */
+const MOVE_ROWS = 60;
+
+function MoveDialog({ pageId, onClose }: { pageId: Id | null; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const page = useTree((s) => (pageId ? s.byId.get(pageId) : undefined));
-  const projects = useTree(useShallow((s) => selectProjects(s)));
+  const version = useTree((s) => (pageId ? s.version : 0));
   const apps = useApps();
   useEffect(() => {
     if (pageId) setQuery("");
   }, [pageId]);
-  const blocked = useMemo(() => {
-    // A page can't move into itself or anything inside it.
-    const out = new Set<Id>();
-    if (!pageId) return out;
-    const tree = useTree.getState();
-    for (const p of projects) {
-      if (p.id === pageId || selectAncestors(tree, p.id).some((a) => a.id === pageId)) out.add(p.id);
-    }
-    return out;
-  }, [projects, pageId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` stands for the tree's maps
+  const targets = useMemo(() => (pageId ? moveTargets(useTree.getState(), pageId, apps) : null), [pageId, apps, version]);
   const q = fold(query.trim());
-  const shown = projects.filter((p) => !blocked.has(p.id) && (!q || fold(p.title).includes(q)));
-  const exact = projects.some((p) => fold(p.title.trim()) === q);
+  const match = (list: readonly PageMeta[]) => (q ? list.filter((p) => fold(nameOf(p)).includes(q)) : list);
+  const projects = match(targets?.projects ?? []);
+  const documents = match(targets?.documents ?? []);
+  const exact = (targets?.projects ?? []).some((p) => fold(p.title.trim()) === q);
   const hub = pageId ? apps.hubs.get(pageId) : undefined;
   const label = hub ? lifeAppIdentity(hub.appId).name : nameOf(page);
+  const top = !!targets?.top && (!q || fold(TOP_LEVEL).includes(q));
 
-  const choose = async (projectId: Id) => {
+  const choose = async (parentId: Id | null) => {
     if (!pageId) return;
     onClose();
-    await moveIntoProject(pageId, projectId, label);
+    await movePage(pageId, parentId, label);
   };
   const createAndChoose = async () => {
     if (!pageId) return;
@@ -85,46 +133,63 @@ function MoveToProjectDialog({ pageId, onClose }: { pageId: Id | null; onClose: 
     onClose();
     try {
       const made = await useTree.getState().createPage({ parentId: null, title, flags: { project: true } });
-      await moveIntoProject(pageId, made.id, label);
+      await movePage(pageId, made.id, label);
     } catch (e) {
       notify.fromError(e, "Couldn’t create the project");
     }
   };
+  const row = (p: PageMeta) => {
+    const here = page?.parentId === p.id;
+    const above = p.parentId ? useTree.getState().byId.get(p.parentId) : undefined;
+    return (
+      <li key={p.id}>
+        <button type="button" className="emp-pick-row" disabled={here} onClick={() => void choose(p.id)}>
+          <span className="glyph">
+            <PageIcon icon={p.icon} kind={p.kind} project={isProject(p)} size={16} />
+          </span>
+          <span className="title">{nameOf(p)}</span>
+          {here ? <span className="meta">It is here now</span> : above ? <span className="meta">In {nameOf(above)}</span> : null}
+        </button>
+      </li>
+    );
+  };
+  // Nothing typed: the projects, then as many documents as read well; typing finds the others.
+  const listed = documents.slice(0, Math.max(0, MOVE_ROWS - projects.length));
 
   return (
-    <Dialog open={!!pageId && !!page} onOpenChange={(o) => !o && onClose()} size="sm" title={`Move “${label}” to a project`} bodyClassName="emp-pick-body">
+    <Dialog open={!!pageId && !!page} onOpenChange={(o) => !o && onClose()} size="sm" title={hub ? `Move ${label} to a project` : `Move “${label}”`} bodyClassName="emp-pick-body">
       <SearchField
         value={query}
         onChange={(e) => setQuery(e.currentTarget.value)}
         onKeyDown={(e) => {
-          // Enter takes the first match, or creates the project when nothing matches.
-          if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+          // Enter takes the first match, or creates the project when nothing matches. Nothing typed, nothing moves.
+          if (e.key !== "Enter" || e.nativeEvent.isComposing || !q) return;
           e.preventDefault();
-          const first = shown.find((p) => p.id !== page?.parentId);
+          const first = [...projects, ...documents].find((p) => p.id !== page?.parentId);
           if (first) void choose(first.id);
-          else if (q && !exact) void createAndChoose();
+          else if (top) void choose(null);
+          else if (!exact) void createAndChoose();
         }}
-        placeholder="Find or name a project"
+        placeholder={hub ? "Find or name a project" : "Find a project or document"}
         shortcut={null}
         autoFocus
         data-autofocus
-        aria-label="Find or name a project"
+        aria-label={hub ? "Find or name a project" : "Find a project or document"}
       />
-      <ul className="emp-pick-list" aria-label="Projects">
-        {shown.map((p) => {
-          const here = page?.parentId === p.id;
-          return (
-            <li key={p.id}>
-              <button type="button" className="emp-pick-row" disabled={here} onClick={() => void choose(p.id)}>
-                <span className="glyph">
-                  <PageIcon icon={p.icon} kind={p.kind} project size={16} />
-                </span>
-                <span className="title">{nameOf(p)}</span>
-                {here ? <span className="meta">Already here</span> : null}
-              </button>
-            </li>
-          );
-        })}
+      <ul className="emp-pick-list" aria-label="Where to move it">
+        {top ? (
+          <li>
+            <button type="button" className="emp-pick-row" onClick={() => void choose(null)}>
+              <span className="glyph">
+                <CornerUpLeft aria-hidden />
+              </span>
+              <span className="title">{TOP_LEVEL}</span>
+              <span className="meta">Not inside anything</span>
+            </button>
+          </li>
+        ) : null}
+        {projects.map(row)}
+        {listed.map(row)}
         {q && !exact ? (
           <li>
             <button type="button" className="emp-pick-row" onClick={() => void createAndChoose()}>
@@ -136,10 +201,13 @@ function MoveToProjectDialog({ pageId, onClose }: { pageId: Id | null; onClose: 
           </li>
         ) : null}
       </ul>
-      {!shown.length && !q ? <p className="emp-pick-empty">No projects yet. Type a name to create one.</p> : null}
+      {documents.length > listed.length ? <p className="emp-pick-empty">{documents.length - listed.length} more. Type to find them.</p> : null}
+      {!q && !top && !projects.length && !documents.length ? <p className="emp-pick-empty">No projects yet. Type a name to create one.</p> : null}
     </Dialog>
   );
 }
+
+const TOP_LEVEL = "Top level";
 
 // ───────────────────────────────────────────────────────────────────────────── Move an existing page here…
 
@@ -276,9 +344,9 @@ function AddAppDialog({ projectId, onClose }: { projectId: Id | null; onClose: (
   const setUp = (appId: string) => {
     if (!projectId) return;
     onClose();
-    // The app's set-up runs in the gallery and installs with its hub inside this project (lifeapp_install.parentId).
+    // The set-up opens over the project (WizardHost) and installs the app with its hub inside it
+    // (lifeapp_install.parentId), so cancelling it leaves you where you were.
     openWizard(appId, { parentId: projectId });
-    navigate({ t: "lifeapps" });
   };
 
   return (
@@ -296,13 +364,13 @@ function AddAppDialog({ projectId, onClose }: { projectId: Id | null; onClose: (
               <li key={`loading-${i}`} aria-hidden>
                 <div className="emp-pick-row" data-loading="">
                   <span className="glyph">
-                    <Skeleton width={16} height={16} radius={4} />
+                    <Skeleton width={16} height={16} />
                   </span>
                   <span className="title">
                     <Skeleton width={i % 2 ? 96 : 120} height={10} />
                     <Skeleton width={i % 3 ? 180 : 150} height={8} className="mt-1.5" />
                   </span>
-                  <Skeleton width={72} height={28} radius={6} />
+                  <Skeleton width={72} height={28} />
                 </div>
               </li>
             ))
@@ -326,11 +394,11 @@ function AddAppDialog({ projectId, onClose }: { projectId: Id | null; onClose: (
                 {here ? (
                   <span className="meta">In this project</span>
                 ) : inst ? (
-                  <Button size="sm" variant="secondary" icon={FolderKanban} onClick={() => void moveHere(inst.rootPageId, id.name)}>
+                  <Button size="sm" variant="secondary" icon={FolderKanban} aria-label={`Move ${id.name} here`} onClick={() => void moveHere(inst.rootPageId, id.name)}>
                     Move here
                   </Button>
                 ) : (
-                  <Button size="sm" variant="secondary" onClick={() => setUp(a.id)}>
+                  <Button size="sm" variant="secondary" aria-label={`Set up ${id.name}`} onClick={() => setUp(a.id)}>
                     Set up
                   </Button>
                 )}

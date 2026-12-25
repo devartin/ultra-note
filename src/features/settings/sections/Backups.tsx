@@ -1,8 +1,8 @@
 /**
- * Backups & data (1.0 brief §2.4): automatic backups (on/off, where, how many), back up now, restore from a backup,
- * Import… (the one shared import dialog), Export everything and Trash retention. More options: the backup history
- * with Verify, a backup file to move to another computer, the backup password, the search index, background jobs and
- * the window layout reset.
+ * Backups & data (1.0 brief §2.4). First the answer to "is my work safe?": when the last backup was made, how big, where, and
+ * Back up now. Then automatic backups, restore, Import… (the one shared import dialog) and Export everything. More options, a
+ * fold each: the folder and how many to keep, the history with Verify, a backup file to move to another computer and the
+ * backup password, Trash, and maintenance (search index, background jobs, window layout).
  *
  * Automatic backups are snapshots (`.empsnap`) taken daily and when you quit. They are always sealed: with the
  * workspace key when it is encrypted, otherwise with a backup password the person sets here (never written as plain
@@ -13,13 +13,13 @@
  * A restore opens the backup as a new workspace and restarts into it; the workspace that was open stays on this
  * computer, and "Other workspaces on this computer" (shown once there is more than one) switches back.
  *
- * Every backup password (automatic backups, a backup file) follows the workspace password rule: at least 10
- * characters.
+ * Every backup password (automatic backups, a backup file) follows the workspace password rule (useNewPassword). In a
+ * workspace without a password one is made and shown, so nobody has to invent it to be safe.
  */
-import { Archive, ArchiveRestore, CheckCircle2, Download, FolderOpen, HardDriveDownload, Lock, LockOpen, ShieldCheck, Upload, XCircle } from "lucide-react";
+import { Archive, ArchiveRestore, CheckCircle2, Download, HardDriveDownload, Lock, LockOpen, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, backendMode, errorMessage, hasCode } from "@/backend";
-import type { FileGrant, JobEvent, SnapshotInfo, VaultDirInfo, VaultSettings } from "@/backend/types";
+import type { ExportEverythingResult, FileGrant, JobEvent, SnapshotInfo, VaultDirInfo, VaultSettings } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { formatDate, formatRelative, formatTime, isoDay } from "@/lib/dates";
 import { formatBytes } from "@/lib/format";
@@ -42,18 +42,26 @@ import { Segmented } from "@/ui/Segmented";
 import { Select } from "@/ui/Select";
 import { Switch } from "@/ui/Switch";
 import { Textarea } from "@/ui/Textarea";
+import { NewPasswordFields } from "@/features/vault/NewPasswordFields";
+import { useNewPassword } from "@/features/vault/newPassword";
 import { PasswordField } from "@/features/vault/PasswordField";
 import { JobProgress, useJob } from "../JobProgress";
-import { Block, Group, MoreOptions, Row, SectionHeader } from "../parts";
+import { Block, Fold, Group, Hint, MoreOptions, Row, SectionHeader, Status } from "../parts";
 import { closeSettings } from "../close";
 import { ensureReauth, withReauth } from "../reauth";
 import { useSecurityInfo } from "../security/score";
+import "../settings.css";
+
+/** Backups are looked after: ticks "Keep a safe copy" in Getting started (kv `ui.gettingStarted/backup`). */
+const markBackedUp = () =>
+  void api.kv
+    .set({ ns: "ui.gettingStarted", key: "backup", value: true })
+    .then(() => window.dispatchEvent(new Event("emp:backed-up")))
+    .catch(() => undefined);
 
 const emptyReq = <T,>(r: { onEvent: (e: JobEvent) => void }) => r as unknown as T;
-/** Backup passwords follow the workspace password rule (Rust enforces the same). */
-export const BACKUP_PASSWORD_MIN = 10;
-const longEnough = (pw: string) => [...pw].length >= BACKUP_PASSWORD_MIN;
 const TRASH_DAYS = [7, 14, 30, 60, 90, 180, 365];
+const trashLabel = (days: number) => (days === 365 ? "1 year" : `${days} days`);
 const BACKUP_FILTERS = [{ name: "Ultranote backups", extensions: ["empbackup", "empsnap"] }];
 
 /** "How many" as one choice: the three retention counts behind it. */
@@ -96,7 +104,7 @@ export function BackupsSection() {
     try {
       await snapJob.start((onEvent) => api.snapshot.now(emptyReq<Parameters<typeof api.snapshot.now>[0]>({ onEvent })));
       await refresh();
-      window.setTimeout(() => snapJob.reset(), 2400);
+      markBackedUp();
     } catch (e) {
       notify.fromError(e, "Couldn’t back up");
     }
@@ -107,6 +115,7 @@ export function BackupsSection() {
     if (on && !(st?.encrypted || st?.backupPasswordSet)) return setPwDialog("on");
     await setVault({ snapshots: { ...s, enabled: on } });
     await refresh();
+    if (on) markBackedUp();
   };
 
   const chooseFolder = async () => {
@@ -153,92 +162,61 @@ export function BackupsSection() {
   const latest = snapshots?.[0];
   const where = s.folderGrantLabel ? s.folderGrantLabel : "Ultranote’s data folder";
   const keep = keepValue(s);
+  const lastDay = latest ? (isoDay(latest.at) === isoDay() ? `today at ${formatTime(latest.at)}` : `${formatDate(latest.at)} at ${formatTime(latest.at)}`) : "";
 
   return (
     <div>
-      <SectionHeader title="Backups & data" description="Copies of your workspace, and getting things in and out." />
+      <SectionHeader title="Backups & data" />
+
+      <Status
+        id="backup-now"
+        icon={Archive}
+        title={snapshots === null ? "\u00a0" : latest ? `Backed up ${lastDay}` : "No backups yet"}
+        description={
+          snapshots === null ? (
+            "\u00a0"
+          ) : status?.folderUnavailable ? (
+            `${where} can’t be reached right now, so backups go to Ultranote’s data folder until it’s back.`
+          ) : latest ? (
+            <span title={status?.folderPath}>{`${formatBytes(latest.bytes)}, in ${latest.location === "folder" ? where : latest.location === "earlier" ? "a folder chosen before" : "Ultranote’s data folder"}`}</span>
+          ) : (
+            automatic ? "The first one is made within a day, or when you quit." : "Your work is only on this computer."
+          )
+        }
+      >
+        <Button variant={snapshots && !latest && !automatic ? "primary" : "secondary"} loading={snapJob.state.phase === "running"} onClick={() => void snapshotNow()}>
+          Back up now
+        </Button>
+      </Status>
+      {snapJob.state.phase === "running" ? (
+        <Block className="st-progress">
+          <JobProgress state={snapJob.state} title="Backing up" onCancel={snapJob.cancel} />
+        </Block>
+      ) : null}
+      {/* A first copy beside the original protects from a mistake, not from a lost computer: said once, right then. */}
+      {snapJob.state.phase === "done" && status && !status.customFolder ? (
+        <Block className="st-offer">
+          <p className="st-offer-text" role="status">
+            This copy is on the same computer. In a synced folder or on another drive it is safer.
+          </p>
+          <div className="st-offer-actions">
+            <Button size="sm" onClick={() => void chooseFolder()}>
+              Choose folder…
+            </Button>
+          </div>
+        </Block>
+      ) : null}
 
       <Group>
-        <Row
-          id="snapshots"
-          label="Automatic backups"
-          description={
-            automatic
-              ? `Every day and when you quit. ${encrypted ? "Sealed with your workspace password." : "Sealed with your backup password."}`
-              : encrypted
-                ? "Off. Turn on to keep a daily copy."
-                : status?.backupPasswordSet
-                  ? "Off. Turn on to keep a daily copy, sealed with your backup password."
-                  : "Off. Backups of an unencrypted workspace are protected with a backup password, which you set when you turn this on."
-          }
-        >
+        <Row id="snapshots" label="Automatic backups" description={automatic ? "Every day and when you quit." : "A copy every day and when you quit."}>
           <Switch checked={automatic} disabled={!status} onCheckedChange={(v) => void setAutomatic(v)} aria-label="Automatic backups" />
         </Row>
-        <Row
-          id="backup-location"
-          label="Where"
-          description={
-            status?.customFolder ? (
-              <>
-                <span className="st-mono st-path">{status.folderPath}</span>
-                {status.folderUnavailable ? <span className="block">{`${where} can’t be reached right now, so backups go to Ultranote’s data folder until it’s back.`}</span> : null}
-              </>
-            ) : (
-              <span title={status?.folderPath}>Ultranote’s data folder on this computer. Choose a synced folder (Dropbox, iCloud Drive, a network drive) to keep a copy somewhere else.</span>
-            )
-          }
-        >
-          {status?.customFolder ? (
-            <Button size="sm" variant="ghost" onClick={() => void useDefaultFolder()}>
-              Use default
-            </Button>
-          ) : null}
-          {backendMode === "tauri" ? (
-            <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void reveal()}>
-              Show
-            </Button>
-          ) : null}
-          <Button size="sm" variant="secondary" onClick={() => void chooseFolder()}>
-            Choose folder…
-          </Button>
-        </Row>
-        <Row id="backup-keep" label="How many to keep" description="Older backups are removed as new ones arrive.">
-          <Select
-            size="sm"
-            value={keep}
-            onValueChange={(v) => {
-              const k = KEEP.find((x) => x.value === v);
-              if (k) void setVault({ snapshots: { ...s, keepDaily: k.daily, keepWeekly: k.weekly, keepMonthly: k.monthly } });
-            }}
-            options={[...KEEP.map((k) => ({ value: k.value, label: k.label, description: `${k.daily} daily${k.weekly ? `, ${k.weekly} weekly` : ""}${k.monthly ? `, ${k.monthly} monthly` : ""}` })), ...(keep === "custom" ? [{ value: "custom", label: `${s.keepDaily} daily, ${s.keepWeekly} weekly, ${s.keepMonthly} monthly` }] : [])]}
-            className="w-[200px]"
-            aria-label="How many backups to keep"
-          />
-        </Row>
-        <Row id="backup-now" label="Last backup" description={latest ? `${formatRelative(latest.at).replace(/^\w/, (c) => c.toUpperCase())} · ${formatBytes(latest.bytes)} · ${snapshots?.length ?? 0} kept` : "No backups yet."}>
-          <Button size="sm" variant="secondary" icon={Archive} loading={snapJob.state.phase === "running"} onClick={() => void snapshotNow()}>
-            Back up now
-          </Button>
-        </Row>
-        {snapJob.state.phase === "running" || snapJob.state.phase === "done" ? (
-          <Block>
-            <JobProgress state={snapJob.state} title="Backing up" doneTitle="Backup saved" onCancel={snapJob.cancel} doneLabel="It’s listed under Last backup." />
-          </Block>
-        ) : null}
-        <Row id="restore" label="Restore from a backup" description="Opens it as a new workspace, so nothing here is overwritten.">
-          <Button size="sm" variant="secondary" icon={ArchiveRestore} onClick={() => void pickRestore()}>
-            Choose file…
-          </Button>
+        <Row id="restore" label="Restore from a backup" description="Opens as a new workspace. Nothing here is overwritten.">
+          <Button onClick={() => void pickRestore()}>Choose file…</Button>
         </Row>
         <OtherWorkspaces />
-      </Group>
-
-      <Group>
-        <Row id="import" label="Import" description="A Notion export, Markdown, CSV and Excel, calendars and bank files. Every import can be undone.">
+        <Row id="import" label="Import" description="From Notion, Markdown, Excel, calendars and banks.">
           <Button
-            size="sm"
-            variant="secondary"
-            icon={Upload}
             onClick={() => {
               closeSettings();
               useUi.getState().setImportOpen(true);
@@ -247,31 +225,56 @@ export function BackupsSection() {
             Import…
           </Button>
         </Row>
-        <Row id="export-everything" label="Export everything" description="Every page, database, spreadsheet, attachment and calendar in open formats, in a folder you choose.">
-          <Button size="sm" variant="secondary" icon={Download} onClick={() => setExportOpen(true)}>
-            Export everything…
-          </Button>
-        </Row>
-        <Row id="trash-retention" label="Keep items in Trash" description="Pages in Trash are deleted for good after this long.">
-          <Select size="sm" value={String(vault.trashRetentionDays)} onValueChange={(v) => void setVault({ trashRetentionDays: Number(v) })} options={(TRASH_DAYS.includes(vault.trashRetentionDays) ? TRASH_DAYS : [...TRASH_DAYS, vault.trashRetentionDays].sort((a, b) => a - b)).map((n) => ({ value: String(n), label: n === 365 ? "1 year" : `${n} days` }))} className="w-[150px]" aria-label="Keep items in Trash" />
+        <Row id="export-everything" label="Export everything" description="Open formats, in a folder you choose.">
+          <Button onClick={() => setExportOpen(true)}>Export…</Button>
         </Row>
       </Group>
 
-      <MoreOptions section="data">
-        <SnapshotHistory snapshots={snapshots} onRestore={setRestoreGrant} />
-        <Group title="Backup file and password">
-          <Row id="backup-file" label="Save a backup file" description="One .empbackup file with everything, to move to another computer or keep an archive.">
-            <Button size="sm" variant="secondary" icon={HardDriveDownload} onClick={() => setBackupOpen(true)}>
-              Save backup file…
-            </Button>
+      <MoreOptions section="data" hint="folder, history, backup file, Trash">
+        <Fold id="backup-folder" title="Folder and how many to keep" summary={`${s.folderGrantLabel || "Data folder"}, ${KEEP.find((k) => k.value === keep)?.label.toLowerCase() ?? `${s.keepDaily} daily`}`}>
+          <Row
+            id="backup-location"
+            label="Folder"
+            description={status?.customFolder ? <span className="st-mono st-path">{status.folderPath}</span> : <span title={status?.folderPath}>Ultranote’s data folder. A synced folder keeps a copy off this computer.</span>}
+          >
+            {status?.customFolder ? (
+              <Button variant="ghost" onClick={() => void useDefaultFolder()}>
+                Use default
+              </Button>
+            ) : null}
+            {backendMode === "tauri" ? (
+              <Button variant="ghost" onClick={() => void reveal()}>
+                Show
+              </Button>
+            ) : null}
+            <Button onClick={() => void chooseFolder()}>Choose folder…</Button>
+          </Row>
+          <Row id="backup-keep" label="How many to keep" description="Older ones are removed as new ones arrive.">
+            <Select
+              value={keep}
+              onValueChange={(v) => {
+                const k = KEEP.find((x) => x.value === v);
+                if (k) void setVault({ snapshots: { ...s, keepDaily: k.daily, keepWeekly: k.weekly, keepMonthly: k.monthly } });
+              }}
+              options={[...KEEP.map((k) => ({ value: k.value, label: k.label, description: `${k.daily} daily${k.weekly ? `, ${k.weekly} weekly` : ""}${k.monthly ? `, ${k.monthly} monthly` : ""}` })), ...(keep === "custom" ? [{ value: "custom", label: `${s.keepDaily} daily, ${s.keepWeekly} weekly, ${s.keepMonthly} monthly` }] : [])]}
+              className="st-control-sm"
+              aria-label="How many backups to keep"
+            />
+          </Row>
+        </Fold>
+        <Fold id="backup-history" title="Backup history" anchor="snapshot-list" summary={snapshots?.length ? `${snapshots.length} ${snapshots.length === 1 ? "backup" : "backups"}` : undefined}>
+          <SnapshotHistory snapshots={snapshots} onRestore={setRestoreGrant} />
+        </Fold>
+        <Fold id="backup-file" title="Backup file and password">
+          <Row id="backup-file" label="Save a backup file" description="Everything in one file. On a new computer, open it from the welcome screen.">
+            <Button onClick={() => setBackupOpen(true)}>Save backup file…</Button>
           </Row>
           {!encrypted && status?.backupPasswordSet ? (
-            <Row id="backup-password" label="Backup password" description="Protects automatic backups of this workspace. Removing it stops them.">
-              <Button size="sm" variant="ghost" onClick={() => setPwDialog("change")}>
+            <Row id="backup-password" label="Backup password" description="Locks your automatic backups. Removing it stops them.">
+              <Button variant="ghost" onClick={() => setPwDialog("change")}>
                 Change…
               </Button>
               <Button
-                size="sm"
                 variant="destructive-ghost"
                 onClick={async () => {
                   try {
@@ -286,7 +289,12 @@ export function BackupsSection() {
               </Button>
             </Row>
           ) : null}
-        </Group>
+        </Fold>
+        <Fold id="trash" title="Trash" summary={trashLabel(vault.trashRetentionDays)}>
+          <Row id="trash-retention" label="Keep items in Trash" description="Then they are deleted for good.">
+            <Select value={String(vault.trashRetentionDays)} onValueChange={(v) => void setVault({ trashRetentionDays: Number(v) })} options={(TRASH_DAYS.includes(vault.trashRetentionDays) ? TRASH_DAYS : [...TRASH_DAYS, vault.trashRetentionDays].sort((x, y) => x - y)).map((n) => ({ value: String(n), label: trashLabel(n) }))} className="st-control-sm" aria-label="Keep items in Trash" />
+          </Row>
+        </Fold>
         <Maintenance />
       </MoreOptions>
 
@@ -298,6 +306,7 @@ export function BackupsSection() {
           setPwDialog(null);
           await refresh();
           await useSettings.getState().load();
+          if (turnedOn) markBackedUp();
           if (purpose === "change") notify.success("Backup password changed", { description: "New backups use it. Earlier ones still open with the password they were made with." });
           else if (turnedOn) notify.success("Automatic backups are on", { description: "Every day and when you quit, sealed with your backup password." });
           if (purpose === "now") void snapshotNow();
@@ -314,7 +323,7 @@ export function BackupsSection() {
 
 function SnapshotHistory({ snapshots, onRestore }: { snapshots: SnapshotInfo[] | null; onRestore: (g: FileGrant) => void }) {
   return (
-    <Group id="snapshot-list" title="Backup history" description="Verify checks a backup without restoring it. Restore opens it as a new workspace.">
+    <>
       {snapshots && snapshots.length ? (
         <ol className="st-snaps">
           {snapshots.map((sn, i) => (
@@ -324,9 +333,10 @@ function SnapshotHistory({ snapshots, onRestore }: { snapshots: SnapshotInfo[] |
           ))}
         </ol>
       ) : (
-        <Row label="No backups yet" description="Turn on automatic backups or back up now." />
+        <Hint>No backups yet. Turn on automatic backups, or back up now.</Hint>
       )}
-    </Group>
+      {snapshots?.length ? <Hint className="st-after">Verify checks a backup without restoring it. Restore opens it as a new workspace.</Hint> : null}
+    </>
   );
 }
 
@@ -346,7 +356,7 @@ function SnapshotRow({ sn, latest, onRestore }: { sn: SnapshotInfo; latest: bool
   };
   const today = isoDay(sn.at) === isoDay();
   return (
-    <div className="st-snap">
+    <div className="st-snap" data-latest={latest ? "" : undefined}>
       <div className="min-w-0 flex-1">
         <div className="st-snap-title">
           {today ? `Today, ${formatTime(sn.at)}` : `${formatDate(sn.at)}, ${formatTime(sn.at)}`}
@@ -365,14 +375,14 @@ function SnapshotRow({ sn, latest, onRestore }: { sn: SnapshotInfo; latest: bool
           {verify.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />} {verify.ok ? "Verified" : "Failed"}
         </span>
       ) : (
-        <Button size="xs" variant="ghost" icon={ShieldCheck} onClick={() => void run()}>
+        <Button size="sm" variant="ghost" className="st-snap-act" onClick={() => void run()}>
           Verify
         </Button>
       )}
       <Button
-        size="xs"
+        size="sm"
         variant="ghost"
-        icon={ArchiveRestore}
+        className="st-snap-act"
         onClick={async () => {
           try {
             onRestore(await api.snapshot.grant({ id: sn.id }));
@@ -428,7 +438,7 @@ function OtherWorkspaces() {
   };
   return (
     <>
-      <Row id="other-workspaces" label="Other workspaces on this computer" description="Restoring a backup adds one. Open switches to it; Ultranote restarts, and this one stays here." />
+      <Row id="other-workspaces" label="Other workspaces on this computer" description="Opening one restarts Ultranote. This one stays here." />
       {others.map((v) => (
         <Block key={v.dir} className="st-vault">
           <span className="st-vault-icon" aria-hidden>
@@ -441,9 +451,7 @@ function OtherWorkspaces() {
               {v.modifiedAt ? ` · last changed ${formatRelative(v.modifiedAt)}` : ""}
             </div>
           </div>
-          <Button size="sm" variant="secondary" onClick={() => setConfirm(v)}>
-            Open
-          </Button>
+          <Button onClick={() => setConfirm(v)}>Open</Button>
         </Block>
       ))}
       <AlertDialog
@@ -477,6 +485,16 @@ const JOB_LABEL: Record<string, string> = {
 };
 
 function Maintenance() {
+  const running = useJobs(useShallow(selectRunningJobs));
+  return (
+    <Fold id="maintenance" title="Maintenance" summary={running.length ? (JOB_LABEL[running[0].command] ?? "Working") : undefined}>
+      <MaintenanceRows />
+    </Fold>
+  );
+}
+
+/** Asks for the index only once the fold is open. */
+function MaintenanceRows() {
   const [index, setIndex] = useState<{ ready: boolean; docs: number; building: boolean } | null>(null);
   const reindex = useJob<void>();
   const running = useJobs(useShallow(selectRunningJobs));
@@ -493,9 +511,9 @@ function Maintenance() {
     }
   };
   return (
-    <Group title="Maintenance">
-      <Row id="search-index" label="Search index" description={index ? (index.ready ? `${index.docs.toLocaleString()} pages indexed. Rebuilt after each unlock.` : "Building…") : "Checking…"}>
-        <Button size="sm" variant="secondary" loading={reindex.state.phase === "running"} onClick={() => void rebuild()}>
+    <>
+      <Row id="search-index" label="Search index" description={index ? (index.ready ? `${index.docs.toLocaleString()} pages. Rebuild it if search misses something.` : "Building…") : "Checking…"}>
+        <Button loading={reindex.state.phase === "running"} onClick={() => void rebuild()}>
           Rebuild
         </Button>
       </Row>
@@ -504,7 +522,7 @@ function Maintenance() {
           <JobProgress state={reindex.state} title="Rebuilding the search index" doneTitle="Search index rebuilt" doneLabel="Search covers everything again." />
         </Block>
       ) : null}
-      <Row id="jobs" label="Background jobs" description={running.length ? undefined : "Nothing running. Imports, exports and backups show here while they run."} />
+      {running.length ? <Row id="jobs" label="Background jobs" /> : null}
       {running.map((j) => (
         <Block key={j.jobId} className="flex items-center gap-4">
           <div className="min-w-0 flex-1">
@@ -516,15 +534,13 @@ function Maintenance() {
               {j.label ?? "Working"} · started {formatRelative(j.startedAt)}
             </div>
           </div>
-          <Button size="xs" variant="ghost" onClick={() => void useJobs.getState().cancel(j.jobId).catch(() => undefined)}>
+          <Button size="sm" variant="ghost" onClick={() => void useJobs.getState().cancel(j.jobId).catch(() => undefined)}>
             Cancel
           </Button>
         </Block>
       ))}
-      <Row id="reset-layout" label="Reset window layout" description="Sidebar width, right panel and zoom go back to their defaults.">
+      <Row id="reset-layout" label="Reset window layout" description="Sidebar width, side panel and zoom.">
         <Button
-          size="sm"
-          variant="ghost"
           onClick={() => {
             const ui = useUi.getState();
             ui.setSidebarWidth(SIDEBAR_DEFAULT);
@@ -537,17 +553,21 @@ function Maintenance() {
           Reset
         </Button>
       </Row>
-    </Group>
+    </>
   );
 }
 
 // ───────────────────────────────────────────────────────────────────────────── dialogs
 
+/** Said to someone who chose no password for the app and is now shown one (newcomer: "I did not see what it protects"). */
+const BACKUP_PASSWORD_WHY = "A backup is a file that can end up anywhere, so a password locks it. You need it only to open a backup again, never to open Ultranote.";
+
 /** Unencrypted workspaces: the password automatic backups are sealed with. */
 type PasswordPurpose = "on" | "now" | "change";
 
 /**
- * The backup password of an unencrypted workspace. Turning automatic backups on sets it and turns them on; "Back up
+ * The backup password of an unencrypted workspace: one is made and shown, so going on is a single press and nobody has to
+ * invent it; "Type my own" is beside it. Turning automatic backups on sets it and turns them on; "Back up
  * now" sets it and asks, with a box ticked by default, whether to back up automatically too (never silently); Change
  * replaces it and leaves automatic backups as they are.
  */
@@ -569,13 +589,14 @@ function BackupPasswordDialog({ purpose, onClose, onSaved }: { purpose: Password
       setError(null);
     }
   }, [purpose]);
-  const ok = longEnough(pw) && pw === confirm;
+  const chosen = useNewPassword(pw, confirm);
   const turnOn = shown === "on" || (shown === "now" && automatic);
   const save = async () => {
-    if (!ok || busy) return;
+    if (!pw || busy) return;
     setBusy(true);
     setError(null);
     try {
+      if (!(await chosen.check())) return;
       useSecurityInfo.setState({ snapStatus: await api.snapshot.setBackupPassword({ password: pw, turnOn }) });
       setPw("");
       setConfirm("");
@@ -588,14 +609,14 @@ function BackupPasswordDialog({ purpose, onClose, onSaved }: { purpose: Password
   };
   const copy = {
     on: {
-      title: "Set a backup password",
-      description: "Your workspace isn’t encrypted, so automatic backups are sealed with this password instead. You’ll need it to restore one. Ultranote can’t recover it.",
-      action: "Save and turn on",
+      title: "Turn on automatic backups",
+      description: BACKUP_PASSWORD_WHY,
+      action: "Turn on",
     },
     now: {
-      title: "Set a backup password",
-      description: "Your workspace isn’t encrypted, so its backups are sealed with this password instead. You’ll need it to restore one. Ultranote can’t recover it.",
-      action: "Save and back up",
+      title: "Back up now",
+      description: BACKUP_PASSWORD_WHY,
+      action: "Back up now",
     },
     change: {
       title: "Change the backup password",
@@ -615,15 +636,26 @@ function BackupPasswordDialog({ purpose, onClose, onSaved }: { purpose: Password
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button variant="primary" icon={Lock} disabled={!ok} loading={busy} onClick={() => void save()}>
+          <Button variant="primary" disabled={!pw} loading={busy} onClick={() => void save()}>
             {copy.action}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3">
-        <PasswordField value={pw} onChange={setPw} label={shown === "change" ? "New backup password" : "Backup password"} size="lg" purpose="new" helper={`At least ${BACKUP_PASSWORD_MIN} characters.`} autoFocus />
-        <PasswordField value={confirm} onChange={setConfirm} label="Confirm" size="lg" purpose="new" error={confirm && confirm !== pw ? "Passwords don’t match" : undefined} onEnter={() => void save()} />
+        <NewPasswordFields
+          password={pw}
+          confirm={confirm}
+          onChange={(v) => {
+            if (v.password !== undefined) setPw(v.password);
+            if (v.confirm !== undefined) setConfirm(v.confirm);
+          }}
+          chosen={chosen}
+          onEnter={() => void save()}
+          label={shown === "change" ? "New backup password" : "Backup password"}
+          size="lg"
+          suggestFirst
+        />
         {shown === "now" ? (
           <Checkbox checked={automatic} onCheckedChange={setAutomatic} label="Also back up automatically" description="Every day and when you quit. You can turn it off any time." />
         ) : null}
@@ -659,10 +691,12 @@ function CreateBackupDialog({ open, onOpenChange, encrypted }: { open: boolean; 
   const done = job.state.phase === "done";
   // Rust refuses unprotected backup files of an unencrypted workspace, so a password is required there.
   const needsPw = !encrypted || usePw;
-  const ready = !needsPw || (longEnough(pw) && pw === confirm);
+  const ready = !needsPw || !!pw;
+  const chosen = useNewPassword(pw, confirm);
 
   const run = async () => {
     try {
+      if (needsPw && !(await chosen.check())) return;
       const g = await api.file.saveGrant({ purpose: "backup", suggestedName: `Ultranote Backup ${isoDay()}.empbackup`, filters: [{ name: "Ultranote backup", extensions: ["empbackup"] }] });
       if (!g) return;
       setFile(g.displayName);
@@ -714,12 +748,23 @@ function CreateBackupDialog({ open, onOpenChange, encrypted }: { open: boolean; 
               <Checkbox checked={usePw} onCheckedChange={setUsePw} label="Also add a separate password" description="Useful if someone you trust will restore it." />
             </>
           ) : (
-            <p className="st-hint">Your workspace isn’t encrypted, so the file is protected with a password you choose here.</p>
+            <p className="st-hint">A backup is a file that can end up anywhere, so a password locks it. You need it only to open the file again.</p>
           )}
           {needsPw ? (
             <div className="flex flex-col gap-3">
-              <PasswordField value={pw} onChange={setPw} label="Backup password" size="lg" purpose="new" helper={`At least ${BACKUP_PASSWORD_MIN} characters. Ultranote can’t recover it.`} />
-              <PasswordField value={confirm} onChange={setConfirm} label="Confirm" size="lg" purpose="new" error={confirm && confirm !== pw ? "Passwords don’t match" : undefined} />
+              <NewPasswordFields
+                password={pw}
+                confirm={confirm}
+                onChange={(v) => {
+                  if (v.password !== undefined) setPw(v.password);
+                  if (v.confirm !== undefined) setConfirm(v.confirm);
+                }}
+                chosen={chosen}
+                onEnter={() => void run()}
+                label="Backup password"
+                size="lg"
+                suggestFirst={!encrypted}
+              />
             </div>
           ) : null}
         </div>
@@ -728,7 +773,8 @@ function CreateBackupDialog({ open, onOpenChange, encrypted }: { open: boolean; 
   );
 }
 
-function RestoreDialog({ grant, onClose }: { grant: FileGrant | null; onClose: () => void }) {
+/** Also used by first run (`fresh`: there is no workspace yet) and by the screen of one that did not open (vault/OpenFailed). */
+export function RestoreDialog({ grant, onClose, fresh }: { grant: FileGrant | null; onClose: () => void; fresh?: boolean }) {
   const [mode, setMode] = useState<"password" | "recovery">("password");
   const [pw, setPw] = useState("");
   const [words, setWords] = useState("");
@@ -796,8 +842,8 @@ function RestoreDialog({ grant, onClose }: { grant: FileGrant | null; onClose: (
       onOpenChange={(o) => !o && !running && onClose()}
       dismissible={!running}
       size="md"
-      title="Restore from a backup"
-      description={done ? undefined : "Ultranote checks the backup, opens it with its password and restores it as a new workspace, then restarts into it. This one isn’t changed: switch back to it any time in Backups & data."}
+      title={fresh ? "Open a backup" : "Restore from a backup"}
+      description={done ? undefined : fresh ? "Everything in it comes back, on this computer. Ultranote then restarts and opens it." : "It opens as a new workspace, and Ultranote restarts into it. This one isn’t changed: switch back any time in Backups & data."}
       footer={
         done ? (
           <Button variant="primary" onClick={() => void openRestored()}>
@@ -851,10 +897,17 @@ function RestoreDialog({ grant, onClose }: { grant: FileGrant | null; onClose: (
   );
 }
 
+/** "75 pages, 6 databases with 412 rows, 4 files and 12 events": what an export holds, so a gap is seen at once. */
+function exportedWords(n: ExportEverythingResult["counts"]): string {
+  const some = (count: number, one: string, many = `${one}s`) => (count ? `${count.toLocaleString()} ${count === 1 ? one : many}` : "");
+  const list = [some(n.pages, "page"), n.databases ? `${some(n.databases, "database")} with ${some(n.rows, "row") || "no rows"}` : "", some(n.spreadsheets, "spreadsheet"), some(n.files, "file"), some(n.events, "calendar event")].filter(Boolean);
+  return list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : (list[0] ?? "nothing yet");
+}
+
 function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boolean; onOpenChange: (o: boolean) => void; encrypted: boolean }) {
   const byId = useTree((s) => s.byId);
   const [ack, setAck] = useState(false);
-  const job = useJob<{ bytes: number }>();
+  const job = useJob<ExportEverythingResult>();
   const [file, setFile] = useState<string | null>(null);
   useEffect(() => {
     if (open) {
@@ -880,7 +933,7 @@ function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boole
       // The password comes first, then the folder (docs-x-encexport). Rust checks the 5-minute window before it takes
       // the grant, so a window that runs out while the save dialog is open asks again and keeps the folder chosen.
       if (!(await ensureReauth("export everything"))) return;
-      // Rust writes a new folder with this name (Markdown, CSV, Excel and calendar files plus a checksum list).
+      // Rust writes a new folder with this name (Markdown, CSV, Excel and calendar files plus a list that counts them).
       const g = await api.file.saveGrant({ purpose: "export", suggestedName: `Ultranote Export ${isoDay()}`, filters: [] });
       if (!g) return;
       setFile(g.displayName);
@@ -896,7 +949,7 @@ function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boole
       dismissible={!running}
       size="md"
       title="Export everything"
-      description={done ? undefined : `${pages} ${pages === 1 ? "page" : "pages"}, ${dbs} ${dbs === 1 ? "database" : "databases"} and ${sheets} ${sheets === 1 ? "spreadsheet" : "spreadsheets"} as Markdown, CSV, Excel and calendar files in a new folder, with a checksum for each file.`}
+      description={done ? undefined : `${pages} ${pages === 1 ? "page" : "pages"}, ${dbs} ${dbs === 1 ? "database" : "databases"} and ${sheets} ${sheets === 1 ? "spreadsheet" : "spreadsheets"} as Markdown, CSV, Excel and calendar files in a new folder, with every attached file.`}
       footer={
         done ? (
           <Button variant="primary" onClick={() => onOpenChange(false)}>
@@ -915,7 +968,10 @@ function ExportEverythingDialog({ open, onOpenChange, encrypted }: { open: boole
       }
     >
       {running || done ? (
-        <JobProgress state={job.state} title={file ?? "Export"} onCancel={job.cancel} doneLabel={job.state.result ? `Saved ${formatBytes(job.state.result.bytes)}` : "Saved"} />
+        <div className="flex flex-col gap-3">
+          <JobProgress state={job.state} title={file ?? "Export"} onCancel={job.cancel} doneLabel={job.state.result ? `Saved ${formatBytes(job.state.result.bytes)}` : "Saved"} />
+          {job.state.result ? <p className="st-hint">{`In it: ${exportedWords(job.state.result.counts)}.`}</p> : null}
+        </div>
       ) : encrypted ? (
         <Checkbox checked={ack} onCheckedChange={setAck} label="I understand the export isn’t encrypted" description="Anyone with the folder can read it. You’ll confirm your password." />
       ) : (

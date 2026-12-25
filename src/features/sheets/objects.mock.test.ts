@@ -307,7 +307,7 @@ describe('Spreadsheet Studio Loan charts (mock = desktop, review r2 #3)', () => 
     };
     // Nothing under the charts.
     for (let r = 6; r <= 21; r++) for (let c = 0; c <= 6; c++) expect(at(r, c)).toBe('');
-    expect([at(22, 0), at(22, 3), at(22, 6), at(23, 0), at(23, 3)]).toEqual(['Period', 'Balance', 'Balance with extra', '1', '249,774.00']);
+    expect([at(22, 0), at(22, 3), at(22, 6), at(23, 0), at(23, 3)]).toEqual(['Period', 'Balance', 'Balance with extra', '1', '$249,774.00']);
     expect(at(3, 1)).toBe('360');
     // Both charts fit in about 1,000 px of columns (A-G), so they show at 1440 px.
     const widths = new Map(range.colWidths);
@@ -379,5 +379,19 @@ describe('sheet objects in xlsx (mock)', () => {
     expect(sheet).toContain('<autoFilter ref="A1:C4"><filterColumn colId="0"><filters><filter val="Jan"/><filter val="Mar"/></filters></filterColumn></autoFilter>');
     expect(sheet).toMatch(/<row r="3"[^>]* hidden="1">/);
     expect(sheet).toContain('<drawing r:id="rId1"/>');
+  });
+});
+
+describe('a suggested chart leaves the totals out (mock = desktop)', () => {
+  it('by their headings, and by adding up what is before them', async () => {
+    const { api, backend } = await mockApi();
+    const wb = await api.sheet.workbookCreate({ workspaceId: backend.ctx.workspaceId(), parentId: null, title: 'Totals' });
+    const sheetId = wb.sheets[0].id;
+    const put = (rows: string[][], at: number) => api.sheet.setCells({ sheetId, visible: { r0: 0, c0: 0, r1: 20, c1: 8 }, edits: rows.flatMap((r, i) => r.map((input, c) => ({ row: at + i, col: c, input }))) });
+    await put([['Category', 'Jan', 'Feb', 'Total', '% of budget'], ['Rent', '10', '11', '21', '1'], ['Food', '5', '6', '11', '1'], ['Total spent', '15', '17', '32', '1']], 0);
+    const cell = (r: number, c: number) => ({ r0: r, c0: c, r1: r, c1: c });
+    expect((await api.sheet.chartSuggest({ sheetId, rect: cell(1, 1) })).range).toBe('A1:C3');
+    await put([['EXPENSES'], ['Rent', '100', '90', '95', '=SUM(C9:D9)', '=E9/2'], ['Food', '50', '40', '60', '=SUM(C10:D10)', '=E10/2'], ['Fun', '20', '5', '9', '=SUM(C11:D11)', '=E11/2']], 7);
+    expect((await api.sheet.chartSuggest({ sheetId, rect: cell(9, 2) })).range).toBe('A9:D11');
   });
 });

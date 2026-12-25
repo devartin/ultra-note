@@ -101,7 +101,8 @@ describe('steps read the desktop manifests whatever their key order', () => {
       ['portfolio', 'market', 'provider'],
       ['portfolio', 'risk', null],
       ['tax-organizer', 'household', 'filingStatus'],
-      ['life-os', 'hours', null],
+      ['habits', 'grace', null],
+      ['spreadsheet-studio', 'intent', null],
     ];
     for (const [app, id, key] of want) expect(`${app}/${id}: ${choiceKey(step(app, id))}`).toBe(`${app}/${id}: ${key}`);
   });
@@ -257,7 +258,7 @@ describe('reminder times are local', () => {
     const money = await at('money-hq', {});
     expect(money).toContain('Time for your 10-minute money check-in @ 12/6 10:00');
     const tax = await at('tax-organizer', {});
-    expect(tax).toContain('Employers furnish Form W-2 in 14 days @ 1/17 9:00');
+    expect(tax).toContain('Your wage statement (W-2) from your employer is due in 14 days @ 1/17 9:00');
     expect(tax).toContain('Federal return due in 3 days @ 4/12 9:00');
     const habits = await at('habits', { pick: [{ name: 'Walk', type: 'build', twoMinute: 'Shoes on', reminder: '07:30' }] });
     expect(habits).toContain('Walk: Shoes on @ 12/3 7:30');

@@ -1,0 +1,215 @@
+/* A spreadsheet on the iPhone (LOOK.md §6, Tables): lines at the strength of a table's, the chosen cell 1.5 px in the accent. */
+
+/* The grid scrolls both ways by itself, so the screen around it does not. */
+.ph-screen:has(.ph-sheet-grid) > .ph-scroll {
+  overflow: hidden;
+}
+.ph-screen:has(.ph-sheet-grid) .ph-content {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+}
+.ph-sheet-grid {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  border-top: 1px solid var(--line);
+  color: var(--text-primary);
+  font-size: calc(14px * min(var(--type-scale), 1.4));
+  font-variant-numeric: tabular-nums;
+}
+.ph-sheet-all {
+  position: relative;
+}
+.ph-sheet-pane,
+.ph-sheet-letters,
+.ph-sheet-numbers {
+  position: absolute;
+}
+.ph-sheet-top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg-canvas);
+}
+.ph-sheet-corner {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-canvas);
+}
+.ph-sheet-side {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--bg-canvas);
+}
+/* Where the frozen part ends. */
+.ph-sheet-side[data-edge],
+.ph-sheet-corner[data-edge] {
+  box-sizing: content-box;
+  border-right: 1px solid var(--border-strong);
+}
+.ph-sheet-pane[data-edge] {
+  box-sizing: content-box;
+  border-bottom: 1px solid var(--border-strong);
+}
+:is(.ph-sheet-letters, .ph-sheet-numbers) > span {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  color: var(--text-tertiary);
+  font-size: calc(12px * min(var(--type-scale), 1.3));
+}
+:is(.ph-sheet-letters, .ph-sheet-numbers) > span[data-on] {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.ph-sheet-c {
+  position: absolute;
+  display: flex;
+  align-items: flex-end;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.ph-sheet-c > span {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  overflow: hidden;
+  max-height: 100%;
+  padding: 6px 8px;
+  line-height: calc(18 / 14);
+  white-space: pre;
+  pointer-events: none;
+}
+.ph-sheet-c[data-k="1"] > span {
+  text-align: end;
+}
+.ph-sheet-c:is([data-k="3"], [data-k="4"]) > span {
+  text-align: center;
+}
+.ph-sheet-c[data-k="4"] > span {
+  color: var(--late-text);
+}
+.ph-sheet-c[data-input] {
+  background: var(--accent-soft, var(--state-hover));
+}
+.ph-sheet-c[data-on] {
+  z-index: 2;
+  outline: 1.5px solid var(--accent-solid);
+  outline-offset: -1.5px;
+}
+
+/* ── below the grid: which sheet, and all of the chosen cell ── */
+.ph-footer:has(> .ph-sheet-bar) {
+  padding-top: 6px;
+  padding-inline: 12px;
+  background: var(--bg-window);
+}
+.ph-sheet-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+}
+.ph-sheet-name {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 60%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  font-size: calc(15px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+}
+.ph-sheet-name:not(:only-child) {
+  max-width: 34%;
+}
+.ph-sheet-name:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+.ph-sheet-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-sheet-name > svg {
+  flex: none;
+  color: var(--icon);
+}
+.ph-sheet-cell,
+.ph-sheet-edit {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-field, var(--bg-well));
+  box-shadow: var(--edge-field);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: start;
+}
+.ph-sheet-edit:focus-within {
+  box-shadow: var(--edge-focus);
+}
+:is(.ph-sheet-cell, .ph-sheet-edit) > span:first-child {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: calc(13px * min(var(--type-scale), 1.2));
+  font-variant-numeric: tabular-nums;
+}
+.ph-sheet-cell > span:last-child {
+  flex: 1;
+  min-width: 0;
+}
+.ph-sheet-cell b,
+.ph-sheet-cell b + span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-sheet-cell b {
+  font-size: calc(16px * min(var(--type-scale), 1.3));
+  font-weight: 500;
+  line-height: calc(21 / 16);
+}
+.ph-sheet-cell b[data-empty] {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.ph-sheet-cell b + span {
+  color: var(--text-tertiary);
+  font-size: calc(13px * min(var(--type-scale), 1.2));
+  line-height: calc(17 / 13);
+}
+.ph-sheet-edit > input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: max(16px, calc(16px * var(--type-scale)));
+}

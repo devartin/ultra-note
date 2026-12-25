@@ -271,6 +271,53 @@ impl Sheet {
     }
 }
 
+/// The rows a filter hides, as ascending inclusive runs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HiddenRows(Vec<(u32, u32)>);
+
+impl HiddenRows {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn contains(&self, r: u32) -> bool {
+        let i = self.0.partition_point(|run| run.1 < r);
+        self.0.get(i).is_some_and(|run| run.0 <= r)
+    }
+
+    /// Hidden rows between `r0` and `r1` (inclusive).
+    pub(crate) fn count(&self, r0: u32, r1: u32) -> u32 {
+        let from = self.0.partition_point(|run| run.1 < r0);
+        self.0[from..]
+            .iter()
+            .take_while(|run| run.0 <= r1)
+            .map(|run| run.1.min(r1) - run.0.max(r0) + 1)
+            .sum()
+    }
+
+    /// The runs of rows between `r0` and `r1` (inclusive) that show.
+    pub(crate) fn gaps(&self, r0: u32, r1: u32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let mut next = r0;
+        for &(a, b) in &self.0 {
+            if b < next {
+                continue;
+            }
+            if a > r1 {
+                break;
+            }
+            if a > next {
+                out.push((next, a - 1));
+            }
+            next = b + 1;
+        }
+        if next <= r1 {
+            out.push((next, r1));
+        }
+        out
+    }
+}
+
 /// Where a chart without an anchor goes: right of the used area, one below the other, below the frozen rows and
 /// right of the frozen columns (a chart starting in a frozen pane stays put while the sheet scrolls under it).
 fn default_anchor(s: &Sheet, slot: u32) -> Rect {
@@ -532,8 +579,56 @@ impl Workbook {
         Ok(data)
     }
 
-    /// A chart for a selection: a single cell grows to the block of filled cells around it; the type is a line for
-    /// dates or many points, else bars; one series names the chart.
+    /// A table without the totals at its right and lower edges: next to the months they add up, a total is one spike
+    /// that flattens everything else. They go by their heading, or by adding up the columns before them (a block under
+    /// a section title such as "EXPENSES" has no headings of its own; the title goes too). Mirrored in
+    /// src/features/sheets/engine/objects.ts (`withoutTotals`).
+    fn without_totals(&self, sheet: SheetId, s: &Sheet, mut rect: Rect) -> Rect {
+        let text = |r: u32, c: u32| self.display(sheet, r, c);
+        let num = |r: u32, c: u32| match s.value_at(r, c) {
+            Value::Number(n) => Some(n),
+            _ => None,
+        };
+        let title = |r: u32| {
+            (rect.c0..=rect.c1).all(|c| num(r, c).is_none())
+                && (rect.c0..=rect.c1).filter(|c| s.filled(r, *c)).count() <= 1
+        };
+        let mut top = rect.r0;
+        while rect.r1 > top + 1 && title(top) {
+            top += 1;
+        }
+        rect.r0 = top;
+        let last = rect.r1.min(rect.r0 + 200);
+        // Whether column `c` adds up the columns from `from` to it, in nearly every row.
+        let adds_up = |c: u32, from: u32| {
+            let (mut rows, mut hits) = (0u32, 0u32);
+            for r in rect.r0..=last {
+                let Some(v) = num(r, c) else { continue };
+                let sum: f64 = (from..c).filter_map(|x| num(r, x)).sum();
+                rows += 1;
+                hits += u32::from(v != 0.0 && (v - sum).abs() < 0.005);
+            }
+            rows >= 2 && hits * 5 >= rows * 4
+        };
+        if rect.c1 - rect.c0 <= 64 {
+            let first = rect.c0 + 1;
+            let total = (first + 2..=rect.c1)
+                .find(|&c| adds_up(c, first) || (c >= first + 3 && adds_up(c, first + 1)));
+            if let Some(c) = total {
+                rect.c1 = c - 1;
+            }
+        }
+        while rect.c1 > rect.c0 + 1 && is_total(&text(rect.r0, rect.c1)) {
+            rect.c1 -= 1;
+        }
+        while rect.r1 > rect.r0 + 2 && is_total(&text(rect.r1, rect.c0)) {
+            rect.r1 -= 1;
+        }
+        rect
+    }
+
+    /// A chart for a selection: a single cell grows to the block of filled cells around it (its totals left out); the
+    /// type is a line for dates or many points, else bars; one series names the chart and needs no legend.
     pub fn suggest_chart(&self, sheet: SheetId, rect: Rect) -> Result<SheetChartSpec, SheetError> {
         let s = self
             .sheet(sheet)
@@ -542,7 +637,7 @@ impl Workbook {
             return Err(invalid("invalid rectangle"));
         }
         let rect = if rect.r0 == rect.r1 && rect.c0 == rect.c1 {
-            current_region(s, rect.r0, rect.c0)
+            self.without_totals(sheet, s, current_region(s, rect.r0, rect.c0))
         } else {
             rect
         };
@@ -573,7 +668,11 @@ impl Workbook {
             series_in: Some(series_in),
             headers: Some(headers),
             labels: Some(labels),
-            legend: Some(LegendPos::Bottom),
+            legend: Some(if data.series.len() == 1 {
+                LegendPos::None
+            } else {
+                LegendPos::Bottom
+            }),
             stacked: false,
         })
     }
@@ -676,6 +775,14 @@ impl Workbook {
             return Vec::new();
         };
         self.hidden_between(s, 0, u32::MAX)
+    }
+
+    /// The rows of a sheet its filter hides. What a person does to a selection leaves them out.
+    pub(crate) fn hidden_rows(&self, s: &Sheet) -> HiddenRows {
+        if s.filter.as_ref().is_none_or(|f| f.cols.is_empty()) {
+            return HiddenRows::default();
+        }
+        HiddenRows(self.hidden_between(s, 0, u32::MAX))
     }
 
     /// Rows between `from` and `to` (inclusive) the filter hides, as inclusive runs.
@@ -860,17 +967,23 @@ impl Workbook {
             .spec
             .labels
             .unwrap_or_else(|| grid.detect_labels(self, s, o, headers));
-        let (h, l) = (u32::from(headers), u32::from(labels));
+        let h = u32::from(headers);
         let cap = MAX_CHART_POINTS as u32;
         let mut series = Vec::new();
+        // The same lines as on screen: columns of words are left out.
+        let drawn: Vec<u32> = grid
+            .series_lines(o, usize::from(headers), usize::from(labels))
+            .into_iter()
+            .take(MAX_SERIES)
+            .map(|j| j as u32)
+            .collect();
         let categories = match o {
             SeriesIn::Cols => {
                 let (p0, p1) = (rect.r0 + h, part.r1.min(rect.r0 + h + cap - 1));
                 if p0 > p1 {
                     return None;
                 }
-                let last = part.c1.min(rect.c0 + l + MAX_SERIES as u32 - 1);
-                for c in rect.c0 + l..=last {
+                for c in drawn.iter().map(|j| rect.c0 + j).filter(|c| *c <= part.c1) {
                     series.push((headers.then_some((rect.r0, c)), Rect::new(p0, c, p1, c)));
                 }
                 labels.then(|| Rect::new(p0, rect.c0, p1, rect.c0))
@@ -880,8 +993,7 @@ impl Workbook {
                 if p0 > p1 {
                     return None;
                 }
-                let last = part.r1.min(rect.r0 + l + MAX_SERIES as u32 - 1);
-                for r in rect.r0 + l..=last {
+                for r in drawn.iter().map(|j| rect.r0 + j).filter(|r| *r <= part.r1) {
                     series.push((headers.then_some((r, rect.c0)), Rect::new(r, p0, r, p1)));
                 }
                 labels.then(|| Rect::new(rect.r0, p0, rect.r0, p1))
@@ -889,6 +1001,18 @@ impl Workbook {
         };
         (!series.is_empty()).then_some(ChartLayout { categories, series })
     }
+}
+
+/// A heading or label that names a total, an average or a share of the numbers beside it.
+fn is_total(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    let word = t.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+    matches!(
+        word,
+        "total" | "totals" | "subtotal" | "sum" | "avg" | "average" | "mean"
+    ) || t.starts_with("grand total")
+        || t.starts_with('%')
+        || t.ends_with('%')
 }
 
 /// Excel's "current region": the rectangle of filled cells connected to `(r, c)` (diagonals included). Each pass
@@ -1031,12 +1155,42 @@ impl ChartGrid {
     }
 
     /// Excel's rule: more rows than columns → series in columns.
+    /// Columns of words (a "Group" column beside the numbers) don't count.
     fn default_orientation(&self) -> SeriesIn {
-        if self.cols() > self.rows() {
+        let words = (1..self.cols())
+            .filter(|&j| self.is_words(SeriesIn::Cols, j, 1))
+            .count();
+        if self.cols() - words > self.rows() {
             SeriesIn::Rows
         } else {
             SeriesIn::Cols
         }
+    }
+
+    /// A line that holds words and not one number past its first `start` points: nothing to draw.
+    fn is_words(&self, o: SeriesIn, j: usize, start: usize) -> bool {
+        let (n, _) = self.dims(o);
+        let mut text = false;
+        for i in start..n {
+            match self.at(o, i, j) {
+                Value::Number(_) => return false,
+                Value::Text(t) if !t.is_empty() => text = true,
+                _ => {}
+            }
+        }
+        text
+    }
+
+    /// The lines drawn as series, after the labels: columns of words are left out, unless there is nothing else.
+    fn series_lines(&self, o: SeriesIn, start: usize, first: usize) -> Vec<usize> {
+        let (n, m) = self.dims(o);
+        let kept: Vec<usize> = (first..m)
+            .filter(|&j| !self.is_words(o, j, start))
+            .collect();
+        let numbers = kept
+            .iter()
+            .any(|&j| (start..n).any(|i| matches!(self.at(o, i, j), Value::Number(_))));
+        if numbers { kept } else { (first..m).collect() }
     }
 
     /// The first line names the series: no numbers in it, some text, and numbers below.
@@ -1124,18 +1278,19 @@ impl ChartGrid {
         {
             end -= 1;
         }
-        let series_end = m.min(first_series + MAX_SERIES);
-        if m > series_end {
+        let mut lines = self.series_lines(o, start, first_series);
+        if lines.len() > MAX_SERIES {
+            lines.truncate(MAX_SERIES);
             out.truncated = true;
         }
-        for j in first_series..series_end {
+        for &j in &lines {
             let name = if headers {
                 display(0, j)
             } else {
                 String::new()
             };
             let name = if name.is_empty() {
-                format!("Series {}", j - first_series + 1)
+                format!("Series {}", out.series.len() + 1)
             } else {
                 name
             };
@@ -1170,7 +1325,7 @@ impl ChartGrid {
             }
         }
         out.num_fmt = (start..end)
-            .flat_map(|i| (first_series..series_end).map(move |j| (i, j)))
+            .flat_map(|i| lines.iter().map(move |&j| (i, j)))
             .find(|&(i, j)| matches!(self.at(o, i, j), Value::Number(_)))
             .and_then(|(i, j)| {
                 let (r, c) = self.pos(o, i, j);

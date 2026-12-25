@@ -5,6 +5,9 @@
  * can also be dropped on the Favorites section (adds a favourite). Auto-scrolls near the edges and expands a
  * collapsed row after 600ms.
  *
+ * Favorites lists the pages that left their own section (sectionView.ts), so its rows take a drop too: the middle of a
+ * row that can hold pages puts the page inside it, everywhere else adds a favourite.
+ *
  * Sections list top-level pages by kind (tree.ts `rootSectionOf`), so a drop that would put a page at the top level
  * is only offered in the section where it would then appear; elsewhere the edge zones of a row that can hold pages
  * nest instead (dropping a page on a project in Projects moves it under that project). App hubs are leaves.
@@ -48,7 +51,10 @@ function isInside(byId: Map<Id, PageMeta>, candidate: Id, ancestor: Id): boolean
   return false;
 }
 
-export function useTreeDrag(scrollEl: () => HTMLElement | null, getApps: () => AppIndex) {
+/** `onOrdered`: a page was put in a place of its own at the top level of `section`. */
+export function useTreeDrag(scrollEl: () => HTMLElement | null, getApps: () => AppIndex, onOrdered?: (section: SidebarSection) => void) {
+  const ordered = useRef(onOrdered);
+  ordered.current = onOrdered;
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const pending = useRef<{ id: Id; x: number; y: number; pointerId: number } | null>(null);
@@ -67,11 +73,25 @@ export function useTreeDrag(scrollEl: () => HTMLElement | null, getApps: () => A
       const none = { target: null, favorites: false };
       const el = document.elementFromPoint(x, y) as HTMLElement | null;
       if (!el) return none;
-      if (el.closest("[data-drop-favorites]")) return { target: null, favorites: true };
       const tree = useTree.getState();
       const dragged = tree.byId.get(draggedId);
       if (!dragged) return none;
       const apps = getApps();
+      const holdsPages = (id: Id) => {
+        const m = tree.byId.get(id);
+        return !!m && !apps.hubs.has(id) && (m.kind === "doc" || m.kind === "dashboard");
+      };
+      // Pages open under a favourite are tree rows of their own (below); the rest of Favorites is one target.
+      if (!el.closest("[data-tree-row]") && el.closest("[data-drop-favorites]")) {
+        const fav = el.closest<HTMLElement>("[data-fav-id]");
+        const favId = fav?.dataset.favId as Id | undefined;
+        if (fav && favId && favId !== draggedId && holdsPages(favId) && !isInside(tree.byId, favId, draggedId)) {
+          const r = fav.getBoundingClientRect();
+          const rel = (y - r.top) / r.height;
+          if (rel > 0.25 && rel < 0.75) return { target: { id: favId, zone: "inside", depth: 0 }, favorites: false };
+        }
+        return { target: null, favorites: true };
+      }
       // Where the dragged page would list if it ended up at the top level.
       const home = rootSectionOf({ ...dragged, parentId: null }, apps);
       const row = el.closest<HTMLElement>("[data-tree-row]");
@@ -89,8 +109,7 @@ export function useTreeDrag(scrollEl: () => HTMLElement | null, getApps: () => A
       if (!id || id === draggedId || isInside(tree.byId, id, draggedId)) return none;
       const r = row.getBoundingClientRect();
       const rel = (y - r.top) / r.height;
-      const meta = tree.byId.get(id);
-      const canNest = !!meta && !apps.hubs.has(id) && (meta.kind === "doc" || meta.kind === "dashboard");
+      const canNest = holdsPages(id);
       let zone: DropZone = rel < 0.28 ? "before" : rel > 0.72 ? "after" : "inside";
       if (zone === "inside" && !canNest) zone = rel < 0.5 ? "before" : "after";
       // A top-level drop only where the page would then list; otherwise nest into the row, or nothing.
@@ -154,6 +173,7 @@ export function useTreeDrag(scrollEl: () => HTMLElement | null, getApps: () => A
     }
     const target = tree.byId.get(t.id);
     if (!target) return;
+    if (t.zone !== "inside" && t.depth === 0 && t.section) ordered.current?.(t.section);
     if (t.zone === "inside") void tree.move(d.id, t.id);
     else if (t.zone === "before") void tree.move(d.id, target.parentId, { beforeId: t.id });
     else void tree.move(d.id, target.parentId, { afterId: t.id });

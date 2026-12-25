@@ -728,6 +728,8 @@ impl Store {
             integrity: IntegrityState::Unchecked,
             reauth_valid_until: None,
             lock_triggers: None,
+            open_error: None,
+            key_replaced: false,
         }
     }
 
@@ -1007,6 +1009,8 @@ impl Store {
                 .and_then(|s| *s.reauth_until.lock())
                 .filter(|t| *t > now),
             lock_triggers: None,
+            open_error: None,
+            key_replaced: false,
         })
     }
 
@@ -1131,6 +1135,77 @@ impl Store {
             .load(&self.inner.vault_id)?
             .ok_or(StoreError::NotFound("device key"))?;
         let dek = slot.unwrap_device(&self.inner.vault_id, &dk)?;
+        self.complete_unlock(dek, SecurityEvent::UnlockOk, false)
+    }
+
+    /// Opens an unencrypted vault whose device key is gone (a reset keychain, the data folder copied to another
+    /// computer, a phone backup restored to another phone). There was never a password, and pages, rows and files are
+    /// stored readable, so the owner must get back in: the vault gets a new key.
+    ///
+    /// What only the lost key could read goes: saved API keys, sign-ins and secret cells ([`TableTag::Secrets`]).
+    /// Internal kv entries are filed under names made with that key; those with a single possible meaning are filed
+    /// again, the rest are caches or can be set again (see [`rekey_kv`]). A copy of the database is written to
+    /// `backups/` first.
+    ///
+    /// Refuses (`UNSUPPORTED`) an encrypted vault, whatever its plaintext flag says, and (`INTEGRITY`) one that holds
+    /// sealed records besides secrets: those would be lost for good.
+    ///
+    /// [`TableTag::Secrets`]: emp_crypto::TableTag::Secrets
+    pub fn recover_device_key(&self) -> Result<VaultStatus> {
+        let _g = self.inner.keyops.lock();
+        if self.is_unlocked() {
+            return self.status();
+        }
+        let slots = self.slots()?;
+        if self.is_encrypted()?
+            || slots.is_empty()
+            || slots.iter().any(|s| s.kind() != KeyslotKind::Device)
+        {
+            return Err(StoreError::Unsupported(
+                "this vault is encrypted; use the password",
+            ));
+        }
+        if self.rows_pending_reencryption(false)? > 0 {
+            return Err(StoreError::Integrity(
+                "the vault holds encrypted records its key cannot open any more".into(),
+            ));
+        }
+        let vid = self.inner.vault_id;
+        let now = self.now();
+        let dir = self.inner.paths.backups();
+        create_private_dir(&dir)?;
+        let copy = dir.join(format!("before-new-key-{now}.sqlite"));
+        let copy_name = copy
+            .to_str()
+            .ok_or_else(|| StoreError::Internal("non UTF-8 backup path".into()))?
+            .to_owned();
+        self.inner.writer.run(move |c| {
+            c.execute("VACUUM INTO ?1", [copy_name])?;
+            Ok(())
+        })?;
+        restrict_file(&copy)?;
+
+        let dek = Dek::generate(1)?;
+        let dk = DeviceKey::generate()?;
+        let slot = Keyslot::wrap_device(&vid, next_slot_id(&slots), &dek, &dk, now)?;
+        let keys = Arc::new(VaultKeys::derive(&dek, &vid)?);
+        // Before the commit: a key without a vault that uses it does no harm, the other way round would lock again.
+        self.inner.opts.device_keys.save(&vid, &dk)?;
+        self.inner
+            .writer
+            .tracker()
+            .set_keys(Some(Arc::clone(&keys)));
+        self.write_full(move |tx| {
+            tx.execute("DELETE FROM secrets", [])?;
+            tx.execute("DELETE FROM keyslots", [])?;
+            insert_keyslot(tx, &slot)?;
+            let codec = Codec::new(Arc::clone(&keys), false);
+            crate::repo::sync_links::rekey(tx, &codec)?;
+            crate::repo::kv::rekey(tx, &codec)?;
+            manifest::reseal(tx, &keys)?;
+            manifest::write_header_mac(tx, &keys)?;
+            log_event(tx, now, SecurityEvent::Reseal)
+        })?;
         self.complete_unlock(dek, SecurityEvent::UnlockOk, false)
     }
 

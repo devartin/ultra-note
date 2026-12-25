@@ -1,30 +1,34 @@
 /**
- * Quarterly estimated payments (§15.6): safe harbor / 90% of this year / even split, a four-period timeline with
- * due dates and status as ruled rows, and recording a payment into the Estimated payments database.
+ * Payments (§15.6, calm plan E3): what do I pay next, and by when? One figure, the four quarters, and, closed, how the
+ * amount is worked out (last year's tax, 90% of this year's, or an even split). It opens by itself while last year's
+ * figures are missing. Ultranote never pays: a payment made at the IRS is recorded here.
  */
-import { CalendarCheck, Check, Clock, Info } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/backend";
-import type { QuarterlyPlan as Plan } from "@/backend/types";
-import { Badge } from "@/ui/Badge";
+import type { Id, QuarterlyPlan as Plan } from "@/backend/types";
+import { navigate } from "@/app/router";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Input } from "@/ui/Input";
 import { MoneyField } from "@/ui/MoneyField";
+import { Section } from "@/ui/Section";
 import { Segmented } from "@/ui/Segmented";
+import { Select } from "@/ui/Select";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
-import { daysBetween, dayLabel, num, todayIso } from "../finance/shared/format";
+import { dayLabel, num, plural, todayIso } from "../finance/shared/format";
+import { Fold } from "../finance/shared/Fold";
 import { useAsync } from "../finance/shared/hooks";
-import { Section } from "../finance/shared/ui";
+import { Quiet } from "../finance/shared/ui";
 import { dueAtFilingText, taxMoney, useTax } from "./data";
+import { filingDeadline } from "./model";
 import { noPaymentNeeded, safeHarbourKnown } from "../finance/shared/definitions";
 import { checklistEvent } from "../finance/shared/checklist";
 
 const METHODS = [
-  { value: "safe_harbor", label: "Safe harbor", help: "Pay 100% of last year’s tax (110% above $150k AGI). No underpayment penalty even if this year is higher." },
-  { value: "current_90", label: "90% of this year", help: "Pay 90% of this year’s estimated tax. Lower if income fell, but relies on the estimate." },
-  { value: "even_split", label: "Even split", help: "Spread the estimated balance due evenly over the remaining periods." },
+  { value: "safe_harbor", label: "Match last year’s tax", say: "matches last year’s tax", help: "Pay as much as last year’s tax (110% of it with an income above $150,000). Then there is no underpayment penalty, even if this year comes out higher. Tax people call it the safe harbor." },
+  { value: "current_90", label: "90% of this year’s", say: "90% of this year’s tax", help: "Pay 90% of this year’s estimated tax. Less if your income fell, but only as good as the estimate." },
+  { value: "even_split", label: "Even split", say: "split evenly", help: "Spread what the estimate says is due evenly over the payments that are left." },
 ] as const;
 
 export function useQuarterly() {
@@ -35,136 +39,179 @@ export function useQuarterly() {
   // backends allocate by date, and the IRS applies a late payment to the earliest unpaid installment).
   const paid = tx.payments.filter((x) => x.paidOn && x.amount).map((x) => ({ date: x.due && x.paidOn! > x.due ? x.due : x.paidOn!, amount: x.amount.toFixed(2) }));
   return useAsync(
-    () => (p && est ? api.tax.quarterlyPlan({ packId: p.packId, year: p.year, method: p.method, estimate: est, priorYearTax: p.priorYearTax, priorYearAgi: p.priorYearAgi, paid }) : Promise.resolve(null as Plan | null)),
-    [p?.method, p?.priorYearTax, p?.priorYearAgi, JSON.stringify(est?.totalTax), JSON.stringify(paid)],
+    () => (p && est ? api.tax.quarterlyPlan({ packId: tx.pack?.id ?? p.packId, year: p.year, method: p.method, estimate: est, priorYearTax: p.priorYearTax, priorYearAgi: p.priorYearAgi, paid }) : Promise.resolve(null as Plan | null)),
+    [tx.pack?.id, p?.year, p?.method, p?.priorYearTax, p?.priorYearAgi, est?.totalTax, est?.balance, est?.withheld, JSON.stringify(paid)],
   );
 }
 
-export default function QuarterlyPlan() {
+export default function QuarterlyPlan({ instanceId, onEstimator, recording, onRecorded }: { instanceId: Id; onEstimator?: () => void; recording: boolean; onRecorded: () => void }) {
   const tx = useTax();
-  const { whole: fmtWhole } = taxMoney(tx.currency);
+  const { whole } = taxMoney(tx.currency);
   const p = tx.profile;
   const plan = useQuarterly();
-  const [recording, setRecording] = useState<{ period: string; suggested: string; due: string } | null>(null);
+  const [forQuarter, setForQuarter] = useState<string | null>(null);
   // Looking at the plan is the "Review quarterly plan" step.
-  const planReady = !!plan.data;
+  const planReady = !!plan.data && tx.hasIncome;
   useEffect(() => {
     if (planReady) checklistEvent("tax.quarterly_reviewed");
   }, [planReady]);
   if (!p) return <Skeleton height={360} radius={10} />;
   const method = METHODS.find((x) => x.value === p.method) ?? METHODS[0];
-  const next = plan.data?.due.find((d) => d.status !== "paid" && d.date >= todayIso());
+  const today = todayIso();
+  const due = plan.data?.due ?? [];
+  const next = due.find((d) => d.status !== "paid" && (d.status === "late" ? num(d.suggested) > 0.5 : d.date >= today));
   // A $0 suggestion is "no penalty expected" only when the method's inputs are known (a default "0" for last year's
   // tax is not), and even then it is not "nothing owed": say what is still due at filing (definitions.ts noPaymentNeeded).
-  const dueAtFiling = dueAtFilingText(tx.estimate, tx.year, (v) => fmtWhole(v), (d) => dayLabel(d));
+  const dueAtFiling = dueAtFilingText(tx.estimate, tx.year, (v) => whole(v), (d) => dayLabel(d));
   const noPayment = noPaymentNeeded(dueAtFiling?.amount ?? 0, dueAtFiling?.text ?? "", safeHarbourKnown(p));
+  const suggested = next ? num(next.suggested) : 0;
+  const ask = recording || forQuarter !== null;
+  const close = () => {
+    setForQuarter(null);
+    onRecorded();
+  };
+  const dialog = ask ? <RecordDialog due={due} period={forQuarter ?? next?.period ?? due[due.length - 1]?.period ?? "Q4"} onClose={close} /> : null;
+  if (tx.input && !tx.hasIncome)
+    return (
+      <div className="mb">
+        <Quiet title="Add your income first" body="What to pay, and when, follows from your estimate." action={<Button variant="primary" onClick={onEstimator}>Open the estimator</Button>} />
+        {dialog}
+      </div>
+    );
+  if ((tx.problem || plan.error) && !plan.data)
+    return (
+      <div className="mb">
+        <Quiet title="The plan couldn’t be worked out" body={tx.problem ?? plan.error} action={<Button variant="secondary" onClick={tx.problem ? tx.retry : plan.reload}>Try again</Button>} />
+        {dialog}
+      </div>
+    );
+  const missing = noPayment.needsInput;
   return (
-    <div className="flex flex-col gap-4">
-      <Section title="How to size payments" subtitle={method.help} actions={<Segmented size="sm" className="fh-seg-wrap" value={p.method} onValueChange={(v) => tx.setProfile({ method: v })} options={METHODS.map(({ value, label }) => ({ value, label }))} aria-label="Method" />}>
-        <div className="tx-q-grid">
-          <MoneyField label="Last year’s total tax" currency={tx.currency} value={p.priorYearTax} onChange={(v) => tx.setProfile({ priorYearTax: v ?? "0" })} helper="From your prior-year return" />
-          <MoneyField label="Last year’s AGI" currency={tx.currency} value={p.priorYearAgi} onChange={(v) => tx.setProfile({ priorYearAgi: v ?? "0" })} />
-          <div className="tx-next">
-            <span className="text-caption text-secondary" style={{ fontWeight: 500 }}>Next payment</span>
-            {next ? (
-              <>
-                <span className="tabular text-kpi">{num(next.suggested) === 0 ? <span>{noPayment.needsInput ? noPayment.short : "No payment needed"}</span> : <Sensitive>{fmtWhole(next.suggested)}</Sensitive>}</span>
-                <span className="text-caption text-tertiary">{next.period} · due {dayLabel(next.date, true)} · in {daysBetween(todayIso(), next.date)} days</span>
-                {num(next.suggested) === 0 && dueAtFiling ? <span className="text-caption text-secondary tabular"><Sensitive>{noPayment.label}</Sensitive></span> : null}
-              </>
-            ) : (
-              <span className="text-body-sm text-tertiary">Nothing left this year</span>
-            )}
-          </div>
-        </div>
-      </Section>
-      <Section title={`Estimated payments · ${p.year}`} subtitle={plan.data?.note}>
+    <div className="mb">
+      <section className="mo-stand">
+        <p className="mo-label">{suggested > 0.5 ? (next!.status === "late" ? `The ${next!.period} payment is late` : `Your next payment, by ${dayLabel(next!.date)}`) : "Your next payment"}</p>
+        {!plan.data ? <Skeleton width={180} height={36} radius={6} /> : <div className="mo-figure md-when" data-over={next?.status === "late" ? "" : undefined}>{suggested > 0.5 ? <Sensitive>{whole(suggested)}</Sensitive> : missing ? "Not known yet" : "Nothing to pay"}</div>}
+        <p className="mo-said">
+          {!plan.data ? (
+            "\u00a0"
+          ) : suggested > 0.5 ? (
+            "Pay at IRS Direct Pay or EFTPS, then record it here. Ultranote never pays."
+          ) : missing ? (
+            "Add last year’s tax below to see whether a payment is due before you file."
+          ) : dueAtFiling ? (
+            <>
+              No penalty expected. <Sensitive>{whole(dueAtFiling.amount)}</Sensitive> is due when you file, by {dayLabel(filingDeadline(tx.year))}.
+            </>
+          ) : (
+            "What was withheld and paid covers this year’s tax."
+          )}
+        </p>
+      </section>
+      <Section
+        title={`Paid for ${p.year}`}
+        action={
+          tx.dbs.payments ? (
+            <Button size="sm" variant="link" onClick={() => navigate({ t: "db", id: tx.dbs.payments! })}>
+              Open as a table
+            </Button>
+          ) : undefined
+        }
+      >
         {!plan.data ? (
-          <Skeleton height={150} />
+          <Skeleton height={150} radius={8} />
         ) : (
-          <div className="fh-table-scroll">
-            <table className="fh-table">
-              <thead>
-                <tr>
-                  <th>Period</th>
-                  <th>Due</th>
-                  <th>Status</th>
-                  <th className="num">Amount</th>
-                  <th className="num"><span className="sr-only">Action</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {plan.data.due.map((d) => {
-                  // Every payment recorded for the period (a second payment is a row of its own); the latest date shows.
-                  const paidRows = tx.payments.filter((x) => x.period === d.period && x.paidOn);
-                  const lastPaid = paidRows.map((x) => x.paidOn!).sort().at(-1);
-                  const isPaid = d.status === "paid";
-                  return (
-                    <tr key={d.period} data-status={d.status}>
-                      <td className="font-medium">{d.period}</td>
-                      <td className="text-secondary">{dayLabel(d.date, true)}</td>
-                      <td>
-                        {isPaid ? (
-                          <Badge tone="neutral" icon={Check}>Paid {lastPaid ? dayLabel(lastPaid) : ""}{paidRows.length > 1 ? ` · ${paidRows.length} payments` : ""}</Badge>
-                        ) : d.status === "late" ? (
-                          <Badge tone="danger">Past due</Badge>
-                        ) : d.status === "due_soon" ? (
-                          <Badge tone="warning" icon={Clock}>Due soon</Badge>
-                        ) : num(d.suggested) === 0 ? (
-                          <span className={noPayment.needsInput ? "text-warning-text" : "text-tertiary"}>{noPayment.needsInput ? noPayment.short : noPayment.label}</span>
-                        ) : (
-                          <span className="text-tertiary">Suggested</span>
-                        )}
-                      </td>
-                      <td className="num font-medium">
-                        <Sensitive align="end">{isPaid ? fmtWhole(d.paid) : fmtWhole(d.suggested)}</Sensitive>
-                      </td>
-                      <td className="num">
-                        {/* A payment can always be recorded: one the plan did not suggest, or a second one for a period. */}
-                        <Button size="xs" variant={isPaid ? "ghost" : "secondary"} icon={CalendarCheck} onClick={() => setRecording({ period: d.period, suggested: isPaid ? "0" : d.suggested, due: d.date })}>
-                          {isPaid ? "Add payment" : "Record payment"}
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <ul className="mo-list tx-quarters">
+            {plan.data.due.map((d) => {
+              // Every payment recorded for the period (a second payment is a row of its own); the latest date shows.
+              const paidRows = tx.payments.filter((x) => x.period === d.period && x.paidOn);
+              const last = paidRows.map((x) => x.paidOn!).sort().at(-1);
+              const isPaid = d.status === "paid";
+              const some = num(d.suggested) > 0.5;
+              return (
+                <li key={d.period} className="mo-fact" data-late={d.status === "late" && some ? "" : undefined}>
+                  <span className="tx-q">{d.period}</span>
+                  <span className="mo-who">
+                    {isPaid ? `Paid${last ? ` ${dayLabel(last)}` : ""}${paidRows.length > 1 ? `, in ${plural(paidRows.length, "payment")}` : ""}` : d.status === "late" && some ? "Past due" : some ? "To pay" : missing ? "Not known yet" : "Nothing to pay"}
+                    <span className="mo-note">due {dayLabel(d.date)}</span>
+                  </span>
+                  {/* A payment can always be recorded: one the plan did not suggest, or a second one for a period. */}
+                  <Button size="sm" variant="link" className={d.period === next?.period ? undefined : "mo-quietkey"} onClick={() => setForQuarter(d.period)}>
+                    {isPaid ? "Add payment" : "Record payment"}
+                  </Button>
+                  {isPaid || some ? (
+                    <span className="mo-amt tx-amt">
+                      <Sensitive align="end">{whole(isPaid ? d.paid : d.suggested)}</Sensitive>
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
         )}
       </Section>
-      <div className="fh-alert" data-tone="info">
-        <Info size={16} />
-        <span className="text-body-sm">Pay through IRS Direct Pay or EFTPS. Ultranote never makes payments. Record them here to keep the plan and reminders accurate.</span>
-      </div>
-      {recording ? <RecordDialog period={recording.period} suggested={recording.suggested} due={recording.due} onClose={() => setRecording(null)} /> : null}
+      {plan.data ? (
+        <Fold key={String(missing)} scope={instanceId} name="tax:method" title="How the amount is worked out" summary={method.say} initial={missing}>
+          <div className="tx-method">
+            <Segmented value={p.method} onValueChange={(v) => tx.setProfile({ method: v })} options={METHODS.map(({ value, label }) => ({ value, label }))} aria-label="How the amount is worked out" className="fh-seg-wrap" />
+            <p className="mo-none">{method.help}</p>
+            <div className="tx-lastyear">
+              <MoneyField label="Last year’s total tax" currency={tx.currency} value={p.priorYearTax} onChange={(v) => tx.setProfile({ priorYearTax: v ?? "0" })} />
+              <MoneyField label="Last year’s income after adjustments" currency={tx.currency} value={p.priorYearAgi} onChange={(v) => tx.setProfile({ priorYearAgi: v ?? "0" })} />
+            </div>
+            <p className="mo-none">Both are on last year’s return: “total tax” and “adjusted gross income”.{plan.data.note ? ` ${plan.data.note}` : ""}</p>
+          </div>
+        </Fold>
+      ) : null}
+      {dialog}
     </div>
   );
 }
 
-function RecordDialog({ period, suggested, due, onClose }: { period: string; suggested: string; due: string; onClose: () => void }) {
+function RecordDialog({ due, period: first, onClose }: { due: Plan["due"]; period: string; onClose: () => void }) {
   const tx = useTax();
-  const [amount, setAmount] = useState<string | null>(num(suggested) ? num(suggested).toFixed(2) : null);
+  const [period, setPeriod] = useState(first);
+  const at = due.find((d) => d.period === period);
+  const [amount, setAmount] = useState<string | null>(() => (at && at.status !== "paid" && num(at.suggested) ? num(at.suggested).toFixed(2) : null));
   const [date, setDate] = useState(todayIso());
+  const [busy, setBusy] = useState(false);
+  const valid = num(amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(date);
+  const save = () => {
+    if (!valid || busy) return;
+    setBusy(true);
+    void tx.recordPayment(period, num(amount), date, at?.date).then(onClose, () => setBusy(false));
+  };
+  const periods = due.length ? due.map((d) => ({ value: d.period, label: `${d.period}, due ${dayLabel(d.date)}` })) : ["Q1", "Q2", "Q3", "Q4"].map((q) => ({ value: q, label: q }));
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`Record ${period} payment`}
+      title="Record a payment"
       size="sm"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!amount || num(amount) <= 0} onClick={() => void tx.recordPayment(period, num(amount), date, due).then(onClose)}>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={!valid} loading={busy} onClick={save}>
             Record
           </Button>
         </>
       }
     >
-      <div className="grid grid-cols-2 gap-3">
-        <MoneyField label="Amount paid" currency={tx.currency} value={amount} onChange={setAmount} autoFocus />
-        <Input label="Paid on" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-      </div>
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <Select label="Quarter" value={period} onValueChange={(v) => v && setPeriod(v)} options={periods} />
+        <div className="grid grid-cols-2 gap-3">
+          <MoneyField label="Amount paid" currency={tx.currency} value={amount} onChange={setAmount} autoFocus />
+          <Input label="Paid on" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </div>
+        <button type="submit" hidden />
+      </form>
     </Dialog>
   );
 }

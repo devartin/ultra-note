@@ -26,7 +26,7 @@ export function addStudioSpreadsheet(ctx: MockCtx, inst: InstanceRecord, intent:
     parentId,
     title,
     icon: lucide(ICONS[intent] ?? 'chart-column'),
-    build: (b) => buildForIntent(b, intent, { structure, today: isoDay(ctx.clock.now()), dateFmt: sheetDateFormat(vaultSettings(ctx).dateFormat) }),
+    build: (b) => buildForIntent(b, intent, { structure, today: isoDay(ctx.clock.now()), dateFmt: sheetDateFormat(vaultSettings(ctx).dateFormat), currency: vaultSettings(ctx).baseCurrency }),
   });
   return res.page.id;
 }

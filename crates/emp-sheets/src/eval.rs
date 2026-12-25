@@ -134,6 +134,14 @@ pub trait Grid {
     fn spill_range(&self, sheet: SheetId, row: u32, col: u32) -> Option<Area>;
     /// 1904 date system?
     fn date1904(&self) -> bool;
+    /// Place of a sheet among the others, from 0.
+    fn sheet_position(&self, _id: SheetId) -> Option<usize> {
+        None
+    }
+    /// The formula of a cell, as it is typed.
+    fn formula_at(&self, _sheet: SheetId, _row: u32, _col: u32) -> Option<String> {
+        None
+    }
 }
 
 /// A grid with no cells (scalar evaluation without a workbook).
@@ -860,6 +868,10 @@ impl<'a> EvalCtx<'a> {
                 _ => None,
             })
             .collect();
+        // A summary of a table asks for every pair of its rows and columns: each condition is worked out once.
+        if let Some(r) = crate::functions::ifs::lifted(self, spec.name, &evs, &arrays, rows, cols) {
+            return r;
+        }
         let mut data = Vec::with_capacity(rows * cols);
         let mut call_args = evs.clone();
         for r in 0..rows {

@@ -8,6 +8,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PageMeta, WorkspaceOpenResult } from '@/backend/types';
 
 const touched: string[] = [];
+const written: object[] = [];
+let last: string | null = null;
 let opened: WorkspaceOpenResult;
 
 vi.mock('@/backend', async (orig) => {
@@ -18,11 +20,16 @@ vi.mock('@/backend', async (orig) => {
       ...real.api,
       workspace: {
         open: async () => opened,
+        list: async () => [{ id: 'first' }, { id: 'w' }],
+        update: async ({ patch }: { patch: object }) => {
+          written.push(patch);
+          return { ...opened.workspace, ...patch };
+        },
         touchRecent: async ({ pageId }: { pageId: string }) => {
           touched.push(pageId);
         },
       },
-      kv: { get: async () => null },
+      kv: { get: async ({ key }: { key: string }) => (key === 'lastWorkspace' ? last : null), set: async () => undefined },
     },
   };
 });
@@ -92,5 +99,38 @@ describe('workspace recents', () => {
     useTree.getState().applyChange({ workspaceId: 'w', upserted: [{ ...page('n4', 'Renamed'), rev: 2 }], removed: [] });
     expect(useTree.getState().byId.get('n4')?.title).toBe('Renamed');
     expect(useWorkspace.getState().recents).toBe(before);
+  });
+});
+
+describe('workspace favourites', () => {
+  beforeEach(() => {
+    written.length = 0;
+    useWorkspace.getState().reset();
+    useTree.getState().reset();
+    opened = {
+      workspace: { id: 'w', name: 'Personal', favorites: ['a', 'b', 'c'] },
+      pages: ['a', 'b', 'c', 'd'].map((id) => page(id)),
+      recents: [],
+      recentAt: {},
+      lifeapps: [],
+    } as unknown as WorkspaceOpenResult;
+  });
+
+  it('a favourite moved to Trash and brought back is a favourite again, in its place', async () => {
+    await useWorkspace.getState().open('w');
+    useTree.getState().remove(['b', 'd']);
+    expect(useWorkspace.getState().workspace?.favorites).toEqual(['a', 'c']);
+    useTree.getState().upsert([page('d'), page('b')]);
+    expect(useWorkspace.getState().workspace?.favorites).toEqual(['a', 'b', 'c']);
+    expect(written).toEqual([{ favorites: ['a', 'b', 'c'] }]);
+  });
+
+  it('the workspace used last opens again', async () => {
+    const open = vi.spyOn(useWorkspace.getState(), 'open');
+    last = 'w';
+    await useWorkspace.getState().openDefault();
+    last = 'gone';
+    await useWorkspace.getState().openDefault();
+    expect(open.mock.calls.map((c) => c[0])).toEqual(['w', 'first']);
   });
 });

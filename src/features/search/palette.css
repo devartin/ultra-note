@@ -1,11 +1,11 @@
-/* Command palette (§5.9; DESIGN v3: opaque paper, E3, radius 12; 14px rows, ink washes, hairline rules; selection is
-   instant and a keyboard-opened palette is present at its first frame). */
+/* The palette (LOOK.md §5 and §6): a float, radius 14, one 40px line per result, the selected one a rounded wash. Selection is
+   instant and a keyboard-opened palette is present at its first frame. */
 
 .cmdk-scrim {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: color-mix(in oklab, var(--scrim) 70%, transparent);
+  background: var(--scrim);
 }
 
 .cmdk-pos {
@@ -19,14 +19,14 @@
   pointer-events: none;
 }
 
-/* layer-2 (opaque paper, elev-3) comes from the class; this adds the shape. */
+/* the surface and its edge come from the class (layer-2); this adds the shape. */
 .cmdk-panel {
   pointer-events: auto;
   width: min(640px, 100%);
-  max-height: 480px;
+  max-height: min(600px, 72vh);
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
+  border-radius: var(--radius-2xl);
   overflow: hidden;
   transform-origin: 50% 0;
   outline: none;
@@ -36,23 +36,25 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  max-height: 480px;
+  max-height: min(600px, 72vh);
 }
 
 /* ── input row */
 
 .cmdk-input-row {
-  height: 52px;
+  height: 56px;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 12px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
 }
 
 .cmdk-search-icon {
-  color: var(--text-tertiary);
+  width: 18px;
+  height: 18px;
+  color: var(--icon);
   flex: none;
 }
 
@@ -64,7 +66,7 @@
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-secondary);
 }
@@ -76,15 +78,15 @@
   background: var(--state-active);
 }
 
-/* the scope chip: a flat tag (radius 4, surface-2 tint), not a key */
+/* the scope chip: a flat tag, not a key */
 .cmdk-chip {
   flex: none;
   height: 20px;
   display: inline-flex;
   align-items: center;
   padding: 0 6px;
-  border-radius: 4px;
-  background: var(--bg-surface-2);
+  border-radius: var(--radius-xs);
+  background: var(--state-selected);
   color: var(--text-primary);
   font-size: calc(12rem / 14);
   line-height: 16px;
@@ -122,8 +124,8 @@
 /* ── list */
 
 .cmdk-list {
-  height: min(400px, var(--cmdk-list-height));
-  max-height: 400px;
+  height: min(506px, var(--cmdk-list-height));
+  max-height: 506px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding-block: 8px;
@@ -131,14 +133,44 @@
 }
 .cmdk-list [cmdk-list-sizer] {
   position: relative;
-  padding: 4px 0 8px;
+  padding: 6px;
 }
-.cmdk-list .emp-glide {
-  border-radius: 6px;
+
+/* Everything is listed: a few quiet words narrow it to one kind, or to the open page. */
+.cmdk-narrow {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px 0;
+}
+.cmdk-narrow button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: calc(13rem / 14);
+  color: var(--text-secondary);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.cmdk-narrow button:hover {
+  background: var(--state-hover);
+  color: var(--text-primary);
+  transition-duration: 0ms;
+}
+.cmdk-narrow button[aria-pressed="true"] {
+  background: var(--state-selected);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* A search that found nothing says so, above what it could make instead. */
+.cmdk-none {
+  padding: 12px 12px 4px;
+  font-size: calc(13rem / 14);
+  color: var(--text-secondary);
 }
 
 .cmdk-list [cmdk-group-heading] {
-  padding: 10px 16px 4px;
+  padding: 8px 12px 4px;
   font-size: calc(12rem / 14);
   line-height: 16px;
   font-weight: 500;
@@ -148,45 +180,39 @@
 .cmdk-item {
   position: relative;
   min-height: 40px;
-  margin: 0 6px;
-  padding: 0 10px;
-  border-radius: 6px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   color: var(--text-primary);
   cursor: default;
   user-select: none;
 }
 .cmdk-item.has-sub {
-  min-height: 48px;
+  min-height: 52px;
 }
 .cmdk-item[data-selected="true"] {
-  background: var(--state-active);
-}
-.cmdk-item {
-  border-radius: var(--radius-md);
+  background: var(--state-selected);
 }
 .cmdk-item[data-disabled="true"] {
   color: var(--text-disabled);
 }
 
-/* Every row's icon is a bare 16px glyph in a fixed 20px slot (no boxes inside the list's box). */
+/* Every row's icon is a bare 16px glyph in a fixed 18px slot. */
 .cmdk-icon {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary);
+  color: var(--icon);
 }
-.cmdk-icon-page {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
+.cmdk-icon-page .emp-page-icon > * {
+  color: inherit;
 }
-.cmdk-item[data-selected="true"] .cmdk-icon:not(.cmdk-icon-page) {
+.cmdk-item[data-selected="true"] .cmdk-icon {
   color: var(--text-primary);
 }
 .cmdk-swatch {
@@ -206,7 +232,6 @@
 .cmdk-title {
   font-size: 1rem;
   line-height: 20px;
-  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -224,8 +249,7 @@
   color: var(--text-primary);
   font-weight: 600;
 }
-.cmdk-sub,
-.cmdk-snippet {
+.cmdk-sub {
   font-size: calc(12rem / 14);
   line-height: 16px;
   color: var(--text-tertiary);
@@ -233,19 +257,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cmdk-snippet {
-  color: var(--text-secondary);
-}
-.cmdk-snippet .cmdk-hl {
-  font-weight: 600;
-  color: var(--text-primary);
-  background: var(--accent-soft);
-  border-radius: 4px;
+/* the words that matched inside a page */
+.cmdk-sub .cmdk-hl {
   padding: 0 1px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
 }
 
 .cmdk-trail {
   flex: none;
+  max-width: 48%;
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -253,29 +274,19 @@
   color: var(--text-tertiary);
 }
 .cmdk-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: calc(12rem / 14);
   color: var(--text-tertiary);
 }
 .cmdk-arrow {
-  color: var(--text-tertiary);
+  color: var(--icon);
 }
 .cmdk-check {
   color: var(--text-primary);
 }
-.cmdk-enter {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  color: var(--text-tertiary);
-  opacity: 0;
-}
-.cmdk-item[data-selected="true"] .cmdk-enter {
-  opacity: 1;
-}
-
 /* quotes ($) */
 .cmdk-quote {
   display: inline-flex;
@@ -311,10 +322,10 @@
 }
 .cmdk-calc-value {
   display: inline-flex;
-  font-size: calc(32rem / 14);
-  line-height: 40px;
+  font-size: calc(28rem / 14);
+  line-height: calc(36 / 28);
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.018em;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -356,13 +367,13 @@
 
 /* footer */
 .cmdk-footer {
-  height: 36px;
+  height: 38px;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 14px;
-  border-top: 1px solid var(--border-subtle);
+  gap: 18px;
+  padding: 0 18px;
+  border-top: 1px solid var(--line);
   font-size: calc(12rem / 14);
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -378,29 +389,25 @@
 .cmdk-footer-end {
   margin-left: auto;
 }
-.cmdk-prefixes {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.cmdk-tips {
+  height: 24px;
+  padding: 0 6px;
+  margin-right: -6px;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
 }
-.cmdk-prefixes {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+.cmdk-tips:hover {
+  background: var(--state-hover);
+  color: var(--text-primary);
 }
-.cmdk-prefixes::first-line {
-  color: var(--text-tertiary);
+.cmdk-tips:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
 }
+/* the character that opens a mode, beside its name in the list */
 .cmdk-prefix-key {
   font-family: var(--font-mono-code);
-}
-.cmdk-prefixes .cmdk-prefix-key:first-of-type {
-  margin-left: 4px;
-}
-
-@media (max-width: 720px) {
-  .cmdk-prefixes {
-    display: none;
-  }
+  color: var(--text-tertiary);
 }
 
 /* The palette's one hidden render at idle (CommandPalette warm-up, MOT-13): laid out off screen, never painted, and

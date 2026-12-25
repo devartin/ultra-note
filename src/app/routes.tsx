@@ -7,13 +7,16 @@
  *   <RouteView route={…} />         — any route in isolation (side peek)
  *   preloadRoute(route)             — warm a chunk on hover / intent
  */
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { zoneStore } from "@/lib/dates";
 import { useShallow } from "zustand/react/shallow";
 import { FileQuestion, Trash2 } from "lucide-react";
 import { api, hasCode } from "@/backend";
 import type { Id, PageMeta } from "@/backend/types";
 import { RouteErrorBoundary } from "@/features/shell/ErrorBoundary";
 import { RouteSkeleton, type RouteSkeletonVariant } from "@/features/shell/RouteSkeleton";
+import { whenIdle } from "@/lib/idle";
+import { isPhone } from "@/lib/phone";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
@@ -23,50 +26,13 @@ import { fadeInOnContent } from "@/ui/motion/steadyFade";
 import { isReducedMotion, useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { isViewTransitionActive } from "@/ui/motion/viewTransition";
 import { useNav } from "@/stores/nav";
-import { registerShellPreload } from "./boot";
-import { navigate, routeKey, useRoute, type AppRoute } from "./router";
+import { areaOfRoute, type Area } from "./area";
+import { registerLatePreload, registerShellPreload } from "./boot";
+import { entry, Waiting, type Entry } from "./entry";
+import { navigate, routeKey, routePageId, useRoute, type AppRoute } from "./router";
 import { watchRouteReady } from "./routeReady";
 
-// ───────────────────────────────────────────────────────────────────────────── lazy entries
-
-type Loader<P> = () => Promise<{ default: ComponentType<P> }>;
-interface Entry<P> {
-  load: Loader<P>;
-  /**
-   * The route's component. Once its chunk has loaded (preloaded on idle or on hover) it renders the loaded component
-   * directly instead of through `lazy()`: a lazy component suspends on its first render even when its chunk is already
-   * there, which shows the fallback and then holds the reveal for React's ~300ms Suspense throttle (MOT-13: the first
-   * pointer-opened Settings took ~420ms to appear on desktop). The choice is made once per mount, so a component never
-   * switches type (and loses its state) when its chunk arrives.
-   */
-  C: ComponentType<P>;
-  /** The loaded component, once the chunk is in. */
-  ready: ComponentType<P> | null;
-}
-function entry<P extends object>(load: Loader<P>): Entry<P> {
-  let promise: Promise<{ default: ComponentType<P> }> | null = null;
-  const e: Entry<P> = {
-    load: () =>
-      (promise ??= load().then(
-        (m) => {
-          e.ready = m.default;
-          return m;
-        },
-        (err) => {
-          promise = null; // allow a retry after a failed chunk download
-          throw err;
-        },
-      )),
-    C: () => null,
-    ready: null,
-  };
-  const Lazy = lazy(() => e.load()) as unknown as ComponentType<P>;
-  e.C = function Route(props: P) {
-    const [Comp] = useState<ComponentType<P>>(() => e.ready ?? Lazy);
-    return <Comp {...props} />;
-  };
-  return e;
-}
+// ───────────────────────────────────────────────────────────────────────────── lazy entries (entry.tsx)
 
 /* Shell chunk (§12): shell + editor. Shell.tsx itself is loaded by App.tsx through `shellEntry`. */
 export const shellEntry = entry<Record<string, never>>(() => import("@/features/shell/Shell"));
@@ -92,13 +58,29 @@ const SettingsPage = entry<{ section: string }>(() => import("@/features/setting
 export const CommandPaletteEntry = entry<Record<string, never>>(() => import("@/features/search/CommandPalette"));
 
 // Download the shell and editor while the KDF runs / onboarding plays (§12 boot.ts).
-registerShellPreload(shellEntry.load);
-registerShellPreload(PageView.load);
-registerShellPreload(HomePage.load);
-registerShellPreload(CommandPaletteEntry.load);
-// Settings opens as a dialog over the page (brief §2.4); with its chunk warm, a pointer-opened Settings shows its first
-// frame without waiting for a download (MOT-13). Loaded with the rest of the shell, once Home is ready and idle.
-registerShellPreload(SettingsPage.load);
+// Not on the iPhone, which has its own screens (src/mobile/nav/screens.tsx warms them).
+if (!isPhone) {
+  registerShellPreload(shellEntry.load);
+  registerShellPreload(PageView.load);
+  registerShellPreload(HomePage.load);
+  registerShellPreload(CommandPaletteEntry.load);
+  // Settings opens as a dialog over the page (brief §2.4); with its chunk warm, a pointer-opened Settings shows its first
+  // frame without waiting for a download (MOT-13). Loaded with the rest of the shell, once Home is ready and idle.
+  registerShellPreload(SettingsPage.load);
+}
+
+/**
+ * The other screens' code, one after another in idle moments once the shell and the editor are in: after that a first visit
+ * finds its code there and shows no skeleton at all. Local files on the desktop, so nothing is spent but idle time.
+ */
+if (!isPhone) {
+  registerLatePreload(async () => {
+    for (const e of [CalendarPage, AppPage, DatabasePage, SheetPage, MoneyHQ, MarketsPage, PortfolioDashboard, TaxHub, ProjectPage, RowPage, TrashPage, Gallery]) {
+      await whenIdle(3000);
+      await e.load().catch(() => undefined);
+    }
+  });
+}
 
 /** Life apps with a dedicated hub (§16); everything else uses the generic AppPage. */
 const APP_HUBS: Record<string, Entry<{ instanceId: Id; tab?: string }>> = {
@@ -135,6 +117,7 @@ function skeletonFor(route: AppRoute, kind?: PageMeta["kind"]): RouteSkeletonVar
 
 /** Warm the chunk(s) a route needs (sidebar hover, palette highlight). */
 export function preloadRoute(route: AppRoute): void {
+  if (isPhone) return;
   const run = (e: Entry<never> | Entry<any>) => void e.load().catch(() => undefined); // eslint-disable-line @typescript-eslint/no-explicit-any
   switch (route.t) {
     case "page": {
@@ -300,13 +283,21 @@ function renderRoute(route: AppRoute): ReactNode {
   }
 }
 
+/** The place a route belongs to (ALMANAC §1), for the `data-area` of whatever holds it. */
+export function useRouteArea(route: AppRoute): Area | undefined {
+  const lifeapps = useWorkspace((s) => s.lifeapps);
+  const pageId = routePageId(route);
+  const page = useTree((s) => (pageId ? s.byId.get(pageId) : undefined));
+  return areaOfRoute(route, lifeapps, page);
+}
+
 export interface RouteViewProps {
   route: AppRoute;
   /** Main outlet only: emit `emp:route-ready` for this route's content inside this element (routeReady.ts). */
   readyHost?: RefObject<HTMLElement | null>;
 }
 
-/** Mounted inside the route's Suspense boundary, so its effect runs once the lazy chunk has resolved. */
+/** Beside the route's content; a skeleton counts as busy (routeReady.ts), so the mark waits for the real screen. */
 function RouteReadyMark({ host, route }: { host: RefObject<HTMLElement | null>; route: string }) {
   useEffect(() => watchRouteReady(host.current, route), [host, route]);
   return null;
@@ -316,10 +307,12 @@ function RouteReadyMark({ host, route }: { host: RefObject<HTMLElement | null>; 
 export function RouteView({ route, readyHost }: RouteViewProps) {
   const kind = useTree((s) => (route.t === "page" ? s.byId.get(route.id)?.kind : undefined));
   const key = routeKey(route);
+  const skeleton = <RouteSkeleton variant={skeletonFor(route, kind)} />;
   return (
     <RouteErrorBoundary resetKey={key}>
-      <Suspense fallback={<RouteSkeleton variant={skeletonFor(route, kind)} />}>
-        {renderRoute(route)}
+      {/* The boundary is for what a screen loads lazily inside itself; the route's own code never suspends (`entry`). */}
+      <Suspense fallback={skeleton}>
+        <Waiting.Provider value={skeleton}>{renderRoute(route)}</Waiting.Provider>
         {readyHost ? <RouteReadyMark host={readyHost} route={key} /> : null}
       </Suspense>
     </RouteErrorBoundary>
@@ -369,6 +362,8 @@ function useNavDirection(key: string): DirInfo {
  * remount.
  */
 export function RouteOutlet({ onRouteChange }: { onRouteChange?: (route: AppRoute) => void }) {
+  // After a flight the screen is built anew, so every date on it is right at the same moment.
+  const zone = useSyncExternalStore(zoneStore.subscribe, zoneStore.read);
   const current = useRoute();
   // Settings is a dialog over the page you were on (1.0 brief §2.4): the outlet keeps showing that page behind it.
   const backdrop = useRef<AppRoute>({ t: "home" });
@@ -376,6 +371,7 @@ export function RouteOutlet({ onRouteChange }: { onRouteChange?: (route: AppRout
   const route = current.t === "settings" ? backdrop.current : current;
   const key = routeKey(route);
   const dir = useNavDirection(key);
+  const area = useRouteArea(route);
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     onRouteChange?.(route);
@@ -392,8 +388,8 @@ export function RouteOutlet({ onRouteChange }: { onRouteChange?: (route: AppRout
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <div key={key} ref={host} className="emp-route" data-route={route.t} data-instant={dir.instant ? "" : undefined}>
-        <RouteView route={route} readyHost={host} />
+      <div key={key} ref={host} className="emp-route" data-route={route.t} data-area={area ?? "none"} data-instant={dir.instant ? "" : undefined}>
+        <RouteView key={zone} route={route} readyHost={host} />
       </div>
       {current.t === "settings" ? <SettingsOverlay section={current.section} /> : null}
     </>

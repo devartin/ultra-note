@@ -3,10 +3,13 @@
  */
 import { CheckCircle2, Scale } from "lucide-react";
 import { m } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "@/backend";
+import type { Id } from "@/backend/types";
 import { notify } from "@/stores/toasts";
+import { Amount } from "@/ui/Amount";
 import { Button } from "@/ui/Button";
+import { Checkbox } from "@/ui/Checkbox";
 import { Dialog } from "@/ui/Dialog";
 import { Input } from "@/ui/Input";
 import { MoneyField } from "@/ui/MoneyField";
@@ -14,18 +17,19 @@ import { motionSeconds } from "@/ui/motion/register";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { Sensitive } from "@/ui/Sensitive";
 import { baseCurrency } from "../shared/currency";
-import { dayLabel, fmtMoney, num, todayIso } from "../shared/format";
+import { dayLabel, fmtMoney, num, todayIso, toMoney } from "../shared/format";
 import { useAsync } from "../shared/hooks";
 import { loadStatement, useRememberedStatement } from "../shared/statements";
-import { DEBT_TYPES, type Account } from "./ledger";
+import { DEBT_TYPES, toTxn, useLedgerCtx, type Account, type Txn } from "./ledger";
 import { useMoney } from "./MoneyHQ";
-import { reconcileCompare, statementFieldFromFile } from "./reconcile";
+import { reconcileCompare, statementFieldFromFile, unclearedFor } from "./reconcile";
 
 /**
  * Honest reconcile (PROGRAMME-v3 K5b): the statement balance is the user's to enter — never pre-filled with Ultra
  * Note's own figure. When the last import of this account reported a closing balance (`FinanceImportPreview.
  * statement`), it is offered pre-filled with its source and date. The difference is statement − cleared as of the
- * statement date; finishing locks the cleared rows as reconciled. Cards and loans are entered as the statement prints
+ * statement date; when it is not zero, the transactions not cleared yet are listed to tick against the statement, and the
+ * difference follows each tick. Finishing locks the cleared rows as reconciled. Cards and loans are entered as the statement prints
  * them, an amount owed (see reconcile.ts for the sign rule). Success is the quiet C3 moment: a check that draws in
  * (≤ 600 ms; a crossfade under reduced motion), then the dialog closes.
  */
@@ -57,6 +61,20 @@ export default function ReconcileDialog({ account, onClose, onDone }: { account:
   const preview = useAsync(() => api.finance.reconcile({ instanceId, accountId: account.id, asOf, commit: false }), [instanceId, account.id, asOf], { enabled: validDate });
   const cleared = preview.data ? num(preview.data.cleared) : null;
   const cmp = reconcileCompare(isDebt, statement, cleared ?? 0);
+  const l = useLedgerCtx();
+  // This account's newest rows; what is ticked here stays in the list (unticking a slip must be one click).
+  const rows = useAsync(async () => (await api.finance.txnsQuery({ instanceId, accountId: account.id, to: asOf, offset: 0, limit: 1000 })).rows.map(toTxn), [instanceId, account.id, asOf], { enabled: validDate });
+  const [ticked, setTicked] = useState<ReadonlySet<Id>>(new Set());
+  const pending = useMemo(() => unclearedFor(rows.data ?? [], asOf, cmp.diff), [rows.data, asOf, cmp.diff]);
+  const listed = (rows.data ?? []).filter((t) => pending.list.includes(t.id) || ticked.has(t.id));
+  const mark = async (ids: Id[], on: boolean) => {
+    const set = new Set(ids);
+    setTicked((s) => new Set([...s, ...ids]));
+    rows.set((prev) => prev?.map((t) => (set.has(t.id) ? { ...t, cleared: on ? "cleared" : "uncleared" } : t)));
+    if (await l.updateTxns(ids.map((id) => ({ id, cleared: on ? "cleared" : "uncleared" })))) preview.reload();
+    else rows.reload();
+  };
+  const showList = cmp.entered && cleared !== null && (listed.length > 0 || (!cmp.ok && !!rows.data));
   useEffect(() => {
     if (!done) return;
     // The C3 moment plays out, then holds for a beat before the dialog closes.
@@ -134,9 +152,46 @@ export default function ReconcileDialog({ account, onClose, onDone }: { account:
               </div>
             </div>
           </div>
+          {showList ? <Uncleared rows={listed} match={pending.match} off={!cmp.ok} currency={currency} onMark={mark} /> : null}
         </div>
       )}
     </Dialog>
+  );
+}
+
+/** Not cleared yet: tick what the statement shows, and the difference above follows. */
+function Uncleared({ rows, match, off, currency, onMark }: { rows: Txn[]; match: "all" | string | null; off: boolean; currency: string; onMark: (ids: Id[], on: boolean) => void }) {
+  const open = rows.filter((t) => t.cleared === "uncleared");
+  if (!rows.length) return <p className="m-0 text-body-sm text-secondary">Every transaction up to this date is cleared already. One on your statement may be missing here, or be in here twice.</p>;
+  return (
+    <div>
+      <div className="flex items-baseline gap-3">
+        <span className="text-body-sm font-medium">Tick what is on your statement</span>
+        {open.length > 1 ? (
+          <Button size="xs" variant="link" className="ml-auto" onClick={() => onMark(open.map((t) => t.id), true)}>
+            Tick all {open.length}
+          </Button>
+        ) : null}
+      </div>
+      {off && match ? <p className="mt-1 mb-0 text-caption text-secondary">{match === "all" ? "Together, these are exactly the difference." : "The marked one is exactly the difference."}</p> : null}
+      <ul className="fh-recon-list">
+        {rows.map((t) => (
+          <li key={t.id} data-match={off && match === t.id ? "" : undefined}>
+            <Checkbox
+              checked={t.cleared !== "uncleared"}
+              onCheckedChange={(v) => onMark([t.id], v)}
+              label={
+                <span className="flex items-baseline gap-3">
+                  <span className="text-caption text-tertiary tabular fh-recon-day">{dayLabel(t.date)}</span>
+                  <span className="truncate flex-1">{t.payee || "Unknown payee"}</span>
+                  <Amount value={toMoney(t.amount, currency)} align="end" />
+                </span>
+              }
+            />
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

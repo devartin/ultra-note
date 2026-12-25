@@ -1157,6 +1157,49 @@ pub fn format_number_with_code(x: f64, code: &str, loc: &NumLocale) -> String {
     format_value(&Value::Number(x), code, loc, false).text
 }
 
+/// The number format of amounts in a currency (`USD` → `$#,##0.00`, `EUR` → `"€"#,##0.00`, `CHF` → `"CHF "#,##0.00`),
+/// with its usual decimals unless `decimals` says otherwise. The browser build has the same (`numberEntry.ts`).
+#[must_use]
+pub fn currency_format(code: &str, decimals: Option<usize>) -> String {
+    let code = code.trim().to_ascii_uppercase();
+    let sign = match code.as_str() {
+        "USD" | "AUD" | "CAD" | "NZD" | "HKD" | "SGD" | "MXN" | "ARS" | "CLP" | "COP" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "JPY" | "CNY" => "¥",
+        "INR" => "₹",
+        "KRW" => "₩",
+        "RUB" => "₽",
+        "TRY" => "₺",
+        "ILS" => "₪",
+        "THB" => "฿",
+        "VND" => "₫",
+        "UAH" => "₴",
+        "NGN" => "₦",
+        "PHP" => "₱",
+        "PLN" => "zł",
+        "CZK" => "Kč",
+        "HUF" => "Ft",
+        "BRL" => "R$",
+        "SEK" | "NOK" | "DKK" | "ISK" => "kr",
+        "ZAR" => "R",
+        _ => "",
+    };
+    let sign = match sign {
+        "$" => "$".to_owned(),
+        "" => format!("\"{code} \""),
+        s => format!("\"{s}\""),
+    };
+    let usual = match code.as_str() {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" => 0,
+        _ => 2,
+    };
+    match decimals.unwrap_or(usual) {
+        0 => format!("{sign}#,##0"),
+        n => format!("{sign}#,##0.{}", "0".repeat(n)),
+    }
+}
+
 /// Does the format code display a date or time?
 pub fn is_date_format(code: &str) -> bool {
     !code.is_empty() && cached(code).is_date()

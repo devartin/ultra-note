@@ -23,6 +23,9 @@ React 19/TypeScript frontend.
    dialog with five sections, two-screen first run, the 1.0 motion rules and performance targets. **The desktop app is
    the product:** verify every change against the real Rust backend (`target/devurl/debug/emp-app` or a
    `tauri build --debug` binary, driven by `scripts/e2e`), not only the browser mock.
+7. **Look.** The owner rejected the "Almanac" look on 2026-12-24. `docs/design/LOOK.md` (once it exists) is binding for how
+   everything looks and wins over DESIGN.md, KIT.md and the brief's visual rules. Section 0 (calm surface, full power) and the
+   screen structure in `docs/design/ALMANAC.md` stay binding. `docs/design/IPHONE.md` is the plan for the iPhone app.
 
 ## Ownership
 Every task names the files/directories it owns. Only edit what you own. If you need a change in a file you don't

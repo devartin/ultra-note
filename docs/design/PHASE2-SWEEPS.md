@@ -1,5 +1,7 @@
 # Phase 2 — area sweeps (v3 "paper, ink & keys")
 
+> **History, not a plan.** Work list for version 0.3. See [`ULTRANOTE-1.0.md`](ULTRANOTE-1.0.md) and [`LOOK.md`](LOOK.md) for now.
+
 Phase 1 is merged on `main`. It covers:
 - the v3 kit (tokens, IBM Plex Sans, `<Text>`, `<Amount>`, `<Delta>`, keys, icon picker, motion register);
 - the structure work (Home = the day, sidebar, first run, ⌘K);

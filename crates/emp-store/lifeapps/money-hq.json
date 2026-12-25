@@ -157,7 +157,7 @@
       "title": "How do you want to budget?",
       "quick": true,
       "skippable": false,
-      "help": "You can switch methods later with a tune-up.",
+      "help": "You can switch later, under Change setup.",
       "recommend": "recommend_budget_method",
       "default": "fifty_thirty_twenty",
       "options": [
@@ -182,7 +182,7 @@
         {
           "value": "envelopes",
           "label": "Envelopes",
-          "description": "Fill category envelopes from each paycheck.",
+          "description": "Fill category envelopes from your income.",
           "icon": "mail"
         },
         {
@@ -284,8 +284,7 @@
         "balance": "money",
         "apr": "percent",
         "minPayment": "money",
-        "limit": "money",
-        "onBudget": "bool"
+        "limit": "money"
       }
     },
     {
@@ -447,7 +446,7 @@
     {
       "id": "rituals",
       "kind": "recurrence",
-      "title": "Money rituals",
+      "title": "Money reminders",
       "quick": false,
       "skippable": true,
       "help": "A short weekly check-in and a monthly review keep the budget honest.",
@@ -1125,7 +1124,7 @@
               "apr": "${item.apr}",
               "min_payment": "${item.minPayment}",
               "limit": "${item.limit}",
-              "on_budget": "${item.onBudget}",
+              "on_budget": "{{if(\"${item.type}\" == \"checking\" or \"${item.type}\" == \"savings\" or \"${item.type}\" == \"cash\" or \"${item.type}\" == \"credit_card\" or \"${item.onBudget}\" == \"true\", 1, 0)}}",
               "currency": "${answers.currency.code}",
               "low_threshold": "{{if(answers.method == \"track_only\", 0, 100)}}"
             }
@@ -2096,6 +2095,16 @@
             }
           },
           {
+            "key": "to_account",
+            "name": "To account",
+            "type": "relation",
+            "role": "rec.to_account",
+            "relation": {
+              "db": "accounts",
+              "limit": "one"
+            }
+          },
+          {
             "key": "category",
             "name": "Category",
             "type": "relation",
@@ -3020,7 +3029,7 @@
       "id": "forecast-breach",
       "when": "metrics.forecast_breach and metrics.txn_count > 0",
       "severity": "warn",
-      "title": "Cash may dip below your threshold within 30 days",
+      "title": "Cash may run low within 30 days",
       "body": "Recurring bills and income take the balance to {{fmt_money(metrics.forecast_min_balance_30d)}}, below the low-balance threshold of {{fmt_money(metrics.low_balance_threshold)}}.",
       "mathMetrics": [
         "forecast_min_balance_30d",

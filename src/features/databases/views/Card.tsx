@@ -1,12 +1,12 @@
 /**
- * Row card shared by Board and Gallery (§5.10 board card: radius 10, padding 10, gap 6): optional preview
+ * Row card shared by Board and Gallery (§5.10 board card: a raised block, padding 12): optional preview
  * (cover image from a files property, the row's first image, or a snippet of its page content), icon + title and
  * the view's visible properties as compact chips. Sizes S/M/L.
  * VIS-10: a card gets the round task check before its title only when the database says what "done" means: a
  * task's Done flag (role task.done), its Status (role task.status, complete group) or a visible checkbox named Done
  * or Completed. Ticking it completes the task, as on Home. Every other checkbox is a plain value that shows only when
- * ticked, with its name; values that are not self-describing (numbers, dates, text) carry a small tertiary property
- * name, so "1250" reads "Budget 1250".
+ * ticked, with its name. Under the title the chosen values share one quiet line; a property's name stands only beside a
+ * value that does not say what it is ("Budget $1,250", or two dates on one card).
  */
 import { Check, FileText } from 'lucide-react';
 import { memo, useEffect, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
@@ -100,14 +100,17 @@ export interface CardProps {
   onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   editTitle?: boolean;
   onTitle?: (t: string) => void;
+  /** The "…" shown on hover and focus (RowMenu.tsx). */
+  menu?: ReactNode;
   /** Complete or reopen the card's task in place (the cells to write); without it the check only shows the value. */
   onToggle?: (values: Record<Id, CellValue>) => void;
 }
 
-/** Chips whose value describes itself (a tag, a rating, an id); every other value is shown with its property name. */
-const SELF_DESCRIBING = new Set(['select', 'status', 'multi_select', 'rating', 'unique_id', 'ticker', 'files', 'checkbox']);
+/** Values that need their property's name beside them ("Budget $1,250"): bare numbers and a ticked box. */
+const NEEDS_NAME = (p: Property, c: CellValue | undefined): boolean => p.type === 'number' || p.type === 'money' || p.type === 'checkbox' || (c?.t === 'computed' && (c.v?.kind === 'number' || c.v?.kind === 'money'));
+const DATES = new Set(['date', 'created_time', 'updated_time']);
 
-function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, className, style, ref, dragging, onPointerDown, editTitle, onTitle, onToggle }: CardProps) {
+function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, className, style, ref, dragging, onPointerDown, editTitle, onTitle, onToggle, menu }: CardProps) {
   const preview = card.preview;
   const fileProp = preview !== 'none' && preview !== 'cover' && preview !== 'content' ? preview : undefined;
   const wantContent = preview === 'content' || preview === 'cover';
@@ -115,8 +118,6 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
   const image = fileProp ? firstImage(row, allProps, fileProp) : preview === 'cover' ? (firstImage(row, allProps) ?? content?.image) : preview === 'content' ? content?.image : undefined;
   const titleCell = row.values[titleProp.id];
   const title = titleCell?.t === 'text' ? plainText(titleCell.v) : '';
-  // Inline chips (tags, status, ratings) flow together first; full-width lines (dates, text, numbers) follow.
-  const INLINE = new Set(['select', 'status', 'multi_select', 'checkbox', 'rating', 'unique_id', 'ticker', 'files']);
   const done = doneTarget(allProps, props);
   const checked = !!done && isDone(row, done);
   const chips = props
@@ -124,7 +125,9 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
     .map((p) => ({ p, c: cellFor(row, p.type === 'created_time' ? '$created' : p.type === 'updated_time' ? '$updated' : p.id) }))
     // empty values and unticked checkboxes say nothing on a card
     .filter(({ p, c }) => !isEmptyCell(c) && (p.type !== 'checkbox' || (c?.t === 'check' && c.v === true)))
-    .sort((a, b) => Number(!INLINE.has(a.p.type)) - Number(!INLINE.has(b.p.type)));
+    // a progress bar takes a line of its own, under the values that share one
+    .sort((a, b) => Number(a.p.type === 'progress') - Number(b.p.type === 'progress'));
+  const dates = chips.filter(({ p }) => DATES.has(p.type)).length;
   const showPreview = preview !== 'none' && (image || (preview === 'content' && content?.lines.length) || variant === 'gallery');
   const [draft, setDraft] = useState(title);
   return (
@@ -192,13 +195,14 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
           ) : (
             <span className={cn('edb-card-title-text', !title && 'is-empty')}>{title || 'Untitled'}</span>
           )}
+          {editTitle ? null : menu}
         </div>
         {chips.length ? (
           <div className="edb-card-props">
             {chips.map(({ p, c }) => (
               <div key={p.id} className="edb-card-prop" data-type={p.type} title={p.name}>
                 {p.type === 'checkbox' ? <Check size={12} strokeWidth={2.25} aria-hidden /> : null}
-                {!SELF_DESCRIBING.has(p.type) || p.type === 'checkbox' ? <span className="edb-card-prop-name">{p.name}</span> : null}
+                {NEEDS_NAME(p, c) || (dates > 1 && DATES.has(p.type)) ? <span className="edb-card-prop-name">{p.name}</span> : null}
                 {p.type === 'checkbox' ? null : <CellView prop={p} cell={c} variant="card" readOnly />}
               </div>
             ))}
@@ -209,4 +213,9 @@ function CardImpl({ row, titleProp, props, allProps, card, variant, onOpen, clas
   );
 }
 
-export const Card = memo(CardImpl);
+/** `menu` is a new element on every render but always the same button for the same card: it doesn't re-render it. */
+export const Card = memo(CardImpl, (a, b) => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof CardProps>;
+  for (const k of keys) if (k === 'menu' ? !a.menu !== !b.menu : !Object.is(a[k], b[k])) return false;
+  return true;
+});

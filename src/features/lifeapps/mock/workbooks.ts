@@ -13,6 +13,7 @@ import type { BlockColor, CellStyle, CondFormatRule } from '@/backend/types';
 import studio from '../../../../crates/emp-store/lifeapps/spreadsheet-studio.json';
 import { autoFormatFor } from '@/features/sheets/engine/calc';
 import { BookBuilder } from '@/features/sheets/engine/templates';
+import { currencyFormat } from '@/features/sheets/numberEntry';
 
 interface StyleSpec {
   range: string;
@@ -91,12 +92,17 @@ export function sheetDateFormat(dateFormat: string | undefined): string {
   return dateFormat === 'mdy' ? 'mm/dd/yyyy' : dateFormat === 'dmy' ? 'dd/mm/yyyy' : dateFormat === 'ymd' ? ISO_DATE_FMT : 'mmm d, yyyy';
 }
 
-function styleOf(st: StyleSpec, dateFmt: string): CellStyle {
+/** Rust `workspace_fmt`: the template's `yyyy-mm-dd` in the workspace's date format, `currency` / `currency0` in its
+ *  currency. */
+const workspaceFmt = (f: string, dateFmt: string, currency: string): string =>
+  f === ISO_DATE_FMT ? dateFmt : f === 'currency' ? currencyFormat(currency) : f === 'currency0' ? currencyFormat(currency, 0) : f;
+
+function styleOf(st: StyleSpec, dateFmt: string, currency: string): CellStyle {
   const out: CellStyle = {};
   if (st.role) out.role = st.role;
   if (st.bold || st.italic || st.color) out.font = { ...(st.bold ? { b: true } : {}), ...(st.italic ? { i: true } : {}), ...(st.color ? { color: st.color } : {}) };
   if (st.fill) out.fill = st.fill;
-  if (st.numFmt) out.numFmt = st.numFmt === ISO_DATE_FMT ? dateFmt : st.numFmt;
+  if (st.numFmt) out.numFmt = workspaceFmt(st.numFmt, dateFmt, currency);
   return out;
 }
 
@@ -105,6 +111,8 @@ export interface StudioBuildOpts {
   today: string;
   /** The spreadsheet date format ([`sheetDateFormat`]); ISO when absent. */
   dateFmt?: string;
+  /** The workspace's base currency. */
+  currency: string;
 }
 
 /** Builds one Studio template into `b`; false when the manifest has no such template. */
@@ -129,7 +137,7 @@ export function buildFromManifest(b: BookBuilder, key: string, opts: StudioBuild
         }),
       );
     }
-    for (const st of s.styles ?? []) sh.styleRange(st.range.includes(':') ? st.range : `${st.range}:${st.range}`, styleOf(st, dateFmt));
+    for (const st of s.styles ?? []) sh.styleRange(st.range.includes(':') ? st.range : `${st.range}:${st.range}`, styleOf(st, dateFmt, opts.currency));
     if (s.freeze) sh.freeze(s.freeze[0], s.freeze[1]);
     for (const [col, w] of Object.entries(s.colWidths ?? {})) sh.width(col, w);
     for (const cf of s.condFormats ?? []) {

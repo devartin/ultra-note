@@ -1,4 +1,4 @@
-// Sidebar (1.0 brief §2.1): the header (the workspace name in full, "+ New ▾", Hide), the sections, dragging a row to
+// Sidebar (ALMANAC §4): the header (the workspace name in full, Search and New, Hide), the sections, dragging a row to
 // Favorites without the rows moving under the pointer, the visible Hide button, the edge peek's "Keep sidebar open",
 // Ctrl+\, F6 in both states, and the hidden/shown state surviving restarts. Also guards the relaunch bugs where the
 // docked sidebar came back hidden or off-screen (a slide started while the window was hidden; a stale "compact window"
@@ -49,15 +49,15 @@ export default async function run({ shots }) {
     if (!isOpen(v)) problems.push(`sidebar not open after first run: ${JSON.stringify(v)}`);
     if (!v?.hideBtn) problems.push('no visible "Hide sidebar" button in the sidebar header');
 
-    // Header: the default workspace name shows in full; "+ New" reads as a menu (a caret) and opens one.
+    // Header: the default workspace name shows in full; "+ New" is a menu button.
     const ws = await s.exec(`const n=document.querySelector('aside.emp-sidebar .emp-ws-button .name');return n?{text:n.textContent,cw:n.clientWidth,sw:n.scrollWidth}:null`);
     if (!ws || !/Alex/.test(ws.text) || ws.sw > ws.cw) problems.push(`the workspace name is cut off in the header: ${JSON.stringify(ws)}`);
-    const newRow = await s.exec(`const b=document.querySelector('aside.emp-sidebar .emp-sb-new');return b?{text:b.innerText.trim(),caret:!!b.querySelector('.caret'),popup:b.getAttribute('aria-haspopup')}:null`);
-    if (!newRow || newRow.text !== 'New' || !newRow.caret || !newRow.popup) problems.push(`"+ New" is not a menu button with a caret: ${JSON.stringify(newRow)}`);
+    const newRow = await s.exec(`const b=document.querySelector('aside.emp-sidebar .emp-sb-new');return b?{text:b.innerText.trim(),popup:b.getAttribute('aria-haspopup')}:null`);
+    if (!newRow || newRow.text !== 'New' || !newRow.popup) problems.push(`"New" is not a menu button: ${JSON.stringify(newRow)}`);
 
     // Sections, top to bottom, each with content or its one quiet line; no Templates / Import rows in the body.
     const order = await s.exec(`return [...document.querySelectorAll('aside.emp-sidebar section[aria-label]')].map(e=>e.getAttribute('aria-label'))`);
-    const want = ['Projects', 'Documents', 'Spreadsheets', 'Apps'];
+    const want = ['Apps', 'Projects', 'Documents', 'Spreadsheets'];
     if (JSON.stringify(order.filter((t) => want.includes(t))) !== JSON.stringify(want)) problems.push(`sections out of order: ${JSON.stringify(order)}`);
     if (order.includes('Favorites')) problems.push('Favorites shows while there are no favourites');
     const docs = await sectionText(s, 'Documents');
@@ -72,7 +72,7 @@ export default async function run({ shots }) {
     const body = await s.exec(`return document.querySelector('aside.emp-sidebar .emp-sb-body').innerText`);
     if (/\bTemplates\b|\bImport\b/.test(body)) problems.push('Templates / Import still listed in the sidebar body');
     const footer = await s.exec(`return document.querySelector('aside.emp-sidebar footer').innerText`);
-    if (!/Trash/.test(footer) || !/Settings/.test(footer) || !/Not encrypted|Encrypted/.test(footer)) problems.push(`footer is missing Trash, Settings or the lock status: ${JSON.stringify(footer)}`);
+    if (!/Trash/.test(footer) || !/Settings/.test(footer) || !/encrypted/i.test(footer)) problems.push(`footer is missing Trash, Settings or the lock status: ${JSON.stringify(footer)}`);
     await u.shot('open');
 
     // Drag a row to Favorites (there are none yet): the drop zone lays over the rows above the sections, so the row

@@ -5,12 +5,12 @@
  */
 export const duration = {
   instant: 0,
-  press: 0.1,
+  press: 0.09,
   micro: 0.06,
   fast: 0.1,
   base: 0.14,
-  /** Hover fade-in (brief §4: 100ms). */
-  hover: 0.1,
+  /** Hover appears at once (LOOK.md §7). */
+  hover: 0,
   moderate: 0.2,
   slow: 0.24,
   deliberate: 0.22,
@@ -35,12 +35,12 @@ export const ease = {
 const tw = (d: number) => ({ type: "tween" as const, duration: d, ease: [0.2, 0, 0, 1] as [number, number, number, number] });
 
 /**
- * One curve table. v3 retires overshooting springs outside the three C3 moments (register.ts): every name is now a
+ * One curve table. v3 retires overshooting springs outside the C3 moments (register.ts): every name is now a
  * short ease-out tween, so existing imports keep working and nothing bounces.
- *   release  key release, Kbd release                         C1 100ms
+ *   release  key release, Kbd release                         C1 90ms
  *   thumb    switch thumb, radio                               C1 140ms
  *   pop      confirmations, check badges                       C1 160ms
- *   glide    indicators, tab underline                         C1 140ms
+ *   glide    indicators                                        C1 140ms
  *   settle   sheets, peeks, toasts, sidebar                    C2 200ms
  *   morph    shared-element morphs, reorder, layout shifts     C2 220ms
  *   roll     digits after the user's own edit                  C2 200ms
@@ -48,7 +48,7 @@ const tw = (d: number) => ({ type: "tween" as const, duration: d, ease: [0.2, 0,
  *   drag     drop after a drag                                 C2 200ms
  */
 const table = {
-  release: tw(0.1),
+  release: tw(0.09),
   thumb: tw(0.14),
   pop: tw(0.16),
   glide: tw(0.14),

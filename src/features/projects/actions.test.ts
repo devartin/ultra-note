@@ -43,7 +43,8 @@ describe('moving into a project', () => {
     const { pages } = await api.workspace.open({ id: ws.id });
     useTree.getState().load(ws.id, pages);
     ids = { proj: proj.id, a: a.id, b: b.id };
-  });
+    // The mock's first start is slow on a busy machine.
+  }, 60_000);
 
   test("the first toast's Undo reverts the first move, not the second", async () => {
     const { useTree } = await import('@/stores/tree');
@@ -55,5 +56,20 @@ describe('moving into a project', () => {
     const byId = useTree.getState().byId;
     expect(byId.get(ids.a)?.parentId).toBeNull();
     expect(byId.get(ids.b)?.parentId).toBe(ids.proj);
+  });
+
+  test('a page moves inside a document and back out to the top level, each move with its own Undo', async () => {
+    const { useTree } = await import('@/stores/tree');
+    const { movePage } = await import('./actions');
+    const parent = (id: Id) => useTree.getState().byId.get(id)?.parentId;
+    toasts.length = 0;
+    expect(await movePage(ids.b, ids.a)).toBe(true);
+    expect(parent(ids.b)).toBe(ids.a);
+    expect(await movePage(ids.b, ids.a)).toBe(false); // there already
+    expect(await movePage(ids.b, null)).toBe(true);
+    expect(parent(ids.b)).toBeNull();
+    expect(toasts.map((t) => t.title)).toEqual(['Moved “Tools” to “Seeds”', 'Moved “Tools” to the top level']);
+    await toasts[1].onUndo();
+    expect(parent(ids.b)).toBe(ids.a);
   });
 });

@@ -46,6 +46,7 @@ fn values_that_cannot_be_converted_are_counted_in_plain_words() {
                 TableTarget::Existing {
                     database_id: base.database_id.clone(),
                     mapping: mapping(),
+                    match_by: None,
                 },
                 None,
                 &NoProgress,

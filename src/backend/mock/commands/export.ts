@@ -51,7 +51,8 @@ const isListItem = (kind: string) => kind === 'bulletItem' || kind === 'numbered
 
 /** Escapes Markdown punctuation in plain text, and a `&` that would start a character reference (Rust `escape`). */
 export const escapeMd = (s: string) =>
-  s.replace(/[\\`*_[\]<>#|~$]|&(?=#[xX][0-9a-fA-F]{1,32};|#[0-9]{1,32};|[A-Za-z][A-Za-z0-9]{0,31};)/g, '\\$&');
+  // `==word==` is a highlight: only two that could open one are written with a backslash (Rust `escape`).
+  s.replace(/[\\`*_[\]<>#|~$]|(?<!=)=(?==[^=\s])|&(?=#[xX][0-9a-fA-F]{1,32};|#[0-9]{1,32};|[A-Za-z][A-Za-z0-9]{0,31};)/g, '\\$&');
 
 /** Rust `url`: spaces and parentheses percent-encoded. */
 const mdUrl = (href: string) => href.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
@@ -110,8 +111,8 @@ function mergedText(nodes: readonly TipTapNode[]): TipTapNode[] {
 // ── inline content (Rust `render_inline` and its helpers, fix round 3) ─────────────────────────────────────────
 
 /** A mark written as delimiters around its text, outermost first (Rust `Wrap`). */
-type Wrap = { k: 'link'; href: string } | { k: 'bold' } | { k: 'italic' } | { k: 'strike' } | { k: 'underline' };
-const RANK: Record<Wrap['k'], number> = { link: 0, bold: 1, italic: 2, strike: 3, underline: 4 };
+type Wrap = { k: 'link'; href: string } | { k: 'bold' } | { k: 'italic' } | { k: 'strike' } | { k: 'highlight' } | { k: 'underline' };
+const RANK: Record<Wrap['k'], number> = { link: 0, bold: 1, italic: 2, strike: 3, highlight: 4, underline: 5 };
 const sameWrap = (a: Wrap, b: Wrap) => a.k === b.k && (a.k !== 'link' || a.href === (b as { href: string }).href);
 const hasWrap = (list: readonly Wrap[], w: Wrap) => list.some((x) => sameWrap(x, w));
 
@@ -123,6 +124,7 @@ function wrapOf(m: { type: string; attrs?: unknown }, r: MdOut): Wrap | null {
     case 'bold':
     case 'italic':
     case 'strike':
+    case 'highlight':
     case 'underline':
       return { k: m.type };
     case 'link': {
@@ -141,6 +143,7 @@ function delimOf(w: Wrap, under: boolean): string | null {
   if (w.k === 'bold') return under ? '__' : '**';
   if (w.k === 'italic') return under ? '_' : '*';
   if (w.k === 'strike') return '~~';
+  if (w.k === 'highlight') return '==';
   return null;
 }
 function opener(w: Wrap, under: boolean): Tok {
@@ -184,7 +187,12 @@ function segments(node: TipTapNode, r: MdOut): Seg[] {
       if (attrStr(c, 'kind') === 'date') {
         const start = (c.attrs as { date?: { start?: unknown } } | undefined)?.date?.start;
         seg = { k: 'atom', text: `@${typeof start === 'string' ? start : ''}` };
-      } else seg = { k: 'atom', text: pageLink(attrStr(c, 'pageId') ?? '', r) };
+      } else if (attrStr(c, 'kind') === 'row') {
+        seg = { k: 'atom', text: `[${escapeMd(attrStr(c, 'label')?.trim() || 'Untitled')}](emp://row/${attrStr(c, 'rowId') ?? ''})` };
+      } else {
+        const heading = attrStr(c, 'heading');
+        seg = { k: 'atom', text: pageLink(attrStr(c, 'pageId') ?? '', r) + (heading ? `: ${escapeMd(heading)}` : '') };
+      }
     } else if (c.type === 'emoji') seg = { k: 'atom', text: attrStr(c, 'native') ?? '' };
     else if (c.type === 'mathInline') seg = { k: 'atom', text: `$${attrStr(c, 'latex') ?? ''}$` };
     else continue;
@@ -1015,6 +1023,7 @@ export const handlers: MockHandlers = {
 
     // calendar/*.ics
     ctx.progress(5, total, 'Writing calendars');
+    let eventCount = 0;
     try {
       const now = new Date(ctx.clock.now());
       const from = new Date(now.getTime() - 180 * 86_400_000).toISOString().slice(0, 10);
@@ -1023,6 +1032,7 @@ export const handlers: MockHandlers = {
       const byCal = new Map<string, typeof events>();
       for (const e of events) byCal.set(e.calendarId, [...(byCal.get(e.calendarId) ?? []), e]);
       for (const [cal, list] of byCal) {
+        eventCount += list.length;
         const name = cal.replace(/^(ics|db|google):/, '') || 'Calendar';
         pack.add(pack.unique('calendar/', safeName(name), '.ics'), writeIcs(list.map((e) => ({ uid: `${e.id}@emp.local`, kind: 'event' as const, title: e.title, start: e.start, end: e.end, allDay: e.allDay, location: e.location, description: e.description })), name, now));
       }
@@ -1054,7 +1064,15 @@ export const handlers: MockHandlers = {
     const bytes = ctx.grants.write(req.grantId, new Blob([zip.slice()], { type: 'application/zip' }), 'application/zip');
     ctx.progress(total, total, 'Done');
     if (ctx.vault.isEncrypted()) ctx.vault.securityLog('export_plain');
-    return { bytes };
+    const counts = {
+      pages: docsOnly.length,
+      databases: dbs.length,
+      rows: db ? dbs.reduce((n, d) => n + db.rows(ctx, d.id).length, 0) : 0,
+      spreadsheets: sheets.length,
+      files: entries.filter((e) => e.path.startsWith('attachments/')).length,
+      events: eventCount,
+    };
+    return { bytes, counts };
   },
 };
 

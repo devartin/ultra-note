@@ -1,22 +1,22 @@
 /**
- * The two first-run screens (1.0 brief §2.5). Each renders its own heading (focused on entry) and footer. Plain copy:
- * what the screen does, no coaching, no jargon (§1).
+ * The two first-run screens (1.0 brief §2.5): the heading, the choices, what a choice needs, and one key at the foot,
+ * which stays in sight on a small window. Plain copy: what the screen does, no coaching, no jargon (§1).
  */
-import { ArrowLeft, CandlestickChart, Copy, FileText, ListTodo, LockKeyhole, LockOpen, ReceiptText, Sheet, Sprout, Wallet, type LucideIcon } from "lucide-react";
-import { AnimatePresence, m, useIsPresent } from "motion/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "@/backend";
-import type { PasswordStrength } from "@/backend/types";
-import { usePrivacy } from "@/stores/privacy";
+import { Check, FileText, LockKeyhole, LockOpen, type LucideIcon } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { identity } from "@/features/lifeapps/identity";
+import { isMac } from "@/lib/platform";
 import { Button } from "@/ui/Button";
-import { ChoiceCard } from "@/ui/ChoiceCard";
 import { Input } from "@/ui/Input";
-import { Kbd } from "@/ui/Kbd";
+import { Progress } from "@/ui/Progress";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
-import { AppMark } from "../AppMark";
-import { PasswordField, passwordAcceptable } from "../PasswordField";
+import { NewPasswordFields } from "../NewPasswordFields";
 import { RecoveryCeremony } from "../RecoveryCeremony";
-import { USE_CARDS, type Draft } from "./model";
+import { useNewPassword } from "../newPassword";
+import { USE_CARDS, type Draft, type PrivacyChoice } from "./model";
+
+const here = isMac ? "on this Mac" : "on this computer";
 
 // ───────────────────────────────────────────────────────────────────────────── shared
 
@@ -32,31 +32,28 @@ export function StepHeading({ title, sub }: { title: ReactNode; sub?: ReactNode 
     return () => window.clearTimeout(t);
   }, []);
   return (
-    <div>
+    <>
       <h1 ref={ref} tabIndex={-1} className="onb-title">
         {title}
       </h1>
       {sub ? <p className="onb-sub">{sub}</p> : null}
-    </div>
+    </>
   );
 }
 
-export function Footer({ back, children, hint = true }: { back: (() => void) | null; children: ReactNode; hint?: boolean }) {
+/** The foot of a screen: the key across the column, and the way back as a quiet word under it. */
+export function Footer({ back, children }: { back?: (() => void) | null; children: ReactNode }) {
   return (
-    <div className="onb-foot">
-      {back ? (
-        <Button variant="ghost" icon={ArrowLeft} onClick={back}>
-          Back
-        </Button>
+    <>
+      <div className="onb-foot">{children}</div>
+      {back !== undefined ? (
+        <p className="onb-aside">
+          <button type="button" className="onb-link" disabled={!back} onClick={() => back?.()}>
+            Back
+          </button>
+        </p>
       ) : null}
-      <span className="flex-1" />
-      {hint ? (
-        <span className="onb-hint">
-          <Kbd keys="enter" size="xs" /> to continue
-        </span>
-      ) : null}
-      {children}
-    </div>
+    </>
   );
 }
 
@@ -68,7 +65,7 @@ function Reveal({ show, children, id }: { show: boolean; children: ReactNode; id
       {show ? (
         <m.div
           key={id}
-          className="overflow-hidden"
+          className="onb-reveal"
           initial={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
           // motion: sectionExpand
           animate={reduced ? { opacity: 1, transition: { duration: 0.08 } } : { opacity: 1, height: "auto", transition: { duration: 0.16, ease: [0.2, 0, 0, 1] } }}
@@ -83,17 +80,7 @@ function Reveal({ show, children, id }: { show: boolean; children: ReactNode; id
 
 // ───────────────────────────────────────────────────────────────────────────── 1 · welcome
 
-const CARD_ICON: Record<string, LucideIcon> = {
-  notes: FileText,
-  tasks: ListTodo,
-  habits: Sprout,
-  money: Wallet,
-  investments: CandlestickChart,
-  taxes: ReceiptText,
-  spreadsheets: Sheet,
-};
-
-export function WelcomeStep({ draft, update, next }: { draft: Draft; update: (p: Partial<Draft>) => void; next: () => void }) {
+export function WelcomeStep({ draft, update, next, onBackup }: { draft: Draft; update: (p: Partial<Draft>) => void; next: () => void; onBackup: () => void }) {
   const picks = new Set(draft.picks);
   const toggle = (appId: string) => {
     const set = new Set(picks);
@@ -101,15 +88,18 @@ export function WelcomeStep({ draft, update, next }: { draft: Draft; update: (p:
     else set.add(appId);
     update({ picks: USE_CARDS.flatMap((c) => (c.appId && set.has(c.appId) ? [c.appId] : [])) });
   };
+  const askId = useId();
   return (
-    <div>
-      <AppMark size={40} stage="rest" className="onb-mark" />
-      <StepHeading title="Welcome to Ultranote" sub="Your notes, spreadsheets, tasks and money in one private place on this computer." />
+    <div className="onb-screen">
+      <StepHeading title="Welcome to Ultranote" sub={`Notes, plans and money, in one private place ${here}.`} />
       <div className="onb-field">
         <Input
-          label="Your first name"
-          helper="Optional. Your workspace is named after you."
-          placeholder="First name"
+          label={
+            <span className="onb-label">
+              Your first name <span className="onb-section-note">Optional</span>
+            </span>
+          }
+          wrapperClassName="emp-input-xl"
           value={draft.name}
           maxLength={60}
           autoComplete="given-name"
@@ -123,35 +113,61 @@ export function WelcomeStep({ draft, update, next }: { draft: Draft; update: (p:
           autoFocus
         />
       </div>
-      <h2 className="onb-section" id="onb-use">
-        What would you like to use it for?
-      </h2>
-      <p className="onb-note mt-0">Pick any you like. You can add more later.</p>
-      <div className="onb-cards" role="group" aria-labelledby="onb-use">
-        {USE_CARDS.map((c) => {
-          const always = c.appId === null;
-          const on = always || picks.has(c.appId as string);
-          return (
-            <ChoiceCard
-              key={c.key}
-              role="checkbox"
-              className="onb-card"
-              selected={on}
-              disabled={always}
-              onSelect={() => c.appId && toggle(c.appId)}
-              icon={CARD_ICON[c.key]}
-              title={c.label}
-              description={always ? "Always included" : c.detail}
-            />
-          );
-        })}
+      <div className="onb-ask">
+        <h2 id={askId} className="onb-section">
+          What will you use it for?
+        </h2>
+        <p className="onb-section-note">Change this any time</p>
       </div>
-      <Footer back={null}>
-        <Button variant="primary" onClick={next}>
+      <div className="onb-cards" role="group" aria-labelledby={askId}>
+        {USE_CARDS.map((c) => (
+          <Choice
+            key={c.key}
+            role="checkbox"
+            icon={c.appId ? identity(c.appId).icon : FileText}
+            title={c.label}
+            description={c.detail}
+            selected={c.appId === null || picks.has(c.appId)}
+            fixed={c.appId === null}
+            onSelect={() => c.appId && toggle(c.appId)}
+          />
+        ))}
+      </div>
+      <Footer>
+        <Button variant="primary" size="xl" className="onb-go" onClick={next}>
           Continue
         </Button>
       </Footer>
+      <p className="onb-aside">
+        Used Ultranote before?{" "}
+        <button type="button" className="onb-link" onClick={onBackup}>
+          Open a backup…
+        </button>
+      </p>
     </div>
+  );
+}
+
+/** One line of a list of choices: what it is, a few quiet words, and its tick. */
+function Choice({ role, icon: Icon, title, description, selected, fixed, stacked, onSelect }: { role: "checkbox" | "radio"; icon: LucideIcon; title: string; description: string; selected: boolean; fixed?: boolean; stacked?: boolean; onSelect: () => void }) {
+  return (
+    <button type="button" role={role} aria-checked={selected} disabled={fixed} className="onb-card" data-stacked={stacked ? "" : undefined} data-fixed={fixed ? "" : undefined} onClick={onSelect}>
+      <Icon className="onb-card-icon" aria-hidden />
+      <span className="emp-choice-title">{title}</span>
+      <span className="emp-choice-desc">{description}</span>
+      {fixed ? (
+        <Check className="onb-card-kept" aria-hidden />
+      ) : (
+        <span className="emp-check" data-shape={role === "radio" ? "round" : undefined} data-state={selected ? "checked" : "unchecked"} aria-hidden>
+          <span className="emp-check-cap" />
+          <span className="emp-check-ind">
+            <svg viewBox="0 0 12 12" fill="none">
+              <path className="emp-check-tick" pathLength={1} d="M2.5 6.4 4.9 8.7 9.6 3.6" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -176,135 +192,86 @@ export function PrivateStep(props: PrivateStepProps) {
 }
 
 function ChoosePart({ draft, update, back, creating, opening, error, onCreate, onStart }: PrivateStepProps) {
-  const [strength, setStrength] = useState<PasswordStrength | null>(null);
-  const [suggesting, setSuggesting] = useState(false);
-  const [suggested, setSuggested] = useState<string | null>(null);
-  const copySensitive = usePrivacy((s) => s.copySensitive);
+  // A press on the card moves on to the password; the arrow keys stay on the cards.
+  const [toPassword, setToPassword] = useState(false);
+  const cards = useRef<HTMLDivElement>(null);
   const withPassword = draft.privacy === "password";
-  const ok = passwordAcceptable(draft.password, strength);
-  const match = draft.password === draft.confirm;
-  const canCreate = withPassword && ok && match && !creating;
+  const chosen = useNewPassword(draft.password, draft.confirm);
 
-  const suggest = async () => {
-    setSuggesting(true);
-    try {
-      const { passphrase } = await api.password.generate();
-      setSuggested(passphrase);
-      update({ password: passphrase, confirm: passphrase });
-    } catch {
-      /* the button stays; typing a password still works */
-    } finally {
-      setSuggesting(false);
+  /** Continue, or Enter in a password field. */
+  const submit = async () => {
+    if (!creating && draft.password && (await chosen.check())) onCreate();
+  };
+
+  const choose = (privacy: PrivacyChoice, focusPassword: boolean) => {
+    setToPassword(focusPassword);
+    update({ privacy });
+    if (focusPassword) chosen.passwordRef.current?.focus();
+  };
+  // Arrows move between the two, as in any pair of radio buttons; Enter on "Not now" once it is chosen goes on.
+  const onCardKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const radios = [...(cards.current?.querySelectorAll<HTMLButtonElement>("[role=radio]") ?? [])];
+    const at = radios.indexOf(e.target as HTMLButtonElement);
+    if (at < 0) return;
+    if (e.key === "Enter" && at === 1 && draft.privacy === "none") {
+      e.preventDefault();
+      onStart();
+    } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      radios[1 - at]?.focus();
+      choose(at === 0 ? "none" : "password", false);
     }
   };
-  const showSuggestion = !!suggested && draft.password === suggested;
 
   return (
-    <div>
-      <StepHeading title="Keep it private?" sub="Everything stays on this computer. A password also encrypts it, so nobody else who uses this computer can read it." />
-      <div className="onb-cards is-two" role="radiogroup" aria-label="Keep it private?">
-        <ChoiceCard
-          role="radio"
-          className="onb-card"
-          selected={withPassword}
-          onSelect={() => update({ privacy: "password" })}
-          icon={LockKeyhole}
-          title="Lock with a password"
-          description="Everything is encrypted. You’ll unlock Ultranote with your password."
-        />
-        <ChoiceCard
-          role="radio"
-          className="onb-card"
-          selected={draft.privacy === "none"}
-          onSelect={() => update({ privacy: "none" })}
-          icon={LockOpen}
-          title="Not now"
-          description="You can turn this on any time in Settings."
-        />
+    <div className="onb-screen">
+      <StepHeading title="Keep it private?" sub={`Everything stays ${here}. A password also keeps it from anyone else who uses it.`} />
+      <div ref={cards} className="onb-cards" role="radiogroup" aria-label="Keep it private?" onKeyDown={onCardKey}>
+        <Choice role="radio" stacked icon={LockKeyhole} title="Lock with a password" description="Encrypted. You type it to open Ultranote." selected={withPassword} onSelect={() => choose("password", true)} />
+        <Choice role="radio" stacked icon={LockOpen} title="Not now" description="You can add a password any time in Settings." selected={draft.privacy === "none"} onSelect={() => choose("none", false)} />
       </div>
-      <Reveal show={withPassword} id="pw">
-        <div className="flex flex-col gap-4 pt-6">
-          <PasswordField
-            label="Password"
-            purpose="new"
-            value={draft.password}
-            onChange={(password) => update({ password })}
-            strength
-            onStrength={setStrength}
-            autoFocus
-            trailing={
-              <Button size="xs" variant="ghost" loading={suggesting} onClick={() => void suggest()}>
-                Suggest one
-              </Button>
-            }
-          />
-          <AnimatePresence initial={false}>
-            {showSuggestion ? (
-              <m.div
-                key="suggested"
-                className="onb-suggest"
-                initial={{ opacity: 0 }}
-                // motion: menuOpen (the name suggestion)
-                animate={{ opacity: 1, transition: { duration: 0.12 } }}
-                exit={{ opacity: 0, transition: { duration: 0.08 } }}
-                role="status"
-              >
-                <div className="min-w-0 flex-1">
-                  <span className="onb-suggest-label">Your new password</span>
-                  <code className="onb-suggest-value" data-sensitive="">
-                    {suggested}
-                  </code>
-                  <span className="onb-suggest-help">Write it down or keep it in a password manager.</span>
-                </div>
-                <Button size="sm" icon={Copy} onClick={() => suggested && copySensitive(suggested)}>
-                  Copy
-                </Button>
-              </m.div>
-            ) : null}
-          </AnimatePresence>
-          <PasswordField
-            label="Confirm password"
-            purpose="new"
-            value={draft.confirm}
-            onChange={(confirm) => update({ confirm })}
-            error={draft.confirm && !match ? "The passwords don’t match" : undefined}
-            onEnter={() => canCreate && onCreate()}
-          />
-          <p className="onb-note mt-0">There’s no way to reset a forgotten password. Next you’ll get a recovery key, the only other way in.</p>
-        </div>
-      </Reveal>
-      <Reveal show={draft.privacy === "none"} id="none">
-        <p className="onb-note">Anyone who can sign in to your account on this computer could open your workspace files.</p>
-      </Reveal>
-      {error ? (
-        <p className="emp-helper mt-4" data-invalid="" role="alert">
-          <span>{error}</span>
-        </p>
-      ) : null}
-      <Footer back={creating || opening ? null : back} hint={draft.privacy === "none"}>
+      <div className="onb-form">
+        <Reveal show={withPassword} id="pw">
+          <div className="onb-secret">
+            <NewPasswordFields password={draft.password} confirm={draft.confirm} onChange={update} chosen={chosen} onEnter={() => void submit()} autoFocus={toPassword} />
+            <p className="onb-note">Nobody can reset a forgotten password. Next you get a recovery key, the only other way in.</p>
+          </div>
+        </Reveal>
+        {error ? (
+          <p className="emp-helper mt-4" data-invalid="" role="alert">
+            <span>{error}</span>
+          </p>
+        ) : null}
+      </div>
+      <Footer back={creating || opening ? null : back}>
         {withPassword ? (
-          <Button variant="primary" onClick={onCreate} disabled={!canCreate} loading={creating} className="min-w-[132px]">
+          <Button variant="primary" size="xl" className="onb-go" onClick={() => void submit()} disabled={!draft.password} loading={creating}>
             Continue
           </Button>
         ) : (
-          <Button variant="primary" onClick={onStart} disabled={draft.privacy !== "none"} loading={opening}>
+          <Button variant="primary" size="xl" className="onb-go" onClick={onStart} disabled={draft.privacy !== "none"} loading={opening}>
             Start using Ultranote
           </Button>
         )}
       </Footer>
+      {/* Under the button: above it, the words pushed the button away from the click on its way (newcomer). */}
+      <Reveal show={draft.privacy === "none"} id="none">
+        <p className="onb-note">Anyone who can use your account {here} can open your files. Backups stay off until you turn them on in Settings.</p>
+      </Reveal>
       <AnimatePresence>
         {creating && withPassword ? (
           <m.div
             key="securing"
-            className="emp-forge"
+            className="onb-forge"
             initial={{ opacity: 0 }}
-            // motion: vaultUnlock (the key forge, part of setting up the lock)
+            // motion: vaultUnlock (part of setting up the lock)
             animate={{ opacity: 1, transition: { duration: 0.18 } }}
             exit={{ opacity: 0, transition: { duration: 0.24, delay: 0.1 } }}
             role="status"
             aria-live="polite"
           >
-            <ForgeGlyph />
+            <span className="onb-forge-label">Encrypting your workspace…</span>
+            <Progress indeterminate aria-label="Encrypting your workspace" />
           </m.div>
         ) : null}
       </AnimatePresence>
@@ -314,57 +281,14 @@ function ChoosePart({ draft, update, back, creating, opening, error, onCreate, o
 
 function RecoveryPart({ words, opening, error, onStart }: PrivateStepProps & { words: string[] }) {
   return (
-    <div>
-      <StepHeading title="Save your recovery key" sub="If you ever forget your password, these 24 words are the only other way in." />
-      <div className="mt-6">
-        <RecoveryCeremony words={words} allowSkip={false} continueLabel="Start using Ultranote" busy={opening} onDone={() => onStart()} />
-      </div>
-      {error ? (
-        <p className="emp-helper mt-3" data-invalid="" role="alert">
-          <span>{error}</span>
-        </p>
-      ) : null}
-    </div>
+    <RecoveryCeremony
+      intro={<StepHeading title="Save your recovery key" sub="If you ever forget your password, these 24 words are the only other way in." />}
+      words={words}
+      allowSkip={false}
+      continueLabel="Start using Ultranote"
+      busy={opening}
+      problem={error}
+      onDone={() => onStart()}
+    />
   );
 }
-
-/**
- * While the key is derived: the three slabs of the mark close up as the progress line fills (part of the vault
- * moment; the length is the real key-derivation work). It reports no intermediate progress, so the line eases toward
- * 92% and closes the last stretch when the workspace exists (the overlay's exit); it never claims completion early.
- */
-function ForgeGlyph() {
-  const reduced = useReducedMotionPref();
-  const present = useIsPresent();
-  const [p, setP] = useState(0);
-  useEffect(() => {
-    if (!present) {
-      setP(1);
-      return;
-    }
-    if (reduced) return;
-    const t0 = performance.now();
-    let raf = 0;
-    const tick = () => {
-      const t = (performance.now() - t0) / 1000;
-      const v = Math.min(0.92, 1 - Math.exp(-t / 0.42));
-      setP(v);
-      if (v < 0.919) raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [present, reduced]);
-  const shown = reduced ? (present ? 0.5 : 1) : p;
-  return (
-    <>
-      <AppMark size={72} stage="exploded" assemble={shown} />
-      <div className="mt-6 flex w-[220px] flex-col items-center gap-3">
-        <span className="emp-forge-groove" aria-hidden>
-          <i style={{ transform: `scaleX(${shown})` }} />
-        </span>
-        <span className="text-body-sm text-secondary">{present ? "Encrypting your workspace…" : "Encrypted"}</span>
-      </div>
-    </>
-  );
-}
-

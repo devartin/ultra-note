@@ -1,6 +1,10 @@
 /**
- * Breadcrumbs (§5.11): 28px ghost-sm items, "/" separators in tertiary. More than 4 levels collapse the middle into a
- * "…" menu. The current page's crumb opens an inline rename popover (title + icon live in the editor too).
+ * Breadcrumbs (§5.11, ALMANAC §4): where you are, in words. Icons stay with the pages themselves (the sidebar, the
+ * "…" menu that takes the middle of a trail longer than 4). The current page's crumb opens an inline rename popover
+ * (title + icon live in the editor too). An app's tab is not repeated here: its band says which one is open.
+ *
+ * A trail of one name says what the title right under it says, so it stays out of sight (and out of the keyboard's way)
+ * until that title has scrolled away or the sidebar, which marks the place, is hidden: `always`.
  */
 import { CalendarDays, ChartLine, ChevronRight, Ellipsis, House, LayoutGrid, Settings, Trash2, Calendar } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -172,7 +176,7 @@ function useCrumbs(): Crumb[] {
           icon: ic(id?.icon ?? LayoutGrid),
           route: { t: "app", instanceId: route.instanceId },
         },
-        ...(route.tab ? [{ key: route.tab, label: tabLabel(route.tab), icon: null }] : []),
+        ...(route.tab?.startsWith("holding:") ? [{ key: route.tab, label: holdingLabel(route.tab), icon: null }] : []),
       ];
     }
     case "row":
@@ -182,14 +186,15 @@ function useCrumbs(): Crumb[] {
   }
 }
 
-export function Breadcrumbs() {
+export function Breadcrumbs({ always }: { always: boolean }) {
   const crumbs = useCrumbs();
   if (!crumbs.length) return null;
+  const repeats = !always && crumbs.length === 1;
   const collapse = crumbs.length > 4;
   const visible = collapse ? [crumbs[0], null, ...crumbs.slice(-2)] : crumbs;
   const hidden = collapse ? crumbs.slice(1, -2) : [];
   return (
-    <nav className="emp-crumbs no-drag" aria-label="Breadcrumbs">
+    <nav className="emp-crumbs no-drag" aria-label="Breadcrumbs" data-repeats={repeats ? "" : undefined} inert={repeats || undefined}>
       {/* Route changes are C0: the trail is simply the new trail, with no slide or stagger. */}
       {visible.map((c, i) => (
           <span key={c?.key ?? "more"} className="emp-crumb-slot">
@@ -219,7 +224,6 @@ export function Breadcrumbs() {
                 onClick={() => c.route && navigate(c.route)}
                 disabled={!c.route}
               >
-                {c.icon}
                 <span>{c.label}</span>
               </button>
             )}
@@ -244,7 +248,6 @@ function CurrentCrumb({ crumb, meta }: { crumb: Crumb; meta: PageMeta }) {
     <Popover open={open} onOpenChange={(o) => (o ? setOpen(true) : commit())}>
       <PopoverTrigger asChild>
         <button type="button" className="emp-crumb" aria-current="page" aria-label={`${crumb.label}, rename`}>
-          {crumb.icon}
           <span>{crumb.label}</span>
         </button>
       </PopoverTrigger>
@@ -272,11 +275,7 @@ function CurrentCrumb({ crumb, meta }: { crumb: Crumb; meta: PageMeta }) {
 
 export default Breadcrumbs;
 
-/** Tab ids that don't title-case cleanly. */
-const TAB_LABELS: Record<string, string> = { networth: "Net worth", ips: "Investment policy", checkin: "Check-in" };
-
-function tabLabel(tab: string): string {
-  // A holding page (`holding:<SYMBOL>:<MIC>`, or `holding:<SYMBOL>`) is named by its ticker, as the page itself is.
-  if (tab.startsWith("holding:")) return tab.slice(8).split(":")[0] || "Holding";
-  return TAB_LABELS[tab] ?? tab.replace(/[-_]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+/** A holding page (`holding:<SYMBOL>:<MIC>`, or `holding:<SYMBOL>`) is named by its ticker, as the page itself is. */
+function holdingLabel(tab: string): string {
+  return tab.slice(8).split(":")[0] || "Holding";
 }

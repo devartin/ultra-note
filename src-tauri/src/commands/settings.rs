@@ -61,10 +61,13 @@ pub async fn settings_set_device(app: AppHandle, req: PatchReq) -> ApiResult<Dev
     check_patch(&req.patch)?;
     blocking(move || {
         let state = app.state::<AppState>();
-        match state.store_opt() {
-            Some(store) => Ok(store.settings_set_device(&req.patch)?),
-            None => state.patch_pending_device_settings(&req.patch),
-        }
+        let next = match state.store_opt() {
+            Some(store) => store.settings_set_device(&req.patch)?,
+            None => state.patch_pending_device_settings(&req.patch)?,
+        };
+        #[cfg(mobile)]
+        crate::lifecycle::apply_theme(&app, &next.theme);
+        Ok(next)
     })
     .await
 }

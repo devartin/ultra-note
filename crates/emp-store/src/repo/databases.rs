@@ -16,11 +16,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::codec::{Codec, RecordLoc};
+use crate::import::table::{ColumnReader, Read};
 use crate::model::sort_key::key_between;
 use crate::model::{
     BlockColor, PageKind, PageMeta, PagePayload, VersionReason, VersionTargetKind, ids::new_id,
     validate_title,
 };
+use crate::query::amount::column_currency;
 use crate::query::cells;
 use crate::query::compute::{DbData, Evaluator, MAX_WORLD_DBS, World, relation_targets};
 use crate::query::config::{self, DualRef, HasConfig, RelationConfig, SelectConfig};
@@ -1121,6 +1123,13 @@ fn normalize_options(config: &mut Map<String, Value>, status: bool) -> Result<()
 
 // ───────────────────────────────────────────────────────────────────────────── property creation
 
+/// The workspace's currency (Settings), for money that names none.
+fn base_currency(conn: &Connection, codec: &Codec) -> Result<String> {
+    Ok(crate::repo::settings::read_vault(conn, codec)?
+        .base_currency
+        .to_ascii_uppercase())
+}
+
 /// Everything needed to create one property inside a transaction.
 struct NewProp<'a> {
     db_id: &'a str,
@@ -1298,6 +1307,10 @@ fn create_prop_tx(tx: &Connection, codec: &Codec, np: NewProp<'_>) -> Result<Vec
                 db_dirty = true;
             }
         }
+        // Money is in the workspace's currency unless another one is asked for.
+        PropType::Money if config.get("currency").and_then(Value::as_str).is_none() => {
+            config.insert("currency".into(), json!(base_currency(tx, codec)?));
+        }
         // A new number reads 1,250, not 1250, unless another format is asked for (VIS-09; the mock's defaultConfig).
         PropType::Number if !config.contains_key("format") => {
             config.insert("format".into(), json!("comma"));
@@ -1423,16 +1436,27 @@ pub fn conversion_keeps_values(from: PropType, to: PropType) -> bool {
         )
 }
 
+/// An installed app reads this property (it has a role there): the app stops working when the type changes or the
+/// property goes, so neither is offered. Anything an app left behind (uninstalled, detached) is free to change.
+fn used_by_app(tx: &Connection, codec: &Codec, db_id: &str, p: &PropertyPayload) -> Result<bool> {
+    if p.role.is_none() {
+        return Ok(false);
+    }
+    let Some(page) = load_page(tx, db_id)? else {
+        return Ok(false);
+    };
+    let Some(app) = decode_page(codec, &page)?.app_instance_id else {
+        return Ok(false);
+    };
+    Ok(crate::repo::lifeapps::load_instance(tx, codec, &app)?.is_some_and(|i| !i.payload.detached))
+}
+
 /// One value converted for [`Store::db_property_convert`]; `None` clears it (it doesn't fit the new type). Choices
 /// keep their option ids, numbers and money convert directly; everything else goes through its text
-/// ([`cells::display`]) and is read as an import reads it, in the date format setting's day/month order.
+/// ([`cells::display`]), which the app wrote itself: numbers with a point, dates year first. (Text a person wrote is
+/// read by [`ColumnReader`].)
 #[must_use]
-pub fn convert_value(
-    from: &Property,
-    to: &Property,
-    v: &CellValue,
-    day_first: bool,
-) -> Option<CellValue> {
+pub fn convert_value(from: &Property, to: &Property, v: &CellValue) -> Option<CellValue> {
     use PropType as T;
     let id = match v {
         CellValue::Select { v } | CellValue::Status { v } => v.clone(),
@@ -1458,7 +1482,7 @@ pub fn convert_value(
         (T::Select | T::Status | T::MultiSelect, T::Status) => {
             id.map(|id| CellValue::Status { v: Some(id) })
         }
-        _ => cells::from_text_order(to, &cells::display(v, from), day_first),
+        _ => cells::from_text(to, &cells::display(v, from)),
     }?;
     cells::validate(to, out).ok().flatten()
 }
@@ -2022,6 +2046,46 @@ impl Store {
                             bump(tx, &row.database_id, false, true)?;
                         }
                     }
+                    PropType::Money => {
+                        // A code, however it was typed: "gbp" is GBP, "£" is no code.
+                        if let Some(c) = p.config.get("currency").and_then(Value::as_str) {
+                            let code = c.trim().to_ascii_uppercase();
+                            if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+                                return Err(StoreError::invalid_field(
+                                    "config",
+                                    "a currency is a code of three letters, such as EUR",
+                                ));
+                            }
+                            p.config.insert("currency".into(), json!(code));
+                        }
+                        // A one-currency column: its amounts are in the currency the column says.
+                        let cur = p.config.get("currency").and_then(Value::as_str);
+                        let per_row = p.config.get("perRowCurrency") == Some(&json!(true));
+                        if let Some(code) = cur.filter(|c| {
+                            !per_row && row.payload.config.get("currency") != Some(&json!(c))
+                        }) {
+                            let code = code.to_owned();
+                            for r in load_rows(tx, codec, &row.database_id)? {
+                                let Some(CellValue::Money { v, cur }) =
+                                    r.payload.values.get(&row.id)
+                                else {
+                                    continue;
+                                };
+                                if *cur == code {
+                                    continue;
+                                }
+                                let v = v.clone();
+                                let mut rp = r.payload.clone();
+                                let cell = CellValue::Money {
+                                    v,
+                                    cur: code.clone(),
+                                };
+                                rp.values.insert(row.id.clone(), cell);
+                                save_row_payload(tx, codec, &r.id, r.rev, &rp, r.updated_at)?;
+                            }
+                            bump(tx, &row.database_id, false, true)?;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2080,8 +2144,8 @@ impl Store {
         let now = self.now();
         let sess = Arc::clone(&s);
         let id_owned = id.to_owned();
-        // Text reads as dates in the date format setting's day/month order, as a table import reads it.
-        let day_first = self.vault_settings().is_ok_and(|v| v.day_first());
+        // Text reads as a table import reads it: by the column's own marks, then the workspace's region.
+        let rules = self.table_rules()?;
         progress.progress(0, 1, "convert");
         let (prop, db) = self.write(move |tx| {
             let codec = &sess.codec;
@@ -2096,6 +2160,12 @@ impl Store {
                     "This property can’t change to that type. Add a new property instead.",
                 ));
             }
+            if used_by_app(tx, codec, &row.database_id, &row.payload)? {
+                return Err(StoreError::invalid_field(
+                    "to",
+                    "An app uses this property, so its type can’t change. Add a new property instead.",
+                ));
+            }
             let rows = load_rows(tx, codec, &row.database_id)?;
             // pre_bulk version: the property and every old value.
             let old: BTreeMap<String, CellValue> = rows
@@ -2107,20 +2177,6 @@ impl Store {
                         .map(|v| (r.id.clone(), v.clone()))
                 })
                 .collect();
-            crate::repo::versions::insert_version(
-                tx,
-                codec,
-                &row.database_id,
-                VersionTargetKind::DbSchema,
-                VersionReason::PreBulk,
-                Some(format!(
-                    "Before converting {} to {}",
-                    from.name,
-                    to.as_str()
-                )),
-                &json!({ "property": from, "values": old }),
-                now,
-            )?;
             let mut cfg = config.unwrap_or_default();
             if matches!(
                 to,
@@ -2134,20 +2190,68 @@ impl Store {
                 )?;
                 config::set(&mut cfg, "options", &opts);
             }
-            if to == PropType::Money && !cfg.contains_key("currency") {
-                cfg.insert("currency".into(), json!("USD"));
+            // Text a person wrote is read as one column, the way a table import reads it.
+            let texts: Vec<String> = rows
+                .iter()
+                .filter(|_| from.kind == PropType::Text)
+                .filter_map(|r| r.payload.values.get(&row.id))
+                .map(cells::plain_text)
+                .collect();
+            if to == PropType::Money {
+                // Amounts that name their currency say what the column holds; the rest is in the one asked for, or
+                // the workspace's.
+                let asked = cfg
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| rules.currency.clone(), str::to_owned);
+                let found = column_currency(
+                    texts.iter().map(String::as_str),
+                    &[&asked, &rules.currency],
+                );
+                let found = found.ok().flatten();
+                if found.as_ref().is_some_and(|c| c.mixed) {
+                    cfg.insert("perRowCurrency".into(), json!(true));
+                }
+                let currency = found.map_or(asked, |c| c.code);
+                cfg.insert("currency".into(), json!(currency));
             }
             let target = Property {
                 kind: to,
                 config: cfg.clone(),
                 ..from.clone()
             };
+            // Filters on the column keep meaning the same rows.
+            let views =
+                crate::repo::views::convert_property_filters(tx, codec, &row.database_id, &from, &target)?;
+            crate::repo::versions::insert_version(
+                tx,
+                codec,
+                &row.database_id,
+                VersionTargetKind::DbSchema,
+                VersionReason::PreBulk,
+                Some(format!(
+                    "Before converting {} to {}",
+                    from.name,
+                    to.as_str()
+                )),
+                &json!({ "property": from, "values": old, "views": views }),
+                now,
+            )?;
+            let reader = (from.kind == PropType::Text)
+                .then(|| ColumnReader::new(&target, texts.iter().map(String::as_str), &rules, true));
             for r in &rows {
                 let Some(v) = r.payload.values.get(&row.id) else {
                     continue;
                 };
                 let mut p = r.payload.clone();
-                match convert_value(&from, &target, v, day_first) {
+                let next = match &reader {
+                    Some(reader) => match reader.read(&cells::display(v, &from)) {
+                        Read::Value(v, _) => Some(v),
+                        Read::Blank | Read::Lost => None,
+                    },
+                    None => convert_value(&from, &target, v),
+                };
+                match next {
                     Some(nv) => p.values.insert(row.id.clone(), nv),
                     None => p.values.remove(&row.id),
                 };
@@ -2182,6 +2286,9 @@ impl Store {
             property: Property,
             #[serde(default)]
             values: BTreeMap<String, CellValue>,
+            /// Filters the conversion rewrote.
+            #[serde(default)]
+            views: BTreeMap<String, crate::repo::views::FilterChange>,
         }
         let snap: Snap = serde_json::from_value(snapshot)
             .map_err(|_| StoreError::Integrity("unreadable schema version".into()))?;
@@ -2210,6 +2317,19 @@ impl Store {
                         .map(|v| (r.id.clone(), v.clone()))
                 })
                 .collect();
+            let restored = Property {
+                kind: snap.property.kind,
+                config: snap.property.config.clone(),
+                ..current.clone()
+            };
+            let views = crate::repo::views::restore_property_filters(
+                tx,
+                codec,
+                &db,
+                &current,
+                &restored,
+                &snap.views,
+            )?;
             crate::repo::versions::insert_version(
                 tx,
                 codec,
@@ -2217,14 +2337,9 @@ impl Store {
                 VersionTargetKind::DbSchema,
                 VersionReason::PreRestore,
                 None,
-                &json!({ "property": current, "values": cur_values }),
+                &json!({ "property": current, "values": cur_values, "views": views }),
                 now,
             )?;
-            let restored = Property {
-                kind: snap.property.kind,
-                config: snap.property.config.clone(),
-                ..current
-            };
             for r in &rows {
                 let old = snap.values.get(&r.id).cloned();
                 let now_v = r.payload.values.get(&row.id);
@@ -2273,6 +2388,12 @@ impl Store {
             let row = load_prop(tx, codec, &id_owned)?.ok_or(StoreError::NotFound("property"))?;
             if row.payload.kind == PropType::Title {
                 return Err(StoreError::invalid("the title property cannot be deleted"));
+            }
+            if used_by_app(tx, codec, &row.database_id, &row.payload)? {
+                return Err(StoreError::invalid_field(
+                    "id",
+                    "An app uses this property, so it can’t be deleted. You can hide it instead.",
+                ));
             }
             tx.prepare_cached("UPDATE db_properties SET deleted_at = ?2 WHERE id = ?1")?
                 .execute(params![row.id, now])?;
@@ -2473,6 +2594,56 @@ impl Store {
         Ok(p)
     }
 
+    /// Adds options to a select, status or tags column (a table import that brings new names), coloured from the
+    /// palette after the ones it has. Names it has already (ignoring ASCII case) and those past [`MAX_OPTIONS`] are
+    /// left out.
+    pub(crate) fn db_select_options_add(
+        &self,
+        property_id: &str,
+        names: Vec<String>,
+    ) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let s = self.session()?;
+        let now = self.now();
+        let sess = Arc::clone(&s);
+        let pid = property_id.to_owned();
+        let db = self.write(move |tx| {
+            let codec = &sess.codec;
+            let row = load_prop(tx, codec, &pid)?.ok_or(StoreError::NotFound("property"))?;
+            let group = (row.payload.kind == PropType::Status).then_some(StatusGroup::Todo);
+            let mut cfg: SelectConfig = config::read(&row.payload.config);
+            for name in names {
+                if cfg.options.len() >= MAX_OPTIONS {
+                    break;
+                }
+                if cfg
+                    .options
+                    .iter()
+                    .any(|o| o.name.eq_ignore_ascii_case(&name))
+                {
+                    continue;
+                }
+                let color = OPTION_PALETTE[cfg.options.len() % OPTION_PALETTE.len()];
+                cfg.options.push(SelectOption {
+                    id: new_id(),
+                    name,
+                    color,
+                    group,
+                });
+            }
+            let mut p = row.payload.clone();
+            config::set(&mut p.config, "options", &cfg.options);
+            save_prop(tx, codec, &row, &p)?;
+            bump_edited(tx, &row.database_id, true, false, now)?;
+            Ok(row.database_id)
+        })?;
+        self.db_edited([&db]);
+        self.db_changed(&db);
+        Ok(())
+    }
+
     /// `db_select_option_delete`: removes the option and clears it from every row.
     pub fn db_select_option_delete(&self, property_id: &str, option_id: &str) -> Result<Property> {
         let s = self.session()?;
@@ -2638,6 +2809,35 @@ impl Store {
                     })
                 })
                 .take(limit)
+                .collect())
+        })
+    }
+
+    /// `db_relation_options` with `ids`: the titles of these rows of the relation's target database (at most 500), so
+    /// a linked row shows its name however long that database is. Rows that are gone are left out.
+    pub fn db_relation_titles(
+        &self,
+        property_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<RelationOption>> {
+        if ids.len() > 500 {
+            return Err(StoreError::TooLarge("ids"));
+        }
+        let s = self.session()?;
+        self.read(|c| {
+            let p = load_prop(c, &s.codec, property_id)?.ok_or(StoreError::NotFound("property"))?;
+            if p.payload.kind != PropType::Relation {
+                return Err(StoreError::invalid("not a relation"));
+            }
+            let d = load_db_data(c, &s.codec, &p.payload.relation().target_database_id)?;
+            let want: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+            Ok((0..d.rows.len())
+                .filter(|&i| want.contains(d.rows[i].id.as_str()))
+                .map(|i| RelationOption {
+                    id: d.rows[i].id.clone(),
+                    title: d.row_title(i),
+                    icon: d.rows[i].payload.icon.clone(),
+                })
                 .collect())
         })
     }

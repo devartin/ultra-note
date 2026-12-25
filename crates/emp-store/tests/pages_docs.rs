@@ -652,3 +652,27 @@ fn export_markdown_with_links_and_assets() {
     assert!(md.contains("assets/"));
     assert!(out.path().join("Source page").join("Child.md").exists());
 }
+
+/// Reported on 40 nested quotes in an imported page: it saved, and could never be opened again.
+#[test]
+fn a_page_nested_deeper_than_the_reader_goes_still_opens() {
+    let e = env(false);
+    let page = e.page(None, "Deep");
+    let mut inner = emp_store::doc::schema::container(common::para("level 60"), None).unwrap();
+    for n in (1..60).rev() {
+        inner = emp_store::doc::schema::container(
+            common::para(&format!("level {n}")),
+            Some(vec![inner]),
+        )
+        .unwrap();
+    }
+    let doc = emp_store::model::TipTapDoc::from_blocks(vec![inner]);
+    let rev = e.store.page_get(&page).unwrap().doc_rev;
+    e.store
+        .page_save_doc(&page, emp_store::model::DocOwnerKind::Page, doc, rev)
+        .unwrap();
+    let back = serde_json::to_string(&e.store.page_get(&page).unwrap().doc.unwrap()).unwrap();
+    for n in 1..=60 {
+        assert!(back.contains(&format!("level {n}\"")), "level {n} is gone");
+    }
+}

@@ -1,0 +1,477 @@
+/*
+ * Money, Investments, Markets and Taxes on the iPhone (docs/design/LOOK.md §4 to §6). Everything starts with .ph-money-.
+ * Colour is the person's own: a category's mark, its piece of the month and its budget bar are one colour.
+ */
+
+/* ── a category's colour (`data-c` is one of the seven hues, from `hueOf`) ── */
+:is(.ph-money-mark, .ph-money-bar > i, .ph-money-fill) {
+  --m: var(--c-slate);
+}
+:is(.ph-money-mark, .ph-money-bar > i, .ph-money-fill)[data-c="blue"] { --m: var(--c-blue); }
+:is(.ph-money-mark, .ph-money-bar > i, .ph-money-fill)[data-c="green"] { --m: var(--c-green); }
+:is(.ph-money-mark, .ph-money-bar > i, .ph-money-fill)[data-c="teal"] { --m: var(--c-teal); }
+:is(.ph-money-mark, .ph-money-bar > i, .ph-money-fill)[data-c="amber"] { --m: var(--c-amber); }
+:is(.ph-money-mark, .ph-money-bar > i, .ph-money-fill)[data-c="coral"] { --m: var(--c-coral); }
+:is(.ph-money-mark, .ph-money-bar > i, .ph-money-fill)[data-c="rose"] { --m: var(--c-rose); }
+
+.ph-money-mark {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-bar);
+  background: var(--m);
+}
+.ph-money-mark[data-c="none"] {
+  background: none;
+  box-shadow: var(--ph-money-hollow);
+  --ph-money-hollow: inset 0 0 0 1.5px var(--border-strong);
+}
+.ph-row-lead > .ph-money-mark {
+  margin-inline-start: 5px;
+}
+
+/* ── the figure of a screen ── */
+.ph-money-hero {
+  padding: 14px 0 6px;
+}
+.ph-money-hero > p {
+  margin: 0;
+}
+.ph-money-label {
+  color: var(--text-secondary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(20 / 15);
+}
+.ph-money-figure {
+  min-height: calc(44px * var(--type-scale));
+  padding-top: 6px;
+  color: var(--text-primary);
+  font-size: calc(40px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(44 / 40);
+  letter-spacing: -0.026em;
+  overflow-wrap: anywhere;
+}
+.ph-money-figure .emp-amount {
+  font-feature-settings: normal;
+  font-variant-numeric: lining-nums proportional-nums;
+}
+.ph-money-figure[data-tone="over"] {
+  color: var(--late-text);
+}
+.ph-money-line {
+  padding-top: 6px;
+  color: var(--text-secondary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  text-wrap: pretty;
+}
+
+/* ── the month as one bar ── */
+.ph-money-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin-top: 18px;
+  overflow: hidden;
+  border-radius: var(--radius-bar);
+}
+.ph-money-bar > i {
+  flex: 0 1 auto;
+  min-width: 4px;
+  background: var(--m);
+}
+.ph-money-bar > i[data-left] {
+  background: var(--bg-raised);
+}
+:root[data-theme="light"] .ph-money-bar > i[data-left] {
+  background: var(--state-selected);
+}
+
+/* ── the row that asks for something: raised, as in "press this" ── */
+.ph-money-ask {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: calc(100% + 20px);
+  min-height: 52px;
+  margin: 18px -10px 6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+  text-align: start;
+  transition: transform var(--dur-press) var(--ease-press);
+}
+.ph-money-ask:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+  transform: scale(var(--press-scale));
+}
+.ph-money-ask > span {
+  flex: 1;
+}
+.ph-money-ask > svg {
+  flex: none;
+  color: var(--icon);
+}
+
+/* ── rows ── */
+.ph-money-amt {
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+}
+.ph-money-amt[data-in] {
+  color: var(--gain-text);
+}
+.ph-money-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+}
+.ph-money-cat > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-money-cat > .ph-money-mark {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-bar);
+}
+.ph-money-bill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+.ph-money-bill > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-money-bill > span:last-child {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+}
+/* A day's heading has the height of a row, so the list needs no measuring; its words sit on the first row. */
+.ph-money-day {
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+  margin: 0;
+  padding-bottom: 7px;
+  color: var(--text-primary);
+  font-size: calc(15px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(20 / 15);
+  letter-spacing: -0.01em;
+}
+.ph-money-foot {
+  margin: 20px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+  text-wrap: pretty;
+}
+
+/* ── one line over time ── */
+.ph-money-trend {
+  padding-top: 18px;
+}
+.ph-money-plot {
+  position: relative;
+  height: 132px;
+  touch-action: pan-y;
+}
+.ph-money-plot > svg {
+  display: block;
+  overflow: visible;
+}
+.ph-money-area {
+  fill: var(--accent-solid);
+  fill-opacity: 0.09;
+}
+.ph-money-path {
+  fill: none;
+  stroke: var(--accent-solid);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ph-money-dot {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border: 2px solid var(--bg-canvas);
+  border-radius: 999px;
+  background: var(--accent-solid);
+}
+.ph-money-cross {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border-strong);
+}
+.ph-money-ends {
+  display: flex;
+  justify-content: space-between;
+  margin: 8px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(13px * var(--type-scale));
+  line-height: calc(17 / 13);
+}
+
+/* ── budget ── */
+.ph-money-budget {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px 12px;
+  width: calc(100% + 2 * var(--ph-margin));
+  min-height: 56px;
+  margin: 0 calc(var(--ph-margin) * -1);
+  padding: 10px var(--ph-margin) 12px;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  text-align: start;
+}
+.ph-money-budget:active {
+  background: var(--state-hover);
+}
+.ph-money-budget > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-money-budget > span:nth-child(2)[data-tone="none"] {
+  color: var(--text-tertiary);
+}
+.ph-money-budget > span:nth-child(2)[data-tone="over"] {
+  color: var(--late-text);
+}
+.ph-money-track {
+  display: block;
+  grid-column: 1 / -1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-bar);
+  background: var(--state-selected);
+}
+.ph-money-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-bar);
+  background: var(--m);
+  transform-origin: left;
+}
+.ph-money-fill[data-tone="near"] {
+  background: var(--c-amber);
+}
+.ph-money-fill[data-tone="over"] {
+  background: var(--late);
+}
+
+/* ── review ── */
+.ph-money-card {
+  padding-top: 18px;
+}
+.ph-money-card .ph-money-figure {
+  margin: 0;
+  padding: 0;
+}
+.ph-money-payee {
+  position: relative;
+  margin: 6px 0 0;
+  font-size: calc(20px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(28 / 20);
+  letter-spacing: -0.014em;
+  overflow-wrap: anywhere;
+}
+.ph-money-payee::before {
+  content: "";
+  position: absolute;
+  inset: -8px 0;
+}
+.ph-money-facts {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(21 / 15);
+  overflow-wrap: anywhere;
+}
+.ph-money-facts > span {
+  display: block;
+}
+.ph-money-raw {
+  color: var(--text-tertiary);
+}
+.ph-money-figure .ph-money-amt {
+  font-size: inherit;
+}
+.ph-money-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 8px;
+  margin: 24px 0 26px;
+}
+/* A choice that acts at once is a raised key, not a word in a row. */
+.ph-money-picks > .ph-chip {
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+}
+.ph-money-picks > .ph-chip:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+.ph-money-picks > .ph-chip[aria-checked="true"] {
+  background: var(--accent-solid);
+  box-shadow: var(--edge-accent);
+  color: var(--accent-contrast);
+}
+.ph-money-picks .ph-money-mark {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-bar);
+}
+.ph-money-picks [aria-checked="true"] > .ph-money-mark {
+  background: currentColor;
+}
+.ph-money-after {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+/* ── finding a transaction ── */
+.ph-money-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  margin: 6px 0 4px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-field);
+  box-shadow: var(--edge-field);
+  color: var(--icon);
+}
+.ph-money-find:focus-within {
+  box-shadow: var(--edge-focus);
+}
+.ph-money-find > input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: max(16px, calc(16px * var(--type-scale)));
+  appearance: none;
+}
+.ph-money-find > input::placeholder {
+  color: var(--text-tertiary);
+}
+.ph-money-find > input::-webkit-search-cancel-button {
+  display: none;
+}
+.ph-money-find > button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -4px;
+  border: 0;
+  background: none;
+  color: var(--icon);
+}
+.ph-money-found {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+}
+
+/* ── larger text: the picture stays, the words wrap ── */
+[data-phone][data-type="large"] .ph-money-budget > span:first-child {
+  white-space: normal;
+}
+
+/* ── markets: the price over its change ── */
+.ph-invest-quote {
+  display: grid;
+  justify-items: end;
+}
+.ph-invest-quote > span:first-child {
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+}
+.ph-invest-quote > span:last-child {
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+}
+[data-phone][data-type="large"] .ph-invest-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+/* ── one transaction: what opens a list reads like the fields around it ── */
+.ph-money-form .ph-fact > button {
+  align-items: center;
+}
+.ph-money-form .ph-fact-label {
+  flex: none;
+  max-width: 45%;
+  color: var(--text-secondary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+}
+.ph-money-form .ph-fact-value {
+  text-align: end;
+}
+/* It opens a list: the arrow stands with the word, so the amounts keep one edge. */
+.ph-money-opens {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+.ph-money-opens > svg {
+  color: var(--icon);
+}
+/* A category's own figures: one column of words, one of amounts. */
+.ph-money-form .ph-row-detail {
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  font-variant-numeric: tabular-nums;
+}
+.ph-money-form .ph-fact-value {
+  font-variant-numeric: tabular-nums;
+}
+[data-phone][data-type="large"] .ph-money-form .ph-fact > button {
+  align-items: flex-start;
+}
+[data-phone][data-type="large"] .ph-money-form .ph-fact-value {
+  text-align: start;
+}

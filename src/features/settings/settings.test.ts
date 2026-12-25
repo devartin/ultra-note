@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'vitest';
 import { normalizeLocale, regionFormats } from '@/backend/mock/lib/region';
 import { expectCode, mockApi } from '@/test/helpers';
-import { landingFor, resolveSection, resolveTarget, SECTIONS, SETTING_ENTRIES, settingAvailable } from './meta';
+import { FOLD_TITLES, landingFor, placeOf, resolveSection, resolveTarget, SECTIONS, SETTING_ENTRIES, settingAvailable } from './meta';
 
 describe('settings sections', () => {
   test('five sections and About at the foot', () => {
@@ -27,7 +27,7 @@ describe('settings sections', () => {
 
   test('deep links open More options for rows that live there', () => {
     expect(resolveTarget('appearance:density')).toMatchObject({ section: 'appearance', anchor: 'density', more: true });
-    expect(resolveTarget('general:timezone')).toMatchObject({ section: 'general', anchor: 'timezone', more: false });
+    expect(resolveTarget('general:timezone')).toMatchObject({ section: 'general', anchor: 'timezone', more: true });
     // A pre-1.0 link to a row in another section lands on the row's new home.
     expect(resolveTarget('privacy:network-log')).toMatchObject({ section: 'security', anchor: 'network-log', more: true });
     expect(resolveTarget('backups:snapshots')).toMatchObject({ section: 'data', anchor: 'snapshots', more: false });
@@ -35,6 +35,18 @@ describe('settings sections', () => {
     // A bare row id finds its section.
     expect(resolveTarget('timezone')).toMatchObject({ section: 'general', anchor: 'timezone' });
     expect(resolveTarget('shortcuts').shortcuts).toBe(true);
+  });
+
+  test('a setting inside a fold says so, opens it, and every fold has something in it', () => {
+    // Full width and Small text are rows of their own now: their old aliases would hide them.
+    for (const id of ['full-width', 'small-text']) expect(resolveTarget(`appearance:${id}`)).toMatchObject({ anchor: id, more: true, fold: 'new-pages' });
+    expect(resolveTarget('data:trash-retention')).toMatchObject({ anchor: 'trash-retention', more: true, fold: 'trash' });
+    // About has no More options: its folds stand in the section itself.
+    expect(resolveTarget('about:licences')).toMatchObject({ section: 'about', more: false, fold: 'licences' });
+    const log = SETTING_ENTRIES.find((e) => e.id === 'network-log');
+    expect(log && placeOf(log)).toBe('Privacy & security, Request log');
+    const used = new Set(SETTING_ENTRIES.map((e) => e.fold).filter(Boolean));
+    expect(Object.keys(FOLD_TITLES).filter((f) => !used.has(f as never))).toEqual([]);
   });
 
   test('every entry names a real section and ids are unique', () => {
@@ -50,14 +62,14 @@ describe('settings sections', () => {
 
   test('rows that come with encryption land on the Encryption status when it is off', () => {
     const needs = SETTING_ENTRIES.filter((e) => e.needs === 'encryption').map((e) => e.id);
-    expect(needs.sort()).toEqual(['auto-lock', 'change-password', 'key-strength', 'lock-triggers', 'recovery-key']);
+    expect(needs.sort()).toEqual(['auto-lock', 'change-password', 'encryption-off', 'key-strength', 'lock-background', 'lock-screen', 'lock-session', 'lock-triggers', 'recovery-key']);
     const autoLock = resolveTarget('security:auto-lock').entry;
     expect(autoLock).toBeDefined();
     if (!autoLock) return;
     expect(landingFor(autoLock, false)).toEqual({ anchor: 'encryption', more: false });
     expect(landingFor(autoLock, true)).toEqual({ anchor: 'auto-lock', more: false });
     const keys = resolveTarget('security:key-strength').entry;
-    if (keys) expect(landingFor(keys, true)).toEqual({ anchor: 'key-strength', more: true });
+    if (keys) expect(landingFor(keys, true)).toEqual({ anchor: 'key-strength', more: true, fold: 'checks' });
     expect(settingAvailable(autoLock, false)).toBe(false);
     expect(settingAvailable(autoLock, true)).toBe(true);
     // Rows shown only sometimes name where to land instead, and that row always exists.

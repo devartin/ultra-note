@@ -4,13 +4,16 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
+#[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use super::Empty;
 use crate::error::{ApiError, ApiResult, ErrorCode};
 use crate::events::{self, MAIN_WINDOW, OpenExternalConfirm};
-use crate::grants::{self, FileGrant, GrantMode, GrantPurpose};
+#[cfg(desktop)]
+use crate::grants::{self, GrantMode};
+use crate::grants::{FileGrant, GrantPurpose};
 use crate::navigation::{ExternalUrl, classify_external};
 use crate::state::{AppState, blocking};
 use crate::validate;
@@ -29,10 +32,12 @@ pub struct AppInfo {
     features: Vec<&'static str>,
 }
 
-/// `macos` | `windows` | `linux`.
+/// `macos` | `windows` | `linux` | `ios`.
 #[must_use]
 pub const fn platform() -> &'static str {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(windows) {
         "windows"
@@ -55,6 +60,10 @@ pub fn features(keychain: bool) -> Vec<&'static str> {
     }
     if keychain {
         f.push("keychain");
+    }
+    #[cfg(mobile)]
+    if crate::platform::ios::biometry().is_some() {
+        f.push("biometrics");
     }
     f
 }
@@ -102,6 +111,11 @@ pub async fn app_ready(
         w.show()?;
         let _ = w.set_focus();
     }
+    #[cfg(mobile)]
+    {
+        crate::lifecycle::page_ready(&app);
+        crate::share::ui_ready(&app);
+    }
     Ok(())
 }
 
@@ -148,6 +162,14 @@ pub async fn app_settled(app: AppHandle, req: Empty) -> ApiResult<()> {
     Ok(())
 }
 
+/// The answer of commands that open a folder, on a phone: there is no file manager to show the app's folders in.
+#[cfg(mobile)]
+pub fn no_folders() -> ApiError {
+    ApiError::unsupported(
+        "On iPhone your workspace is kept inside Ultranote. Back it up to a file to take it out",
+    )
+}
+
 /// `app_reveal_data_dir({})`: opens the data directory in the file manager.
 #[tauri::command]
 pub async fn app_reveal_data_dir(
@@ -157,13 +179,19 @@ pub async fn app_reveal_data_dir(
 ) -> ApiResult<()> {
     let _ = req;
     let dir = state.paths.data_dir.clone();
+    #[cfg(mobile)]
+    {
+        let _ = (app, dir);
+        Err(no_folders())
+    }
+    #[cfg(desktop)]
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the data folder"))
 }
 
 /// `app_reveal_logs({})`: opens the logs folder (`<data>/logs`) in the file manager. Logs hold no content, titles or
-/// keys (see `logging`), so they can be attached to a bug report.
+/// keys (see `logging`), so they can be attached to a bug report. A phone offers the log files to the share sheet.
 #[tauri::command]
 pub async fn app_reveal_logs(
     app: AppHandle,
@@ -173,15 +201,28 @@ pub async fn app_reveal_logs(
     let _ = req;
     let dir = state.paths.logs_dir();
     std::fs::create_dir_all(&dir)?;
+    #[cfg(mobile)]
+    {
+        let entries = std::fs::read_dir(&dir)?.flatten().map(|e| e.path());
+        let files: Vec<_> = entries.filter(|p| p.is_file()).collect();
+        // The live files themselves: they stay.
+        crate::share::offer(&app, files, false).await.map(|_| ())
+    }
+    #[cfg(desktop)]
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|_| ApiError::new(ErrorCode::Io, "Couldn’t open the logs folder"))
 }
 
-/// `app_quit({})`: persists state, locks and exits.
+/// `app_quit({})`: persists state, locks and exits. An iPhone app cannot close itself.
 #[tauri::command]
 pub async fn app_quit(app: AppHandle, req: Empty) -> ApiResult<()> {
     let _ = req;
+    if cfg!(mobile) {
+        return Err(ApiError::unsupported(
+            "Swipe up to leave Ultranote. Everything is saved",
+        ));
+    }
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<AppState>();
@@ -195,6 +236,106 @@ pub async fn app_quit(app: AppHandle, req: Empty) -> ApiResult<()> {
     .await?;
     app.exit(0);
     Ok(())
+}
+
+/// `app_flushed({})`: the page has sent its last saves after `app:will-quit`; the app may end now.
+#[tauri::command]
+pub async fn app_flushed(app: AppHandle, req: Empty) -> ApiResult<()> {
+    let _ = req;
+    crate::finish_quit(&app);
+    Ok(())
+}
+
+/// `app_set_zoom` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ZoomReq {
+    factor: f64,
+}
+
+/// The zoom the window can have: 80% to 200%. Anything that is not a number is 100%.
+fn zoom_factor(asked: f64) -> f64 {
+    if asked.is_finite() {
+        asked.clamp(0.8, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// `app_set_zoom({ factor })`: zooms the main window's own page. The webview does it, so menus stay at their buttons
+/// and a click lands on what is drawn under it (zooming the page with CSS moved both).
+#[tauri::command]
+pub async fn app_set_zoom(app: AppHandle, req: ZoomReq) -> ApiResult<()> {
+    let factor = zoom_factor(req.factor);
+    // A phone follows the system's text size instead.
+    #[cfg(desktop)]
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        w.set_zoom(factor)
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Couldn’t change the zoom"))?;
+    }
+    #[cfg(mobile)]
+    let _ = (app, factor);
+    Ok(())
+}
+
+/// `clipboard_copy_secret` request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopySecretReq {
+    text: String,
+}
+
+/// `clipboard_copy_secret` result.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiedSecret {
+    /// Seconds until the clipboard is cleared again.
+    seconds: u64,
+}
+
+/// Longest text `clipboard_copy_secret` takes (24 recovery words are about 200 bytes, an API key a few kilobytes).
+pub const MAX_SECRET_BYTES: usize = 64 * 1024;
+
+/// `clipboard_copy_secret({ text }) → { seconds }`: copies a secret and clears the clipboard after the time set in
+/// Settings, if it still holds it. Works before a workspace exists: first run copies the suggested password.
+#[tauri::command]
+pub async fn clipboard_copy_secret(app: AppHandle, req: CopySecretReq) -> ApiResult<CopiedSecret> {
+    let text = zeroize::Zeroizing::new(req.text);
+    if text.is_empty() || text.len() > MAX_SECRET_BYTES {
+        return Err(ApiError::invalid("text", "Nothing to copy"));
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, text);
+        Err(ApiError::unsupported("Copied by the page on a phone"))
+    }
+    #[cfg(desktop)]
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let seconds = state
+            .session_quiet()
+            .ok()
+            .and_then(|s| s.vault_settings().ok())
+            .map_or(crate::clipboard::DEFAULT_CLEAR_AFTER.as_secs(), |v| {
+                u64::from(v.clipboard_clear_seconds)
+            });
+        state
+            .clipboard
+            .copy_secret(&app, text, Duration::from_secs(seconds))?;
+        Ok(CopiedSecret { seconds })
+    })
+    .await
+}
+
+/// `clipboard_clear_secret({}) → void`: clears the clipboard now if it still holds the secret copied last.
+#[tauri::command]
+pub async fn clipboard_clear_secret(app: AppHandle, req: Empty) -> ApiResult<()> {
+    let _ = req;
+    blocking(move || {
+        app.state::<AppState>().clipboard.clear_if_ours(&app);
+        Ok(())
+    })
+    .await
 }
 
 /// `app_check_update` result.
@@ -282,9 +423,13 @@ pub fn compare_release(current: &str, release: &GithubRelease) -> UpdateCheck {
 /// `Ultranote/<version>` user agent, logged in the request log) and compares versions. Only the user's own action or
 /// their "Check for updates automatically" switch triggers it (D-17); `OFFLINE` while offline mode is on, and network
 /// failures come back as `NETWORK` so the UI can say so calmly. Repositories without a release answer "up to date".
+/// `UNSUPPORTED` on a phone, before any request is made: its updates come from the App Store.
 #[tauri::command]
 pub async fn app_check_update(state: State<'_, AppState>, req: Empty) -> ApiResult<UpdateCheck> {
     let _ = req;
+    if cfg!(mobile) {
+        return Err(ApiError::unsupported("Updates come from the App Store"));
+    }
     if state.net.is_offline() {
         // The one offline wording (`From<IntegrationError>`; the browser preview says the same).
         return Err(emp_integrations::IntegrationError::Offline.into());
@@ -451,6 +596,7 @@ fn check_filters(filters: &[DialogFilter]) -> ApiResult<()> {
     Ok(())
 }
 
+#[cfg(desktop)]
 fn with_filters<R: tauri::Runtime>(
     mut b: tauri_plugin_dialog::FileDialogBuilder<R>,
     filters: &[DialogFilter],
@@ -502,7 +648,8 @@ impl From<PickPurpose> for GrantPurpose {
 
 /// `file_pick({ purpose, filters, multiple, folder? }) → FileGrant[]`: the native open dialog, run from Rust (§9.14).
 /// With `folder` (imports only) it is the native folder dialog and the grant is for that folder (a Markdown or
-/// Obsidian vault: `import_detect` reports `markdown_folder`).
+/// Obsidian vault: `import_detect` reports `markdown_folder`). On a phone images come from the photo library and other
+/// files from the document picker; folders are `UNSUPPORTED` (the picker would hand over a folder outside the app).
 #[tauri::command]
 pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGrant>> {
     check_filters(&req.filters)?;
@@ -514,6 +661,30 @@ pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGr
     if !matches!(purpose, GrantPurpose::Restore) {
         app.state::<AppState>().session()?;
     }
+    #[cfg(mobile)]
+    {
+        if req.folder {
+            return Err(ApiError::unsupported(
+                "Folders can be imported in Ultranote on your computer",
+            ));
+        }
+        blocking(move || {
+            let filters = req.filters.iter().flat_map(|f| &f.extensions);
+            let extensions: Vec<&str> = filters.map(String::as_str).collect();
+            crate::share::pick(&app, purpose, &extensions, req.multiple)
+        })
+        .await
+    }
+    #[cfg(desktop)]
+    pick_on_desktop(app, req, purpose).await
+}
+
+#[cfg(desktop)]
+async fn pick_on_desktop(
+    app: AppHandle,
+    req: FilePickReq,
+    purpose: GrantPurpose,
+) -> ApiResult<Vec<FileGrant>> {
     let handle = app.clone();
     blocking(move || {
         let mut b = if req.folder {
@@ -555,6 +726,7 @@ pub async fn file_pick(app: AppHandle, req: FilePickReq) -> ApiResult<Vec<FileGr
 }
 
 /// A picked path is used only when it is what was asked for: a regular file, or a folder for a folder pick.
+#[cfg(desktop)]
 fn picked_kind_ok(path: &std::path::Path, folder: bool) -> bool {
     if folder {
         path.is_dir()
@@ -582,6 +754,15 @@ pub enum SavePurpose {
     Backup,
 }
 
+impl From<SavePurpose> for GrantPurpose {
+    fn from(p: SavePurpose) -> Self {
+        match p {
+            SavePurpose::Export => GrantPurpose::Export,
+            SavePurpose::Backup => GrantPurpose::Backup,
+        }
+    }
+}
+
 /// A file-system-safe suggested name (no directories, no control or reserved characters).
 #[must_use]
 pub fn sanitize_file_name(name: &str) -> String {
@@ -603,16 +784,25 @@ pub fn sanitize_file_name(name: &str) -> String {
     out
 }
 
-/// `file_save_grant({ purpose, suggestedName, filters }) → FileGrant | null`: the native save dialog.
+/// `file_save_grant({ purpose, suggestedName, filters }) → FileGrant | null`: the native save dialog. `UNSUPPORTED` on
+/// a phone, which has none: `phone_export_grant` and `phone_share` take its place.
 #[tauri::command]
 pub async fn file_save_grant(app: AppHandle, req: FileSaveReq) -> ApiResult<Option<FileGrant>> {
     check_filters(&req.filters)?;
     validate::title("suggestedName", &req.suggested_name)?;
     app.state::<AppState>().session()?;
-    let purpose = match req.purpose {
-        SavePurpose::Export => GrantPurpose::Export,
-        SavePurpose::Backup => GrantPurpose::Backup,
-    };
+    #[cfg(mobile)]
+    {
+        let _ = req.purpose;
+        Err(ApiError::unsupported("Share the file instead"))
+    }
+    #[cfg(desktop)]
+    save_on_desktop(app, req).await
+}
+
+#[cfg(desktop)]
+async fn save_on_desktop(app: AppHandle, req: FileSaveReq) -> ApiResult<Option<FileGrant>> {
+    let purpose = GrantPurpose::from(req.purpose);
     let name = sanitize_file_name(&req.suggested_name);
     let handle = app.clone();
     blocking(move || {
@@ -688,6 +878,15 @@ pub const RESTART_DELAY: Duration = Duration::from_millis(800);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_stays_between_80_and_200_percent() {
+        for (asked, given) in [(1.0, 1.0), (1.3, 1.3), (0.1, 0.8), (9.0, 2.0), (-1.0, 0.8)] {
+            assert!((zoom_factor(asked) - given).abs() < f64::EPSILON, "{asked}");
+        }
+        assert!((zoom_factor(f64::NAN) - 1.0).abs() < f64::EPSILON);
+        assert!((zoom_factor(f64::INFINITY) - 1.0).abs() < f64::EPSILON);
+    }
 
     #[test]
     fn sanitises_suggested_names() {
@@ -778,7 +977,7 @@ mod tests {
 
     #[test]
     fn platform_flags() {
-        assert!(["macos", "windows", "linux"].contains(&platform()));
+        assert!(["macos", "windows", "linux", "ios"].contains(&platform()));
         assert!(features(true).contains(&"keychain"));
         assert!(!features(false).contains(&"keychain"));
     }

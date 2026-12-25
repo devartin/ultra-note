@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use emp_store::import::files::ImportFile;
+use emp_store::import::files::{FileRole, ImportFile, role_of};
 use emp_store::import::{ImportKind, detect};
 use emp_store::{Store, ZipLimits};
 use parking_lot::Mutex;
@@ -262,6 +262,7 @@ pub struct DetectDto {
 pub fn kind_name(k: ImportKind) -> &'static str {
     match k {
         ImportKind::Markdown => "markdown",
+        ImportKind::Document => "document",
         ImportKind::MarkdownFolder => "markdown_folder",
         ImportKind::NotionZip => "notion_zip",
         ImportKind::Csv => "csv",
@@ -287,13 +288,49 @@ fn hidden_zip_entry(path: &str) -> bool {
         .any(|c| c.starts_with('.') || c == "__MACOSX")
 }
 
-/// `(files, markdown files)` of the zip at `path`, counted from its entry list (hidden entries left out); `None`
-/// when it is not a readable zip.
-fn zip_markdown_count(path: &Path) -> Option<(usize, usize)> {
+/// What the files of a folder or zip become.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Inside {
+    files: usize,
+    notes: usize,
+    tables: usize,
+    workbooks: usize,
+}
+
+impl Inside {
+    fn of<'a>(names: impl Iterator<Item = &'a str>) -> Self {
+        let mut n = Self::default();
+        for name in names {
+            n.files += 1;
+            match role_of(name) {
+                FileRole::Note => n.notes += 1,
+                FileRole::Table => n.tables += 1,
+                FileRole::Workbook => n.workbooks += 1,
+                FileRole::Other => {}
+            }
+        }
+        n
+    }
+
+    fn any(self) -> bool {
+        self.notes + self.tables + self.workbooks > 0
+    }
+
+    /// `markdownFiles` (its first name) counts every file that becomes a page.
+    fn details(self, mut v: Value) -> Value {
+        v["files"] = json!(self.files);
+        v["markdownFiles"] = json!(self.notes);
+        v["tables"] = json!(self.tables);
+        v["workbooks"] = json!(self.workbooks);
+        v
+    }
+}
+
+/// What is in the zip at `path`, from its entry list (hidden entries left out); `None` when it is not a readable zip.
+fn zip_inside(path: &Path) -> Option<Inside> {
     let names = emp_store::import::zipfs::path_file_names(path, caps::MARKDOWN_FOLDER_FILES + 1)?;
-    let files: Vec<&String> = names.iter().filter(|n| !hidden_zip_entry(n)).collect();
-    let md = files.iter().filter(|n| is_markdown_name(n)).count();
-    Some((files.len(), md))
+    let shown = names.iter().map(String::as_str);
+    Some(Inside::of(shown.filter(|n| !hidden_zip_entry(n))))
 }
 
 /// The files of a zip of Markdown (an Obsidian vault or any folder of notes, zipped), read as that folder would be:
@@ -393,15 +430,15 @@ pub async fn import_detect(app: AppHandle, req: GrantReq) -> ApiResult<DetectDto
         let (path, name) = peek_head(&state, &req.grant_id)?;
         if path.is_dir() {
             let files = walk_folder(&path, caps::MARKDOWN_FOLDER_FILES)?;
-            let md = files.iter().filter(|(r, _)| is_markdown_name(r)).count();
-            let kind = if md > 0 {
+            let inside = Inside::of(files.iter().map(|(r, _)| r.as_str()));
+            let kind = if inside.any() {
                 ImportKind::MarkdownFolder
             } else {
                 ImportKind::Unknown
             };
             return Ok(DetectDto {
                 kind: kind_name(kind),
-                details: json!({ "name": name, "files": files.len(), "markdownFiles": md, "grantId": req.grant_id }),
+                details: inside.details(json!({ "name": name, "grantId": req.grant_id })),
             });
         }
         let size = std::fs::metadata(&path)?.len();
@@ -420,13 +457,13 @@ pub async fn import_detect(app: AppHandle, req: GrantReq) -> ApiResult<DetectDto
         // Any other zip: a zipped folder of Markdown files (an Obsidian vault, say) imports as that folder would;
         // `details.zip` with `markdownFiles: 0` lets the dialog say what such a zip is missing.
         if kind == ImportKind::Unknown && head.starts_with(b"PK\x03\x04") {
-            let (files, md) = zip_markdown_count(&path).unwrap_or((0, 0));
-            if md > 0 {
+            let inside = zip_inside(&path).unwrap_or_default();
+            if inside.any() {
                 kind = ImportKind::MarkdownFolder;
             }
             return Ok(DetectDto {
                 kind: kind_name(kind),
-                details: json!({ "name": name, "size": size, "zip": true, "files": files, "markdownFiles": md }),
+                details: inside.details(json!({ "name": name, "size": size, "zip": true })),
             });
         }
         Ok(DetectDto {
@@ -454,6 +491,9 @@ pub struct TreeImportReq {
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownDto {
     pages: usize,
+    databases: usize,
+    rows: usize,
+    sheets: usize,
     warnings: Vec<String>,
     import_id: String,
     /// The pages made at the top of the import (one for a single file: the dialog offers to open it).
@@ -463,11 +503,16 @@ pub struct MarkdownDto {
 fn markdown_files(state: &AppState, grant_id: &str) -> ApiResult<Vec<ImportFile>> {
     let (path, name) = take_path(state, grant_id)?;
     if path.is_file() {
-        // A zipped folder of Markdown files (`import_detect` reports it as `markdown_folder`).
-        if read_head(&path, 4)?.starts_with(b"PK\x03\x04") {
+        // A zipped folder (`import_detect` reports it as `markdown_folder`); a Word document is a zip as well.
+        if role_of(&name) != FileRole::Note && read_head(&path, 4)?.starts_with(b"PK\x03\x04") {
             return zip_markdown_files(&name, &read_capped(&path, caps::NOTION_ZIP)?);
         }
-        let bytes = read_capped(&path, caps::MARKDOWN_FILE)?;
+        let cap = if role_of(&name) == FileRole::Note && !is_markdown_name(&name) {
+            caps::MARKDOWN_FILE * 4
+        } else {
+            caps::MARKDOWN_FILE
+        };
+        let bytes = read_capped(&path, cap)?;
         return Ok(vec![ImportFile { path: name, bytes }]);
     }
     let mut total = 0u64;
@@ -511,8 +556,9 @@ fn markdown_files(state: &AppState, grant_id: &str) -> ApiResult<Vec<ImportFile>
     Ok(out)
 }
 
-/// `import_markdown({ grantId, workspaceId, parentId, onEvent })` (job) ⇒ `{ pages, warnings, importId }`: a Markdown
-/// file or a folder of Markdown files (with relative images) under `parentId`.
+/// `import_markdown({ grantId, workspaceId, parentId, onEvent })` (job) ⇒ `{ pages, databases, rows, sheets, warnings,
+/// importId, rootIds }`: a Markdown, text, Word or web page file, or a folder or zip of them (with their pictures, CSV
+/// files as databases and Excel files as spreadsheets) under `parentId`.
 #[tauri::command]
 pub async fn import_markdown(
     webview: Webview,
@@ -539,6 +585,9 @@ pub async fn import_markdown(
             *out.lock() = Some(r.import_id.clone());
             Ok(MarkdownDto {
                 pages: r.pages,
+                databases: r.databases,
+                rows: r.rows,
+                sheets: r.sheets,
                 warnings: r.warnings,
                 import_id: r.import_id,
                 root_ids: r.root_ids,
@@ -783,6 +832,11 @@ mod tests {
         assert!(!dir.path().join(".out.csv.emp-tmp").exists());
     }
 
+    /// Files of a zip, and how many of them are notes.
+    fn files_and_notes(path: &Path) -> Option<(usize, usize)> {
+        zip_inside(path).map(|i| (i.files, i.notes))
+    }
+
     #[test]
     fn a_zipped_markdown_folder_reads_like_the_folder() {
         let dir = tempfile::tempdir().unwrap();
@@ -797,7 +851,7 @@ mod tests {
         emp_store::import::zipfs::zip_dir(&vault, &zip).unwrap();
 
         // The entry list alone says what it is: 3 files, 2 of them Markdown (the hidden settings don't count).
-        assert_eq!(zip_markdown_count(&zip), Some((3, 2)));
+        assert_eq!(files_and_notes(&zip), Some((3, 2)));
         // All entries sit in one folder: that folder is the top page.
         let files = zip_markdown_files("Garden plan.zip", &std::fs::read(&zip).unwrap()).unwrap();
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
@@ -827,11 +881,8 @@ mod tests {
         std::fs::write(other.join("photo.jpg"), b"jpg").unwrap();
         let zip3 = dir.path().join("Photos.zip");
         emp_store::import::zipfs::zip_dir(&other, &zip3).unwrap();
-        assert_eq!(zip_markdown_count(&zip3), Some((1, 0)));
-        assert_eq!(
-            zip_markdown_count(&vault.join("Garden plan/Welcome.md")),
-            None
-        );
+        assert_eq!(files_and_notes(&zip3), Some((1, 0)));
+        assert_eq!(files_and_notes(&vault.join("Garden plan/Welcome.md")), None);
         assert!(hidden_zip_entry("__MACOSX/Garden plan/._Welcome.md"));
         assert!(!hidden_zip_entry("Garden plan/Welcome.md"));
     }

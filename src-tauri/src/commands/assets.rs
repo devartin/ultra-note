@@ -9,6 +9,7 @@ use emp_store::model::AssetDto;
 use serde::Deserialize;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State, Webview};
+#[cfg(desktop)]
 use tauri_plugin_opener::OpenerExt;
 
 use super::job_sink;
@@ -305,7 +306,7 @@ pub struct AssetIdReq {
 }
 
 /// `asset_open_external({ id })`: decrypts to the vault's `tmp/` (wiped on lock) and opens it with the OS. Executables
-/// are refused (save them instead).
+/// are refused (save them instead). On a phone the share sheet offers the apps that can open it.
 #[tauri::command]
 pub async fn asset_open_external(app: AppHandle, req: AssetIdReq) -> ApiResult<()> {
     validate::asset_id("id", &req.id)?;
@@ -325,6 +326,13 @@ pub async fn asset_open_external(app: AppHandle, req: AssetIdReq) -> ApiResult<(
         Ok(store.asset_open_external(&req.id)?)
     })
     .await?;
+    #[cfg(mobile)]
+    {
+        crate::share::offer(&app, vec![path], true)
+            .await
+            .map(|_| ())
+    }
+    #[cfg(desktop)]
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
         .map_err(|_| ApiError::new(ErrorCode::Io, "Could not open the file"))

@@ -1,6 +1,6 @@
 /**
- * First run (1.0 brief §2.5): two screens set straight on the paper, then Home. Enter continues, ⌘[ goes back,
- * Esc does nothing; focus moves to each screen's heading.
+ * First run (1.0 brief §2.5): two screens, then Home. Enter continues, ⌘[ goes back, Esc does nothing; focus moves to
+ * each screen's heading.
  *
  *   1 Welcome          optional first name; "What would you like to use it for?" (Notes always included)
  *   2 Keep it private?  Lock with a password (password + confirm → the recovery key) or Not now
@@ -11,30 +11,58 @@
  * setting itself up on the next launch.
  */
 import { AnimatePresence, m, useIsPresent } from "motion/react";
-import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, errorMessage } from "@/backend";
+import type { FileGrant } from "@/backend/types";
 import { enterShell, preloadShell } from "@/app/boot";
+import { entry } from "@/app/entry";
 import { WindowControls } from "@/features/shell/WindowControls";
+import { isoDay, setDatePrefs } from "@/lib/dates";
+import { setFormatLocale } from "@/lib/format";
 import { isMac } from "@/lib/platform";
+import { notify } from "@/stores/toasts";
 import { useVault } from "@/stores/vault";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import "../vault.css";
 import "./onboarding.css";
 import { appsFor, DEFAULT_AUTO_LOCK, INITIAL_DRAFT, STEPS, type Draft, type StepId } from "./model";
+import type { PreviewProps } from "./Preview";
+import { detectRegion } from "./region";
 import { beginSetup, completeFirstRun } from "./setup";
 import { PrivateStep, WelcomeStep } from "./steps";
 
 /** The key derivation is real work; the "Encrypting" moment never flashes by faster than this. */
 const MIN_SECURE_MS = 600;
 
+/** Home's own parts: they come after the questions are on screen, and Home needs them a minute later anyway. */
+const Preview = entry<PreviewProps>(() => import("./Preview"));
+const RestoreDialog = lazy(() => import("@/features/settings/sections/Backups").then((mod) => ({ default: mod.RestoreDialog })));
+
+/** Dates, times and amounts as this computer writes them, before there are settings to read them from. */
+function useRegion(): { locale: string; day: string } {
+  const [region] = useState(() => {
+    const r = detectRegion();
+    setDatePrefs({ clock: r.clock, weekStart: r.weekStart, locale: r.locale });
+    setFormatLocale(r.locale);
+    return { locale: r.locale, day: isoDay() };
+  });
+  return region;
+}
+
+/** First run after "Start a new workspace" on the screen of one that did not open. */
+const startsNew = () => useVault.getState().status?.state === "unavailable" || undefined;
+
 export default function Onboarding() {
   const reduced = useReducedMotionPref();
   const [step, setStep] = useState<StepId>("welcome");
   const [draft, setDraft] = useState<Draft>(INITIAL_DRAFT);
   const [creating, setCreating] = useState(false);
+  const making = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const isPresent = useIsPresent();
+  const region = useRegion();
+  const [backup, setBackup] = useState<FileGrant | null>(null);
 
   const update = useCallback((patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch })), []);
   const index = STEPS.indexOf(step);
@@ -47,12 +75,14 @@ export default function Onboarding() {
   const createVault = useCallback(
     async (password?: string): Promise<boolean> => {
       if (draft.vaultCreated) return true;
-      if (creating) return false;
+      // A ref, not the state: two presses can come before the screen has drawn the first.
+      if (making.current) return false;
+      making.current = true;
       setCreating(true);
       setError(null);
       const started = performance.now();
       try {
-        const res = await api.vault.create({ password, profile: "standard", autoLock: DEFAULT_AUTO_LOCK });
+        const res = await api.vault.create({ password, profile: "standard", autoLock: DEFAULT_AUTO_LOCK, startNew: startsNew() });
         // The plan, name and region are saved the moment the workspace exists, before anything cosmetic: quitting
         // during the "Encrypting" beat must not leave a workspace with no plan (resumeSetup builds from it).
         await beginSetup({ apps: appsFor(draft), name: draft.name }).catch(() => undefined);
@@ -65,10 +95,11 @@ export default function Onboarding() {
         setError(errorMessage(e) || "Couldn’t create your workspace");
         return false;
       } finally {
+        making.current = false;
         setCreating(false);
       }
     },
-    [creating, draft, update],
+    [draft, update],
   );
 
   /** "Start using Ultranote": Home opens now; the apps build there. */
@@ -88,6 +119,16 @@ export default function Onboarding() {
       setError(errorMessage(e) || "Couldn’t open your workspace");
     }
   }, [createVault, draft.vaultCreated, opening]);
+
+  /** Moving from another computer: the backup becomes the workspace, so nothing here is asked first. */
+  const openBackup = useCallback(async () => {
+    try {
+      const [g] = await api.file.pick({ purpose: "restore", filters: [{ name: "Ultranote backup", extensions: ["empbackup", "empsnap"] }], multiple: false });
+      if (g) setBackup(g);
+    } catch (e) {
+      notify.fromError(e, "Couldn’t open the file");
+    }
+  }, []);
 
   const back = index > 0 && !draft.vaultCreated && !creating ? () => setStep(STEPS[index - 1]) : null;
   const next = () => setStep("private");
@@ -114,7 +155,7 @@ export default function Onboarding() {
 
   return (
     <m.div
-      className="emp-stage emp-vault-stage onb-stage"
+      className="emp-stage onb-stage"
       onScroll={(e) => e.currentTarget.scrollLeft && (e.currentTarget.scrollLeft = 0)}
       initial={{ opacity: 0 }}
       // motion: firstRunStep
@@ -124,12 +165,7 @@ export default function Onboarding() {
     >
       <div className="emp-stage-drag drag-region" data-tauri-drag-region />
       <WindowControls className="absolute right-0 top-0" />
-      <div className="onb-panel" data-wide="" data-inert={isPresent ? undefined : ""} role="dialog" aria-modal="true" aria-label="Set up Ultranote">
-        <div className="onb-steps" aria-hidden>
-          {STEPS.map((s, i) => (
-            <span key={s} className="onb-step" data-on={i <= index ? "" : undefined} />
-          ))}
-        </div>
+      <div className="onb-panel" data-inert={isPresent ? undefined : ""} role="dialog" aria-modal="true" aria-label="Set up Ultranote">
         <span className="sr-only" aria-live="polite">
           {`Step ${index + 1} of ${STEPS.length}`}
         </span>
@@ -141,7 +177,7 @@ export default function Onboarding() {
             animate={{ opacity: 1, x: 0, transition: { duration: reduced ? 0 : 0.18, ease: [0.2, 0, 0, 1] } }}
             exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.1 } }}
           >
-            {step === "welcome" ? <WelcomeStep draft={draft} update={update} next={next} /> : null}
+            {step === "welcome" ? <WelcomeStep draft={draft} update={update} next={next} onBackup={() => void openBackup()} /> : null}
             {step === "private" ? (
               <PrivateStep
                 draft={draft}
@@ -157,6 +193,10 @@ export default function Onboarding() {
           </m.div>
         </AnimatePresence>
       </div>
+      <div className="onb-window">
+        <Preview.C name={draft.name} picks={draft.picks} day={region.day} locale={region.locale} />
+      </div>
+      <Suspense fallback={null}>{backup ? <RestoreDialog grant={backup} onClose={() => setBackup(null)} fresh /> : null}</Suspense>
     </m.div>
   );
 }

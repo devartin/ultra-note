@@ -3,7 +3,7 @@
  * stacking. Every change applies at once (and is one undo step); the cells and title apply on Enter or when the field
  * loses focus.
  */
-import { ChartArea, ChartColumn, ChartLine, ChartPie, ChartScatter, Trash2 } from 'lucide-react';
+import { ChevronRight, ChartArea, ChartColumn, ChartLine, ChartPie, ChartScatter, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '@/backend';
 import type { SheetChart, SheetChartSpec, SheetChartType } from '@/backend/types';
@@ -29,6 +29,9 @@ function plain(e: unknown): string {
   if (/own sheet/i.test(msg)) return 'A chart can only show cells on its own sheet.';
   return 'Type cells like A1:C12 or A:C.';
 }
+
+/** "More options" stays as it was left, for as long as the app is open. */
+let moreOpen = false;
 
 /** `note`: the chart reads only part of its cells (too many rows or columns): said under the cells field. */
 export function ChartEditor({ ctrl, chart, note }: { ctrl: GridController; chart: SheetChart; note?: string | null }) {
@@ -57,6 +60,7 @@ export function ChartEditor({ ctrl, chart, note }: { ctrl: GridController; chart
     };
   }, [specKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const [more, setMore] = useState(moreOpen);
   const set = (patch: Partial<SheetChartSpec>) => {
     const next = { ...spec, ...patch };
     for (const k of Object.keys(next) as (keyof SheetChartSpec)[]) if (next[k] === undefined) delete next[k];
@@ -154,31 +158,39 @@ export function ChartEditor({ ctrl, chart, note }: { ctrl: GridController; chart
           }
         }}
       />
-      {!pie ? (
-        <div className="emp-chart-editor-row">
-          <span className="emp-label">Series run in</span>
-          <Segmented size="sm" aria-label="Series run in" value={rows ? 'rows' : 'cols'} onValueChange={(v) => set({ seriesIn: v, headers: undefined, labels: undefined })} options={[{ value: 'cols', label: 'Columns' }, { value: 'rows', label: 'Rows' }]} />
-        </div>
+      <button type="button" className="emp-chart-more" aria-expanded={more} onClick={() => setMore((moreOpen = !more))}>
+        <ChevronRight size={14} aria-hidden />
+        More options
+      </button>
+      {more ? (
+        <>
+          {!pie ? (
+            <div className="emp-chart-editor-row">
+              <span className="emp-label">One color for each</span>
+              <Segmented size="sm" aria-label="One color for each" value={rows ? 'rows' : 'cols'} onValueChange={(v) => set({ seriesIn: v, headers: undefined, labels: undefined })} options={[{ value: 'cols', label: 'Column' }, { value: 'rows', label: 'Row' }]} />
+            </div>
+          ) : null}
+          <div className="emp-chart-editor-checks">
+            <Checkbox checked={lines.headers} onCheckedChange={(v) => set({ ...lines, headers: v })} label={rows ? 'First column has the names' : 'First row has the names'} />
+            <Checkbox checked={lines.labels} onCheckedChange={(v) => set({ ...lines, labels: v })} label={scatter ? (rows ? 'First row has the x values' : 'First column has the x values') : rows ? 'First row has the labels' : 'First column has the labels'} />
+          </div>
+          <div className="emp-chart-editor-row">
+            <span className="emp-label">Legend</span>
+            <Segmented
+              size="sm"
+              aria-label="Legend"
+              value={spec.legend ?? 'bottom'}
+              onValueChange={(v) => set({ legend: v })}
+              options={[
+                { value: 'bottom', label: 'Bottom' },
+                { value: 'right', label: 'Right' },
+                { value: 'none', label: 'None' },
+              ]}
+            />
+          </div>
+          {spec.type === 'bar' ? <Switch size="sm" checked={!!spec.stacked} onCheckedChange={(v) => set({ stacked: v || undefined })} label="Stack the columns" /> : null}
+        </>
       ) : null}
-      <div className="emp-chart-editor-checks">
-        <Checkbox checked={lines.headers} onCheckedChange={(v) => set({ ...lines, headers: v })} label={rows ? 'First column names the series' : 'First row names the series'} />
-        <Checkbox checked={lines.labels} onCheckedChange={(v) => set({ ...lines, labels: v })} label={scatter ? (rows ? 'First row holds the x values' : 'First column holds the x values') : rows ? 'First row holds the labels' : 'First column holds the labels'} />
-      </div>
-      <div className="emp-chart-editor-row">
-        <span className="emp-label">Legend</span>
-        <Segmented
-          size="sm"
-          aria-label="Legend"
-          value={spec.legend ?? 'bottom'}
-          onValueChange={(v) => set({ legend: v })}
-          options={[
-            { value: 'bottom', label: 'Bottom' },
-            { value: 'right', label: 'Right' },
-            { value: 'none', label: 'None' },
-          ]}
-        />
-      </div>
-      {spec.type === 'bar' ? <Switch size="sm" checked={!!spec.stacked} onCheckedChange={(v) => set({ stacked: v || undefined })} label="Stack the columns" /> : null}
       <div className="emp-chart-editor-foot">
         <Button size="sm" variant="destructive-ghost" icon={Trash2} onClick={() => void ctrl.deleteChart(chart.id)}>
           Delete chart

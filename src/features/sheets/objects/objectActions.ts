@@ -73,7 +73,14 @@ export async function insertChart(ctrl: GridController): Promise<void> {
     nothing();
     return;
   }
-  const anchor = chartSlot(ctrl, rect);
+  // Beside the table's last column, not its last charted one: the totals the chart leaves out stay readable.
+  const beside = { ...rect };
+  const filled = (c: number) => {
+    for (let r = rect.r0; r <= Math.min(rect.r1, rect.r0 + 100); r++) if ((ctrl.cell(r, c)?.k ?? 0) !== 0) return true;
+    return false;
+  };
+  while (beside.c1 < (ctrl.sheet?.maxCol ?? 0) && filled(beside.c1 + 1)) beside.c1++;
+  const anchor = chartSlot(ctrl, beside);
   const id = newChartId();
   await writeChart(ctrl, { id, spec, anchor }, 'insert the chart', true);
   if (ctrl.sheetId !== sheetId || !ctrl.charts.some((c) => c.id === id)) return;

@@ -1,96 +1,143 @@
 /**
- * Tasks › Review (loaded on first use): days since the last weekly review, the review steps, "Log review" (ticks
- * today's daily note, found by Rust's `lifeos_today`, never by paging every note) and the tasks completed in the last
- * 7 days by area (also from `lifeos_today`), each with its number.
+ * Tasks › Review (loaded on first use): a weekly tidy-up. Each step is a row that opens what it asks you to look at and is
+ * ticked when it was opened or has nothing left; "Finish review" (never held back) ticks today's daily note, found by
+ * Rust's `lifeos_today`, never by paging every note. Below, the tasks completed in the last 7 days by area, also from there.
  */
-import { Check } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/backend";
-import type { CellValue, Id, LifeAppInstance, LifeOsToday } from "@/backend/types";
-import { cn } from "@/lib/cn";
+import type { CellValue, Id, LifeAppInstance, LifeOsList, LifeOsToday } from "@/backend/types";
+import { navigate, type AppRoute } from "@/app/router";
+import { dayText } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
-import { Card } from "@/ui/Card";
 import { Progress } from "@/ui/Progress";
+import { Section } from "@/ui/Section";
 import { Skeleton } from "@/ui/Skeleton";
 import { write } from "../cells";
-import { useMetrics, type AppDb } from "../data";
+import { useAppPage, useMetrics, type AppDb } from "../data";
+import { endVisit, lookedAt, useReviewVisit } from "./reviewVisit";
+import { isActive } from "./sentences";
 
-export default function ReviewTab({ instance, view, dailyDb, today }: { instance: LifeAppInstance; view: LifeOsToday | null; dailyDb: AppDb | undefined; today: string }) {
-  const { metrics } = useMetrics(instance.id);
-  const days = Number(metrics?.days_since_review?.value ?? 0);
-  const never = !metrics?.last_review_date?.value;
-  const last = never ? "Not yet" : (metrics?.last_review_date?.display ?? "Not yet");
+interface Step {
+  key: string;
+  text: string;
+  to: string | AppRoute;
+  /** What is waiting there; null for a step that is only a look. */
+  left: number | null;
+}
+
+/** The steps of a review and where each is done. */
+function stepsOf(view: LifeOsToday | null, lists: LifeOsList[] | null): Step[] {
+  const n = (key: string) => (view ? (view.byStatus[key] ?? 0) : null);
+  const stuck = lists ? lists.filter((l) => isActive(l) && !l.next && l.done < Math.max(1, l.total)).length : null;
+  return [
+    { key: "inbox", text: "Sort your Inbox", to: "tasks:inbox", left: view?.inbox ?? null },
+    { key: "calendar", text: "Look ahead in the calendar", to: { t: "calendar" }, left: null },
+    { key: "waiting", text: "Check what you are waiting for", to: "tasks:waiting", left: n("waiting") },
+    { key: "lists", text: "Give every list a next task", to: "lists", left: stuck },
+    { key: "someday", text: "Read your Someday list", to: "tasks:someday", left: n("someday") },
+    { key: "next", text: "Pick next week’s top 3", to: "tasks:next", left: null },
+  ];
+}
+
+export default function ReviewTab({ instance, view, lists, dailyDb, today }: { instance: LifeAppInstance; view: LifeOsToday | null; lists: LifeOsList[] | null; dailyDb: AppDb | undefined; today: string }) {
+  const { refresh } = useMetrics(instance.id);
   const [busy, setBusy] = useState(false);
+  const checklist = useAppPage(instance.id, "Weekly review");
+  const visited = useReviewVisit(instance.id, today);
+  const steps = stepsOf(view, lists);
+  const open = (s: Step) => {
+    lookedAt(instance.id, today, s.key);
+    navigate(typeof s.to === "string" ? { t: "app", instanceId: instance.id, tab: s.to } : s.to);
+  };
   const byArea = view?.doneByArea ?? [];
   const most = Math.max(1, ...byArea.map((a) => a.done));
   const doneWeek = byArea.reduce((n, a) => n + a.done, 0);
   /** Logging a review ticks "Weekly review done" on today's daily note (what the review metrics read). */
   const markDone = async () => {
+    const flag = dailyDb?.p("daily.weekly_review");
+    const date = dailyDb?.p("daily.date");
+    if (!dailyDb || !flag || !date) {
+      notify.error("Couldn’t finish the review", { description: dailyDb ? "The “Weekly review done” column is missing from Daily notes." : "The Daily notes database is missing." });
+      return;
+    }
     setBusy(true);
     try {
-      const flag = dailyDb?.p("daily.weekly_review");
-      const date = dailyDb?.p("daily.date");
-      if (dailyDb && flag && date) {
-        // Today's note comes from Rust (`lifeos_today`), not from paging every daily note.
-        const existing = view?.dailyNoteId ?? null;
-        if (existing) await api.db.rowsUpdate({ updates: [{ id: existing, values: { [flag.id]: write.check(true) } }] });
-        else {
-          const title = dailyDb.p("daily.title");
-          const values: Record<Id, CellValue> = { [date.id]: write.date(today), [flag.id]: write.check(true) };
-          if (title) values[title.id] = write.text(new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }));
-          await api.db.rowCreate({ databaseId: dailyDb.id, values });
-        }
+      // Today's note comes from Rust (`lifeos_today`), not from paging every daily note.
+      const existing = view?.dailyNoteId ?? null;
+      if (existing) await api.db.rowsUpdate({ updates: [{ id: existing, values: { [flag.id]: write.check(true) } }] });
+      else {
+        const title = dailyDb.p("daily.title");
+        const values: Record<Id, CellValue> = { [date.id]: write.date(today), [flag.id]: write.check(true) };
+        if (title) values[title.id] = write.text(dayText(`${today}T12:00:00`, { weekday: "long", month: "long", day: "numeric" }));
+        await api.db.rowCreate({ databaseId: dailyDb.id, values });
       }
       if (instance.checklist.some((c) => c.id === "review" && !c.done)) await api.lifeapp.checklistTick({ instanceId: instance.id, itemId: "review" }).catch(() => undefined);
       await useWorkspace.getState().refreshLifeapps();
-      notify.success("Weekly review logged");
+      endVisit(instance.id, today);
+      refresh();
+      notify.success("Review finished");
     } catch (e) {
-      notify.fromError(e, "Couldn’t log the review");
+      notify.fromError(e, "Couldn’t finish the review");
     } finally {
       setBusy(false);
     }
   };
+  if (view && !view.open && !Object.values(view.byStatus).some(Boolean))
+    return (
+      <p className="lo-none">
+        A weekly look at your tasks, so nothing slips. It helps once you have some.{" "}
+        <button type="button" className="lo-link" onClick={() => navigate({ t: "app", instanceId: instance.id, tab: "tasks" })}>
+          Add a task
+        </button>
+      </p>
+    );
   return (
-    <div className="lo-grid">
-      <Card title="Weekly review" subtitle={`Last done: ${last}`}>
-        <div className="flex items-center gap-4">
-          {/* Neutral until a review is logged: no colour says "on track" before there is a track. */}
-          <div className={cn("lo-days", !never && (days > 7 ? "is-late" : "is-ok"))}>{never ? "–" : days}</div>
-          <p className="text-body-sm text-secondary">{never ? "No review logged yet" : days === 1 ? "day since your last review" : "days since your last review"}</p>
-        </div>
-        <ol className="mt-4 flex flex-col gap-2 text-body-sm">
-          {["Clear the inbox", "Check calendar, lists and waiting", "Read the someday list", "Pick next week’s top 3"].map((s, i) => (
-            <li key={s} className="flex items-center gap-3">
-              <span className="lo-stepnum">{i + 1}</span>
-              {s}
-            </li>
-          ))}
+    <div className="lo-review">
+      <div>
+        <ol className="lo-steps">
+          {steps.map((s) => {
+            const done = visited.includes(s.key) || s.left === 0;
+            return (
+              <li key={s.key}>
+                <button type="button" className="lo-step" data-done={done ? "" : undefined} onClick={() => open(s)}>
+                  <span className="lo-stepmark">{done ? <Check size={12} strokeWidth={2.5} aria-label="Done" /> : null}</span>
+                  <span className="min-w-0 flex-1 truncate">{s.text}</span>
+                  {s.left ? <span className="lo-lane-n tabular">{s.left}</span> : null}
+                  <ChevronRight size={14} aria-hidden className="lo-step-go" />
+                </button>
+              </li>
+            );
+          })}
         </ol>
-        <div className="mt-5 flex gap-2">
-          <Button variant="primary" icon={Check} onClick={markDone} loading={busy}>
-            Log review
+        <div className="lo-review-end">
+          <Button variant="primary" onClick={markDone} loading={busy}>
+            Finish review
           </Button>
+          {checklist ? (
+            <Button variant="ghost" onClick={() => navigate({ t: "page", id: checklist })}>
+              Open the full checklist
+            </Button>
+          ) : null}
         </div>
-      </Card>
-      <Card title="Done this week" subtitle={byArea.length ? `${doneWeek} ${doneWeek === 1 ? "task" : "tasks"} by area` : "By area"}>
-        {!view ? (
-          <Skeleton height={220} radius={10} />
-        ) : byArea.length ? (
-          <ul className="flex flex-col gap-3" aria-label="Tasks completed this week by area">
+      </div>
+      {!view ? (
+        <Skeleton height={180} radius={8} />
+      ) : byArea.length ? (
+        <Section title="Done this week" summary={`${doneWeek} ${doneWeek === 1 ? "task" : "tasks"}`}>
+          <ul className="lo-areas" aria-label="Tasks completed this week by area">
             {byArea.map((a) => (
-              <li key={a.area} className="flex items-center gap-3">
-                <span className="w-32 flex-none truncate text-body-sm text-primary">{a.area}</span>
-                <Progress value={a.done / most} size={8} color="var(--app)" className="flex-1" aria-label={`${a.area}: ${a.done} done`} />
-                <span className="w-8 flex-none text-right text-body-sm tabular text-secondary">{a.done}</span>
+              <li key={a.area}>
+                <span className="truncate">{a.area}</span>
+                <Progress value={a.done / most} size={4} color="var(--text-tertiary)" aria-label={`${a.area}: ${a.done} done`} />
+                <span className="tabular">{a.done}</span>
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="py-10 text-center text-body-sm text-tertiary">Complete a task to see it here.</p>
-        )}
-      </Card>
+        </Section>
+      ) : null}
     </div>
   );
 }

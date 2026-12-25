@@ -4,7 +4,7 @@
  */
 import { AnimatePresence, m } from 'motion/react';
 import { Copy, Layers, MoreHorizontal, Plus, Trash2, X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '@/backend';
 import type { DbSchema, Filter, FilterOp, Id, Property } from '@/backend/types';
 import { cn } from '@/lib/cn';
@@ -14,10 +14,12 @@ import { Select } from '@/ui/Select';
 import { spring } from '@/ui/motion/tokens';
 import { WITHIN_OPTIONS, withinLabel } from '../engine/dates';
 import { groupChildren, groupKind, isGroup, MAX_FILTER_DEPTH, type Condition } from '../engine/filter';
+import { formatDateCell, formatMoneyValue, formatNumberValue, moneyCurrency, numberConfig } from '../engine/format';
 import { familyOf, OP_LABEL, operatorsFor, opNeedsValue } from '../engine/schema';
 import { optionsOf, STATUS_GROUPS } from '../engine/values';
 import { OptionTag } from '../properties/CellView';
 import { TypeIcon } from '../properties/meta';
+import { relationCache } from '../store';
 
 type Group = { and: Filter[] } | { or: Filter[] };
 
@@ -46,7 +48,7 @@ function SelectProp({ schema, value, onChange }: { schema: DbSchema; value: Id; 
   return <Select size="sm" searchable value={value} onValueChange={onChange} options={opts} className="edb-f-prop" listWidth={240} />;
 }
 
-function virtualProp(id: string): Property {
+export function virtualProp(id: string): Property {
   return { id, name: id === '$created' ? 'Created time' : 'Last edited time', type: id === '$created' ? 'created_time' : 'updated_time', config: {}, hidden: false, sortKey: '' };
 }
 
@@ -90,7 +92,7 @@ function DateValueInput({ op, value, onChange }: { op: FilterOp; value: unknown;
   return <input className="edb-input" type="date" value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value)} aria-label="Date" />;
 }
 
-function OptionsValue({ prop, op, value, onChange }: { prop: Property; op: FilterOp; value: unknown; onChange: (v: unknown) => void }) {
+function OptionsValue({ prop, op, value, fresh, onChange }: { prop: Property; op: FilterOp; value: unknown; fresh?: boolean; onChange: (v: unknown) => void }) {
   const opts = optionsOf(prop);
   const multi = op === 'any_of' || op === 'none_of' || op === 'all_of' || prop.type === 'multi_select';
   if (op === 'group_eq') {
@@ -107,7 +109,7 @@ function OptionsValue({ prop, op, value, onChange }: { prop: Property; op: Filte
   }
   const sel = Array.isArray(value) ? (value as string[]) : value ? [String(value)] : [];
   return (
-    <Menu>
+    <Menu defaultOpen={fresh && !sel.length}>
       <MenuTrigger asChild>
         <button type="button" className="edb-f-value-btn">
           {sel.length ? (
@@ -155,11 +157,11 @@ function RelationValue({ prop, value, onChange }: { prop: Property; value: unkno
   );
 }
 
-function ValueInput({ prop, cond, onChange }: { prop: Property; cond: Condition; onChange: (v: unknown) => void }) {
+function ValueInput({ prop, cond, fresh, onChange }: { prop: Property; cond: Condition; fresh?: boolean; onChange: (v: unknown) => void }) {
   if (!opNeedsValue(cond.op)) return <span />;
   if (prop.type === 'relation') return <RelationValue prop={prop} value={cond.value} onChange={onChange} />;
   const fam = familyOf(prop);
-  if (fam === 'select' || fam === 'status' || fam === 'multi') return <OptionsValue prop={prop} op={cond.op} value={cond.value} onChange={onChange} />;
+  if (fam === 'select' || fam === 'status' || fam === 'multi') return <OptionsValue prop={prop} op={cond.op} value={cond.value} fresh={fresh} onChange={onChange} />;
   if (fam === 'date') return <DateValueInput op={cond.op} value={cond.value} onChange={onChange} />;
   if (fam === 'number') {
     const pct = prop.type === 'progress' || (prop.type === 'number' && prop.config.format === 'percent');
@@ -187,13 +189,15 @@ function ValueInput({ prop, cond, onChange }: { prop: Property; cond: Condition;
 interface RowProps {
   schema: DbSchema;
   cond: Condition;
+  /** Just added from the list of columns: its choices open by themselves. */
+  fresh?: boolean;
   onChange: (c: Filter) => void;
   onRemove: () => void;
   onDuplicate: () => void;
   onWrap?: () => void;
 }
 
-function ConditionRow({ schema, cond, onChange, onRemove, onDuplicate, onWrap }: RowProps) {
+function ConditionRow({ schema, cond, fresh, onChange, onRemove, onDuplicate, onWrap }: RowProps) {
   const prop = cond.prop === '$created' || cond.prop === '$updated' ? virtualProp(cond.prop) : schema.properties.find((p) => p.id === cond.prop);
   if (!prop) return null;
   const ops = operatorsFor(prop);
@@ -209,7 +213,7 @@ function ConditionRow({ schema, cond, onChange, onRemove, onDuplicate, onWrap }:
       />
       <Select size="sm" value={cond.op} onValueChange={(op) => onChange({ prop: cond.prop, op, ...(opNeedsValue(op) && familyOf(prop) !== 'date' ? { value: cond.value } : op === 'within' ? { value: 'this_week' } : {}) })} options={ops.map((o) => ({ value: o, label: OP_LABEL[o] }))} className="edb-f-op" />
       <div className="edb-f-value">
-        <ValueInput prop={prop} cond={cond} onChange={(value) => onChange(value === undefined ? { prop: cond.prop, op: cond.op } : { ...cond, value })} />
+        <ValueInput prop={prop} cond={cond} fresh={fresh} onChange={(value) => onChange(value === undefined ? { prop: cond.prop, op: cond.op } : { ...cond, value })} />
       </div>
       <RowMenu onRemove={onRemove} onDuplicate={onDuplicate} onWrap={onWrap} />
     </div>
@@ -249,7 +253,7 @@ function Combinator({ index, kind, onKind }: { index: number; kind: 'and' | 'or'
   return <span className="edb-f-comb">{kind === 'and' ? 'And' : 'Or'}</span>;
 }
 
-function GroupEditor({ schema, group, depth, onChange, onRemove }: { schema: DbSchema; group: Group; depth: number; onChange: (g: Group) => void; onRemove?: () => void }) {
+function GroupEditor({ schema, group, depth, fresh, onChange, onRemove, onClear }: { schema: DbSchema; group: Group; depth: number; fresh?: number; onChange: (g: Group) => void; onRemove?: () => void; onClear?: () => void }) {
   const kind = groupKind(group);
   const kids = groupChildren(group);
   const set = (next: Filter[]) => onChange(mkGroup(kind, next));
@@ -270,6 +274,7 @@ function GroupEditor({ schema, group, depth, onChange, onRemove }: { schema: DbS
               <ConditionRow
                 schema={schema}
                 cond={c}
+                fresh={i === fresh}
                 onChange={(n) => set(kids.map((x, j) => (j === i ? n : x)))}
                 onRemove={() => set(kids.filter((_, j) => j !== i))}
                 onDuplicate={() => set([...kids.slice(0, i + 1), structuredClone(c), ...kids.slice(i + 1)])}
@@ -279,14 +284,21 @@ function GroupEditor({ schema, group, depth, onChange, onRemove }: { schema: DbS
           </m.div>
         ))}
       </AnimatePresence>
-      {!kids.length && depth === 0 ? <div className="edb-f-empty">No filters yet. Rows that match every rule will show.</div> : null}
       <div className="edb-f-actions">
-        <button type="button" className="edb-f-add" onClick={addRule}>
-          <Plus size={14} aria-hidden /> Add filter rule
-        </button>
+        {/* At the top the panel's own list adds rules (view/FindPanel.tsx). */}
+        {depth ? (
+          <button type="button" className="edb-f-add" onClick={addRule}>
+            <Plus size={14} aria-hidden /> Add a rule
+          </button>
+        ) : null}
         {depth + 1 < MAX_FILTER_DEPTH ? (
           <button type="button" className="edb-f-add" onClick={addGroup}>
-            <Layers size={14} aria-hidden /> Add filter group
+            <Layers size={14} aria-hidden /> Add a group
+          </button>
+        ) : null}
+        {onClear ? (
+          <button type="button" className="edb-f-add ml-auto" onClick={onClear}>
+            Clear filters
           </button>
         ) : null}
         {onRemove ? (
@@ -302,24 +314,17 @@ function GroupEditor({ schema, group, depth, onChange, onRemove }: { schema: DbS
 export interface FilterBuilderProps {
   schema: DbSchema;
   filter: Filter | undefined;
+  /** The rule that was just added, by its place. */
+  fresh?: number;
   onChange: (f: Filter | undefined) => void;
-  footer?: ReactNode;
 }
 
-export function FilterBuilder({ schema, filter, onChange, footer }: FilterBuilderProps) {
+export function FilterBuilder({ schema, filter, fresh, onChange }: FilterBuilderProps) {
   const root = normalizeRoot(filter);
   const write = (g: Group) => onChange(groupChildren(g).length ? g : undefined);
   return (
     <div className="edb-filter">
-      <GroupEditor schema={schema} group={root} depth={0} onChange={write} />
-      {groupChildren(root).length ? (
-        <div className="edb-f-foot">
-          <button type="button" className="edb-f-add" data-destructive="" onClick={() => onChange(undefined)}>
-            <Trash2 size={14} aria-hidden /> Delete all filters
-          </button>
-          {footer}
-        </div>
-      ) : null}
+      <GroupEditor schema={schema} group={root} depth={0} fresh={fresh} onChange={write} onClear={() => onChange(undefined)} />
     </div>
   );
 }
@@ -337,8 +342,15 @@ export function filterSummary(schema: DbSchema, f: Filter | undefined): string {
     if (c.op === 'within') v = withinLabel(c.value);
     else if (p && (p.type === 'select' || p.type === 'status' || p.type === 'multi_select')) {
       const ids = Array.isArray(c.value) ? (c.value as string[]) : c.value ? [String(c.value)] : [];
-      v = ids.map((id) => optionsOf(p).find((o) => o.id === id)?.name).filter(Boolean).join(', ');
-    } else if (c.value !== undefined && typeof c.value !== 'object') v = String(c.value);
+      v = c.op === 'group_eq' ? ids.map((id) => STATUS_GROUPS.find((g) => g.id === id)?.name).filter(Boolean).join(', ') : ids.map((id) => optionsOf(p).find((o) => o.id === id)?.name).filter(Boolean).join(', ');
+    } else if (p?.type === 'relation') {
+      const ids = Array.isArray(c.value) ? (c.value as string[]) : c.value ? [String(c.value)] : [];
+      v = ids.map((id) => relationCache.title(p.id, id)?.title ?? '…').join(', ');
+    } else if (!p || familyOf(p) === 'date') {
+      const days = (Array.isArray(c.value) ? c.value : [c.value]).filter((d): d is string => typeof d === 'string' && !!d);
+      v = days.map((d) => formatDateCell({ start: d, time: d.includes('T') }, p)).filter(Boolean).join(' and ');
+    } else if (typeof c.value === 'number') v = p.type === 'progress' ? `${Math.round(c.value * 100)}%` : p.type === 'money' ? formatMoneyValue(c.value, moneyCurrency(p)) : formatNumberValue(c.value, numberConfig(p));
+    else if (c.value !== undefined && typeof c.value !== 'object') v = String(c.value);
     return `${name} ${OP_LABEL[c.op]}${v ? ' ' + v : ''}`;
   }
   return `${leaves.length} rules`;

@@ -712,15 +712,15 @@ export default async function run({ shots }) {
     await closeDialogs();
 
     // ── r4-sh-csvwarn: Rust's import warnings reach the result, worded as Rust words them. Into the Reading log's
-    // existing Number property ("Pages") through the database's own Import CSV or Excel…: two "abc" are left empty.
+    // existing Number property ("Pages") through the database's own Import rows from a file…: two "abc" are left empty.
     const UNCONVERTED = '2 values couldn’t be converted and were left empty.';
     const pagesProp = await call(s, 'db_property_create', { databaseId: db.id, name: 'Pages', type: 'number' });
     const books = join(scratch, 'Books.csv');
     writeFileSync(books, 'Name,Pages\nEmma,abc\nHamlet,abc\nPersuasion,249\n');
     await u.route(`#/db/${db.id}`);
-    await until(() => s.exec(`return !!document.querySelector('main button[aria-label="More"]')`), 15000);
-    await nativeClick(s, 'main button[aria-label="More"]');
-    await u.click('Import CSV or Excel…', { within: '[role=menu]' });
+    await until(() => s.exec(`return !!document.querySelector('.edb-new-more')`), 15000);
+    await nativeClick(s, '.edb-new-more');
+    await u.click('Import rows from a file…', { within: '[role=menu]' });
     await u.waitText('Drop a CSV or spreadsheet here, or click to choose', 8000);
     await u.click('Drop a CSV or spreadsheet here, or click to choose');
     await gtkOpen(s, books).catch((e) => problems.push(`CSV warnings: ${e.message}`));
@@ -765,9 +765,9 @@ export default async function run({ shots }) {
     const mixed = join(scratch, 'Mixed.csv');
     writeFileSync(mixed, readFileSync(new URL('../../../crates/emp-store/tests/fixtures/import_mixed.csv', import.meta.url)));
     await u.route(`#/db/${mixedDb.id}`);
-    await until(() => s.exec(`return !!document.querySelector('main button[aria-label="More"]')`), 15000);
-    await nativeClick(s, 'main button[aria-label="More"]');
-    await u.click('Import CSV or Excel…', { within: '[role=menu]' });
+    await until(() => s.exec(`return !!document.querySelector('.edb-new-more')`), 15000);
+    await nativeClick(s, '.edb-new-more');
+    await u.click('Import rows from a file…', { within: '[role=menu]' });
     await u.waitText('Drop a CSV or spreadsheet here, or click to choose', 8000);
     await u.click('Drop a CSV or spreadsheet here, or click to choose');
     await gtkOpen(s, mixed).catch((e) => problems.push(`CSV warnings (every type): ${e.message}`));
@@ -920,7 +920,9 @@ export default async function run({ shots }) {
     await u.route('#/settings/security');
     await sleep(1200);
     await u.click('More options', { within: '.st-pane' });
-    await sleep(800);
+    await sleep(400);
+    await u.click('Locking and screen', { within: '.st-pane' });
+    await sleep(600);
     const rows = await s.exec(
       `const one=id=>{const r=document.querySelector('.st-pane [data-setting="'+id+'"]');if(!r)return null;const sw=r.querySelector('[role=switch]');return {text:r.innerText.replace(/\\s+/g,' '),checked:sw?.getAttribute('aria-checked'),disabled:!!sw?.disabled}};return {sleep:one('lock-triggers'),screenLock:one('lock-screen')}`,
     );

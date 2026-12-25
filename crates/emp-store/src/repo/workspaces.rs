@@ -1,5 +1,7 @@
 //! Workspaces (SPEC §10.2 `workspaces`, §11.3 Workspaces).
 
+use std::sync::Arc;
+
 use emp_crypto::TableTag;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -9,6 +11,7 @@ use crate::model::{
     Icon, Workspace, WorkspaceDefaults, WorkspaceOpen, WorkspacePatch, WorkspacePayload,
     ids::new_id, validate_title,
 };
+use crate::vault::StoreEvent;
 use crate::{Result, Store, StoreError};
 
 /// Recents kept per workspace.
@@ -63,6 +66,7 @@ fn to_dto(row: &WsRow) -> Workspace {
         icon: row.payload.icon.clone(),
         favorites: row.payload.favorites.clone(),
         defaults: row.payload.defaults.clone(),
+        daily_template_id: row.payload.daily_template_id.clone(),
     }
 }
 
@@ -108,6 +112,7 @@ impl Store {
             recents: Vec::new(),
             recent_at: std::collections::BTreeMap::new(),
             defaults: WorkspaceDefaults::default(),
+            daily_template_id: None,
         };
         let row = WsRow {
             id: id.clone(),
@@ -176,10 +181,71 @@ impl Store {
             if let Some(d) = patch.defaults {
                 row.payload.defaults = d;
             }
+            if let Some(t) = patch.daily_template_id {
+                row.payload.daily_template_id = t;
+            }
             row.rev += 1;
             save_ws(tx, &s.codec, &row, now)?;
             Ok(to_dto(&row))
         })
+    }
+
+    /// `workspace_delete`: deletes a workspace for good, with everything in it: pages (Trash too), databases and their
+    /// rows, spreadsheets, files, installed apps and reminders. The last workspace can't be deleted.
+    pub fn workspace_delete(&self, id: &str) -> Result<()> {
+        let s = self.session()?;
+        let sess = Arc::clone(&s);
+        let ws = id.to_owned();
+        let (pages, instances, blobs) = self.write(move |tx| {
+            load_ws(tx, &sess.codec, &ws)?.ok_or(StoreError::NotFound("workspace"))?;
+            let n: i64 = tx.query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))?;
+            if n <= 1 {
+                return Err(StoreError::invalid(
+                    "This is your only workspace, so it can’t be deleted.",
+                ));
+            }
+            let list = |sql: &str| -> Result<Vec<String>> {
+                let mut st = tx.prepare(sql)?;
+                let rows = st.query_map([&ws], |r| r.get(0))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            };
+            let pages = list("SELECT id FROM pages WHERE workspace_id = ?1")?;
+            let instances = list("SELECT id FROM lifeapp_instances WHERE workspace_id = ?1")?;
+            let blobs = list(
+                "SELECT DISTINCT blob_name FROM assets WHERE workspace_id = ?1 AND blob_name NOT IN \
+                 (SELECT blob_name FROM assets WHERE workspace_id <> ?1)",
+            )?;
+            crate::repo::rows::delete_row_secrets(tx, &sess.codec, &pages)?;
+            tx.execute("DELETE FROM workspaces WHERE id = ?1", [&ws])?;
+            Ok((pages, instances, blobs))
+        })?;
+        for b in &blobs {
+            let _ = std::fs::remove_file(self.blob_file(b));
+        }
+        for i in &instances {
+            self.invalidate_metrics(i);
+        }
+        crate::repo::workbooks::forget_engines(&s, &pages);
+        self.search_drop_snapshot(&s);
+        {
+            let mut idx = s.search.write();
+            let mut links = s.links.write();
+            for row in idx.remove_rows_of(&pages.iter().map(String::as_str).collect()) {
+                links.remove(&row);
+            }
+            for p in &pages {
+                idx.remove(p);
+                links.remove(p);
+            }
+        }
+        // Reminders whose page or row is gone go with it.
+        self.reminder_list(0, 0)?;
+        self.emit(StoreEvent::TreeChanged {
+            workspace_id: id.to_owned(),
+            upserted: Vec::new(),
+            removed: pages,
+        });
+        Ok(())
     }
 
     /// Records a page visit in the workspace's recents (most recent first) with the time it was opened.

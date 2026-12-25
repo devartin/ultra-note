@@ -38,7 +38,7 @@ export function watchRouteReady(host: HTMLElement | null, route: string): () => 
   const timers: number[] = [];
   let observer: MutationObserver | null = null;
 
-  const busy = () => !!host?.isConnected && !!host.querySelector(BUSY);
+  const busy = () => !!host?.isConnected && [...host.querySelectorAll(BUSY)].some((el) => !el.closest('[data-offscreen]'));
   const afterTwoFrames = (fn: () => void) => {
     cancelAnimationFrame(raf);
     // A hidden window (the desktop window before it is shown, a minimised one) runs no frames: wait on a timer.
@@ -89,7 +89,7 @@ export function watchRouteReady(host: HTMLElement | null, route: string): () => 
       if (busy()) quietSince = null;
       else if (quietSince === null) afterTwoFrames(check);
     });
-    observer.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'aria-busy', 'data-route-busy'] });
+    observer.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'aria-busy', 'data-route-busy', 'data-offscreen'] });
   }
   later(MAX_WAIT_MS + 20);
   // Let the route's own effects run and their loading states commit before the first look.

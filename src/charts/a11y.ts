@@ -1,4 +1,6 @@
 /** Accessible summaries for charts (§13.5 "aria summary"). */
+import { dayText } from "@/lib/dates";
+import { formatPercent } from "@/lib/format";
 
 const ISO = /^(\d{4})-(\d{2})(?:-(\d{2}))?/;
 
@@ -19,10 +21,10 @@ export function spanLabel(first: unknown, last: unknown, fallback: (v: unknown) 
   const crossYear = a[1] !== b[1];
   const date = (m: RegExpExecArray) => new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, m[3] ? Number(m[3]) : 1));
   const opts = (withYear: boolean): Intl.DateTimeFormatOptions => ({ month: "short", ...(daily ? { day: "numeric" } : {}), ...(withYear ? { year: "numeric" } : {}), timeZone: "UTC" });
-  const fb = new Intl.DateTimeFormat(undefined, opts(true)).format(date(b));
+  const fb = dayText(date(b), opts(true));
   // One point in time (the same day, or the same month for monthly data) is one date, never "Nov 26 to Nov 26".
   if (a[1] === b[1] && a[2] === b[2] && (!daily || a[3] === b[3])) return fb;
-  const fa = new Intl.DateTimeFormat(undefined, opts(crossYear)).format(date(a));
+  const fa = dayText(date(a), opts(crossYear));
   return `${fa} to ${fb}`;
 }
 export function summarizeSeries(label: string, values: readonly number[], fmt: (n: number) => string, xFirst?: string, xLast?: string, span?: string): string {
@@ -35,7 +37,7 @@ export function summarizeSeries(label: string, values: readonly number[], fmt: (
   const change = first !== 0 ? (last - first) / Math.abs(first) : 0;
   const dir = last > first ? "up" : last < first ? "down" : "flat";
   const range = span !== undefined ? (span ? ` ${span.includes(" to ") ? "from " : "in "}${span}` : "") : xFirst && xLast ? ` from ${xFirst} to ${xLast}` : "";
-  return `${label}${range}: ${dir} ${Math.abs(change * 100).toFixed(1)}%, from ${fmt(first)} to ${fmt(last)}. Low ${fmt(min)}, high ${fmt(max)}.`;
+  return `${label}${range}: ${dir} ${formatPercent(Math.abs(change))}, from ${fmt(first)} to ${fmt(last)}. Low ${fmt(min)}, high ${fmt(max)}.`;
 }
 
 export function summarizeParts(label: string, parts: readonly { name: string; value: number }[], fmt: (n: number) => string): string {

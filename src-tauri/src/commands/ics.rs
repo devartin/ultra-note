@@ -7,17 +7,17 @@
 //!   the first instance of a series) and records an app-level undo log for `import_undo`.
 //! * **Export.** `ics_export` writes the dated rows of a database (or individual rows) as RFC 5545.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use emp_integrations::ics::{
     ExportCalendar, IcsCalendar, IcsDateTime, IcsEvent, IcsLimits, Occurrence, expand_event,
     generate_ics, resolve_tzid,
 };
-use emp_store::Store;
 use emp_store::dbmodel::{CellValue, DateValue, DbSchema, PropType, RowDto, rich, rich_plain};
 use emp_store::model::SearchHitKind;
 use emp_store::search::{EventDoc, SearchDoc};
+use emp_store::{Store, chrono_tz};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
@@ -308,7 +308,7 @@ pub fn remove_local_calendar(store: &Store, id: &str) -> ApiResult<bool> {
     };
     let c = index.remove(pos);
     // Reminders on its events go with it (unless another imported calendar holds the same event).
-    let mut uids: std::collections::BTreeSet<String> = load_events(store, &c)
+    let mut uids: BTreeSet<String> = load_events(store, &c)
         .unwrap_or_default()
         .into_iter()
         .map(|e| e.uid)
@@ -332,7 +332,7 @@ pub fn remove_local_calendar(store: &Store, id: &str) -> ApiResult<bool> {
     Ok(true)
 }
 
-fn load_events(store: &Store, c: &LocalCalendar) -> ApiResult<Vec<StoredEvent>> {
+pub(super) fn load_events(store: &Store, c: &LocalCalendar) -> ApiResult<Vec<StoredEvent>> {
     let mut out = Vec::new();
     for i in 0..c.chunks {
         if let Some(Value::Array(items)) = store.kv_get_any(CAL_NS, &chunk_key(&c.id, i))? {
@@ -377,6 +377,15 @@ pub struct CalendarEventDto {
     pub color: String,
     /// Part of a series.
     pub recurring: bool,
+    /// A repeating event of the person's own: `{ rrule, start }`, its rule and its first time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<Value>,
+    /// A finished task (only when asked for).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+    /// What a bill costs (`Money`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount: Option<Value>,
     /// App route (rows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<Value>,
@@ -400,17 +409,27 @@ pub fn inclusive_all_day_end(start: &str, end: &str) -> String {
     }
 }
 
-/// Events of every local calendar overlapping `[from, to]`.
+/// The zone that times without one are in: the file's own (`X-WR-TIMEZONE`), else the person's (Settings). 9:00
+/// without a zone means nine o'clock where they are, never nine in UTC (many school and club files are written so).
+pub(super) fn zone_of(store: &Store, default_tz: Option<&str>) -> Option<chrono_tz::Tz> {
+    default_tz
+        .and_then(|t| t.parse().ok())
+        .or_else(|| store.vault_settings().ok()?.timezone.parse().ok())
+}
+
+/// Events of every local calendar in `range`.
 pub fn local_events(
     store: &Store,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    range: &super::google::EventRange,
     limit: usize,
 ) -> ApiResult<Vec<CalendarEventDto>> {
     let limits = IcsLimits::default();
+    // Expansion works in UTC, where a day starts and ends elsewhere: a day more on each side, then the exact range.
+    let day = chrono::Duration::days(1);
+    let (from, to) = (range.start - day, range.end + day);
     let mut out = Vec::new();
     for c in calendars(store)? {
-        let zone = c.default_tz.as_deref().and_then(|t| t.parse().ok());
+        let zone = zone_of(store, c.default_tz.as_deref());
         let stored = load_events(store, &c)?;
         // Overrides (RECURRENCE-ID) replace their instance of the series.
         let overrides: Vec<(String, DateTime<Utc>)> = stored
@@ -440,6 +459,9 @@ pub fn local_events(
                 } else {
                     d.end
                 };
+                if !range.covers(&d.start, &end, d.all_day) {
+                    continue;
+                }
                 out.push(CalendarEventDto {
                     id: d.id,
                     source: d.source,
@@ -453,6 +475,9 @@ pub fn local_events(
                     description: d.description,
                     color: d.color,
                     recurring: d.recurring,
+                    done: false,
+                    series: None,
+                    amount: None,
                     link: None,
                 });
                 if out.len() >= limit {
@@ -495,10 +520,13 @@ pub(crate) fn text_prop(schema: &DbSchema, names: &[&str]) -> Option<String> {
         .map(|p| p.id.clone())
 }
 
-/// `DateValue` of an occurrence of `ev`.
+/// `DateValue` of an occurrence of `ev`; `zone`: where times without a zone are ([`zone_of`]).
 #[must_use]
-pub fn date_value(start: &IcsDateTime, end: Option<&IcsDateTime>, cal: &IcsCalendar) -> DateValue {
-    let zone = cal.default_zone();
+pub fn date_value(
+    start: &IcsDateTime,
+    end: Option<&IcsDateTime>,
+    zone: Option<chrono_tz::Tz>,
+) -> DateValue {
     if let IcsDateTime::Date(s) = start {
         // ICS all-day ends are exclusive; database date ranges are inclusive.
         let end = match end {
@@ -539,6 +567,7 @@ pub fn import_into_database(
     let title = schema.database.primary_prop_id.clone();
     let desc = text_prop(&schema, NOTES_NAMES);
     let loc = text_prop(&schema, LOCATION_NAMES);
+    let zone = zone_of(store, cal.default_tz.as_deref());
     let mut rows = Vec::new();
     for e in cal.events.iter().take(MAX_EVENTS) {
         if e.recurrence_id.is_some()
@@ -560,7 +589,7 @@ pub fn import_into_database(
         values.insert(
             date.clone(),
             CellValue::Date {
-                v: Some(date_value(start, end.as_ref(), cal)),
+                v: Some(date_value(start, end.as_ref(), zone)),
             },
         );
         if let (Some(p), Some(d)) = (&desc, &e.description) {
@@ -620,7 +649,7 @@ pub fn undo_rows(store: &Store, import_id: &str) -> ApiResult<Option<usize>> {
     Ok(Some(n))
 }
 
-fn parse_ipc_dt(s: &str) -> Option<IcsDateTime> {
+pub(super) fn parse_ipc_dt(s: &str) -> Option<IcsDateTime> {
     if s.len() == 10 {
         return NaiveDate::parse_from_str(s, "%Y-%m-%d")
             .ok()
@@ -646,6 +675,96 @@ pub struct EventProps<'a> {
     pub location: Option<&'a str>,
     /// Text property exported as `DESCRIPTION`.
     pub notes: Option<&'a str>,
+    /// The rule of a repeating event (the first recurrence property), exported as `RRULE`.
+    pub repeat: Option<&'a str>,
+    /// The days a repeating event leaves out (the text property "Skipped days"), exported as `EXDATE`.
+    pub skipped: Option<&'a str>,
+    /// The zone a repeating event keeps its clock time in when it is exported (UTC without one).
+    pub zone: Option<chrono_tz::Tz>,
+}
+
+/// The name of the text property that holds the days a repeating event leaves out (the page writes it).
+pub const SKIPPED_NAME: &str = "Skipped days";
+
+/// How a row of a person's own calendar repeats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Series {
+    /// The rule as it is stored.
+    pub rrule: String,
+    /// The same without its end.
+    rule: String,
+    /// The last day it can fall on.
+    until: Option<NaiveDate>,
+    /// Days left out: deleted, or changed into an event of their own.
+    skipped: BTreeSet<NaiveDate>,
+}
+
+/// Most days one repeating event is drawn on at once.
+const MAX_SERIES_DAYS: usize = 1_000;
+
+impl Series {
+    /// The series of a row; `None` when it does not repeat.
+    #[must_use]
+    pub fn of(row: &RowDto, props: EventProps<'_>) -> Option<Self> {
+        let Some(CellValue::Recurrence { v: Some(rv) }) = row.values.get(props.repeat?) else {
+            return None;
+        };
+        let rrule = rv.rrule.trim().trim_start_matches("RRULE:").to_owned();
+        let mut until = None;
+        let rule = rrule
+            .split(';')
+            .filter(|part| {
+                let Some((k, v)) = part.split_once('=') else {
+                    return false;
+                };
+                if !k.trim().eq_ignore_ascii_case("UNTIL") {
+                    return true;
+                }
+                until = v
+                    .trim()
+                    .get(..8)
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y%m%d").ok());
+                false
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        let skipped = cell_text(row, props.skipped)
+            .unwrap_or_default()
+            .split(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .filter_map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            .collect();
+        Some(Self {
+            rrule,
+            rule,
+            until,
+            skipped,
+        })
+    }
+
+    /// Its days in `[from, to]`: the first one (`base`), then those of the rule. A rule that can't be read is one event.
+    #[must_use]
+    pub fn days(&self, base: NaiveDate, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+        let last = self.until.map_or(to, |u| u.min(to));
+        let mut out = Vec::new();
+        if base >= from && base <= to {
+            out.push(base);
+        }
+        let start = from.max(base.succ_opt().unwrap_or(base));
+        if start <= last
+            && let Ok(rule) =
+                emp_store::life::recurrence::Rule::parse(&self.rule, &base.to_string(), None)
+        {
+            let end = last.and_hms_opt(23, 59, 59).unwrap_or_default();
+            out.extend(
+                rule.between(start.and_time(chrono::NaiveTime::MIN), end)
+                    .into_iter()
+                    .map(|d| d.date())
+                    .take(MAX_SERIES_DAYS),
+            );
+        }
+        out.retain(|d| !self.skipped.contains(d));
+        out
+    }
 }
 
 impl<'a> EventProps<'a> {
@@ -664,7 +783,59 @@ impl<'a> EventProps<'a> {
         Self {
             location: find(LOCATION_NAMES),
             notes: find(NOTES_NAMES),
+            repeat: schema
+                .properties
+                .iter()
+                .find(|p| p.kind == PropType::Recurrence)
+                .map(|p| p.id.as_str()),
+            skipped: find(&[SKIPPED_NAME]),
+            zone: None,
         }
+    }
+}
+
+impl Series {
+    /// The `RRULE` and `EXDATE`s of an event that starts at `start` in `zone`: an end is the last moment of its day there,
+    /// and a day left out is written as the time the event would have started.
+    fn exported(
+        &self,
+        start: &IcsDateTime,
+        zone: Option<chrono_tz::Tz>,
+    ) -> (Option<String>, Vec<IcsDateTime>) {
+        let tz = zone.unwrap_or(chrono_tz::Tz::UTC);
+        let instant = |t: NaiveDateTime| {
+            use chrono::TimeZone as _;
+            tz.from_local_datetime(&t)
+                .earliest()
+                .map_or_else(|| t.and_utc(), |t| t.with_timezone(&Utc))
+        };
+        let end = self.until.map(|u| {
+            if start.is_date() {
+                return u.format(";UNTIL=%Y%m%d").to_string();
+            }
+            let last = instant(u.and_hms_opt(23, 59, 59).unwrap_or_default());
+            last.format(";UNTIL=%Y%m%dT%H%M%SZ").to_string()
+        });
+        let left_out = self
+            .skipped
+            .iter()
+            .map(|day| match (start, zone) {
+                (IcsDateTime::Utc(at), Some(z)) => {
+                    let tzid = z.name().to_owned();
+                    IcsDateTime::Zoned {
+                        local: day.and_time(at.with_timezone(&z).time()),
+                        zone: resolve_tzid(&tzid),
+                        tzid,
+                    }
+                }
+                (IcsDateTime::Utc(at), None) => IcsDateTime::Utc(day.and_time(at.time()).and_utc()),
+                _ => IcsDateTime::Date(*day),
+            })
+            .collect();
+        (
+            Some(format!("{}{}", self.rule, end.unwrap_or_default())),
+            left_out,
+        )
     }
 }
 
@@ -680,7 +851,29 @@ pub fn row_event(
     let CellValue::Date { v: Some(d) } = row.values.get(date)? else {
         return None;
     };
+    let series = Series::of(row, props);
+    // A repeating event keeps its clock time across a change of the clocks: its times are written in a zone, not in UTC.
+    let zone =
+        d.tz.as_deref()
+            .and_then(|z| z.parse().ok())
+            .or(props.zone)
+            .filter(|_| series.is_some());
+    let placed = |t: IcsDateTime| match (&t, zone) {
+        (IcsDateTime::Utc(at), Some(z)) => {
+            let tzid = z.name().to_owned();
+            IcsDateTime::Zoned {
+                local: at.with_timezone(&z).naive_local(),
+                zone: resolve_tzid(&tzid),
+                tzid,
+            }
+        }
+        _ => t,
+    };
     let start = parse_ipc_dt(&d.start)?;
+    let (rrule, exdates) = series
+        .as_ref()
+        .map(|s| s.exported(&start, zone))
+        .unwrap_or_default();
     let end = match (&start, d.end.as_deref().and_then(parse_ipc_dt)) {
         (IcsDateTime::Date(_), Some(IcsDateTime::Date(e))) => {
             Some(IcsDateTime::Date(e + chrono::Duration::days(1)))
@@ -700,8 +893,10 @@ pub fn row_event(
         } else {
             title
         }),
-        start: Some(start),
-        end,
+        start: Some(placed(start)),
+        end: end.map(placed),
+        rrule,
+        exdates,
         location: cell_text(row, props.location),
         description: cell_text(row, props.notes),
         last_modified: DateTime::from_timestamp_millis(row.updated_at),
@@ -764,7 +959,10 @@ fn export_calendar(store: &Store, source: &IcsSource) -> ApiResult<ExportCalenda
                 .filter(|d| d == dp)
                 .ok_or_else(|| ApiError::invalid("source.dateProp", "not a date property"))?;
             cal.name = Some(schema.database.title.clone());
-            let props = EventProps::of(&schema);
+            let props = EventProps {
+                zone: zone_of(store, None),
+                ..EventProps::of(&schema)
+            };
             for row in super::db::all_rows(store, database_id, None)? {
                 if let Some(e) =
                     row_event(&row, &schema.database.primary_prop_id, &date, props, &vault)
@@ -794,7 +992,10 @@ fn export_calendar(store: &Store, source: &IcsSource) -> ApiResult<ExportCalenda
                         &got.row,
                         &schema.database.primary_prop_id,
                         &date,
-                        EventProps::of(schema),
+                        EventProps {
+                            zone: zone_of(store, None),
+                            ..EventProps::of(schema)
+                        },
                         &vault,
                     )
                 {
@@ -942,7 +1143,7 @@ pub fn search_docs(
 ) -> ApiResult<()> {
     let limits = IcsLimits::default();
     for c in calendars(store)? {
-        let zone = c.default_tz.as_deref().and_then(|t| t.parse().ok());
+        let zone = zone_of(store, c.default_tz.as_deref());
         cals.push(calendar_doc(&c.id, &c.name));
         for se in load_events(store, &c)? {
             if out.len() >= limit {
@@ -1114,13 +1315,12 @@ END:VCALENDAR\r\n";
     fn all_day_ranges_become_inclusive() {
         let s = IcsDateTime::Date(NaiveDate::from_ymd_opt(2026, 1, 10).unwrap());
         let e = IcsDateTime::Date(NaiveDate::from_ymd_opt(2026, 1, 12).unwrap());
-        let cal = IcsCalendar::default();
-        let v = date_value(&s, Some(&e), &cal);
+        let v = date_value(&s, Some(&e), None);
         assert_eq!(v.start, "2026-01-10");
         assert_eq!(v.end.as_deref(), Some("2026-01-11"));
         assert!(!v.time);
         let one = IcsDateTime::Date(NaiveDate::from_ymd_opt(2026, 1, 11).unwrap());
-        assert_eq!(date_value(&s, Some(&one), &cal).end, None);
+        assert_eq!(date_value(&s, Some(&one), None).end, None);
     }
 
     #[test]
@@ -1168,18 +1368,18 @@ END:VCALENDAR\r\n";
         assert!(row_event(&row, "t", "missing", EventProps::default(), "v").is_none());
     }
 
+    fn january_2026() -> super::super::google::EventRange {
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 1, d).unwrap();
+        super::super::google::EventRange::days(day(1), day(31), chrono_tz::Tz::UTC)
+    }
+
     #[test]
     fn local_calendars_expand_and_database_imports_undo() {
         let (_dir, store) = super::super::finance::test_support::temp_store();
         let cal = parse_ics(SAMPLE.as_bytes(), &IcsLimits::default()).unwrap();
         assert_eq!(store_local_calendar(&store, "team.ics", &cal).unwrap(), 2);
-        let from = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let to = DateTime::parse_from_rfc3339("2026-01-31T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let ev = local_events(&store, from, to, 100).unwrap();
+        let january = january_2026();
+        let ev = local_events(&store, &january, 100).unwrap();
         assert_eq!(ev.iter().filter(|e| e.title == "Standup").count(), 5);
         assert_eq!(calendars(&store).unwrap()[0].name, "Team");
 
@@ -1210,6 +1410,39 @@ END:VCALENDAR\r\n";
     }
 
     #[test]
+    fn times_without_a_zone_are_the_persons_own() {
+        // Found on 2026-12-24: a 9:00 class without a zone showed at 4 AM in New York (nine in UTC).
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        store
+            .settings_set_vault(&serde_json::json!({ "timezone": "America/New_York" }))
+            .unwrap();
+        let file = |zone: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n{zone}BEGIN:VEVENT\r\nUID:a@x\r\nSUMMARY:Class\r\nDTSTART:20260105T090000\r\nDTEND:20260105T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let start_of = |text: &str| {
+            let cal = parse_ics(text.as_bytes(), &IcsLimits::default()).unwrap();
+            store_local_calendar(&store, "class.ics", &cal).unwrap();
+            let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+            let ev = local_events(&store, &january_2026(), 10).unwrap().remove(0);
+            for c in calendars(&store).unwrap() {
+                remove_local_calendar(&store, &c.id).unwrap();
+            }
+            at(&ev.start)
+        };
+        assert_eq!(
+            start_of(&file("")).to_rfc3339(),
+            "2026-01-05T14:00:00+00:00"
+        );
+        // The file's own zone still wins.
+        assert_eq!(
+            start_of(&file("X-WR-TIMEZONE:Europe/Berlin\r\n")).to_rfc3339(),
+            "2026-01-05T08:00:00+00:00"
+        );
+    }
+
+    #[test]
     fn all_day_ends_are_the_last_day_covered() {
         // EE-11: DTEND;VALUE=DATE is exclusive; CalendarEvent.end is the last day the event covers.
         assert_eq!(
@@ -1228,13 +1461,8 @@ END:VCALENDAR\r\n";
         let (_dir, store) = super::super::finance::test_support::temp_store();
         let cal = parse_ics(SAMPLE.as_bytes(), &IcsLimits::default()).unwrap();
         store_local_calendar(&store, "team.ics", &cal).unwrap();
-        let from = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let to = DateTime::parse_from_rfc3339("2026-01-31T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let holiday = local_events(&store, from, to, 100)
+        let january = january_2026();
+        let holiday = local_events(&store, &january, 100)
             .unwrap()
             .into_iter()
             .find(|e| e.title == "Holiday")
@@ -1288,6 +1516,7 @@ END:VCALENDAR\r\n";
         let props = EventProps {
             location: Some("l"),
             notes: Some("n"),
+            ..EventProps::default()
         };
         let e = row_event(&row, "t", "d", props, "v").unwrap();
         let ics = generate_ics(&ExportCalendar {

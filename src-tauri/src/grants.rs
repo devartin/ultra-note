@@ -77,6 +77,9 @@ pub struct FileGrant {
     pub display_name: String,
     /// Size in bytes (0 for write grants).
     pub size: u64,
+    /// A folder (chosen in the folder dialog, or dropped).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
 }
 
 /// A redeemed grant.
@@ -160,9 +163,11 @@ impl GrantRegistry {
         mode: GrantMode,
         now: Instant,
     ) -> ApiResult<FileGrant> {
-        let size = match mode {
-            GrantMode::Read => std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-            GrantMode::Write => 0,
+        let (size, folder) = match mode {
+            GrantMode::Read => std::fs::metadata(&path)
+                .map(|m| (m.len(), m.is_dir()))
+                .unwrap_or((0, false)),
+            GrantMode::Write => (0, false),
         };
         let display_name = display_name(&path);
         let id = new_grant_id()?;
@@ -193,6 +198,7 @@ impl GrantRegistry {
             grant_id: id,
             display_name,
             size,
+            folder,
         })
     }
 
@@ -333,6 +339,15 @@ mod tests {
         std::fs::write(&p, b"# hi").unwrap();
         let p = canonicalize_for(&p, GrantMode::Read).unwrap();
         (dir, p)
+    }
+
+    #[test]
+    fn a_folder_says_so() {
+        let (dir, file) = temp_file();
+        let r = GrantRegistry::default();
+        let issue = |p: PathBuf| r.issue(p, GrantPurpose::Drop, GrantMode::Read).unwrap();
+        assert!(issue(dir.path().to_owned()).folder);
+        assert!(!issue(file).folder);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //!   trashed rows), views and row templates. Level 2 gives generated pages and databases whose title the user never
 //!   changed their 1.0 names (Life OS → Tasks, Projects → Lists, Money HQ → Money, Portfolio → Investments, Tax Year
 //!   … → Taxes), and turns Spreadsheet Studio's generated spreadsheets into ordinary spreadsheets next to the hub.
+//!   Level 3 ticks `On budget` on Money's everyday accounts ([`everyday_accounts_on_budget`]).
 //! * [`Store::lifeapp_react`] runs after writes to app databases (the app calls it from its `db:changed`
 //!   listener): Tasks keeps the status and the `Done` checkbox in step (whichever the user changed wins) and
 //!   `Completed at` with them, spawns the next occurrence of a completed recurring task and takes it back when the
@@ -24,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Weak};
 
 use chrono::{Duration, NaiveDate, NaiveTime};
+use chrono_tz::Tz;
 use emp_crypto::TableTag;
 use parking_lot::Mutex;
 use rusqlite::params;
@@ -47,8 +49,8 @@ use crate::repo::databases::{
     bump, insert_prop, load_db, load_props, load_schema, save_db, save_prop,
 };
 use crate::repo::lifeapps::{
-    InstanceRow, Respawn, disk_fingerprint, list_instances, load_instance, manifest_of,
-    save_instance, wb_insert,
+    InstanceRow, Respawn, disk_fingerprint, disk_row_values, list_instances, load_instance,
+    manifest_of, save_instance, wb_insert,
 };
 use crate::repo::pages::{decode_page, load_meta, load_page, position_key, write_payload};
 use crate::repo::rows::{load_rows, row_loc};
@@ -56,7 +58,7 @@ use crate::vault::{Session, StoreEvent};
 use crate::{Result, Store, StoreError};
 
 /// Current upgrade level of an instance (`InstancePayload.upgraded`); fresh installs are created at this level.
-pub const UPGRADE_LEVEL: u32 = 2;
+pub const UPGRADE_LEVEL: u32 = 3;
 
 /// A session whose instances [`Store::lifeapp_upgrade_all`] already checked (dropped with the session), with the
 /// error of an upgrade that ran on behalf of an instance listing, kept for the next explicit call to report.
@@ -202,6 +204,48 @@ fn rewrite_row(
 
 fn view_loc(id: &str, rev: i64) -> RecordLoc {
     RecordLoc::row(TableTag::DbViews, id, u64::try_from(rev).unwrap_or(0))
+}
+
+/// Level-3 upgrade of Money's Accounts: ticks `On budget` on checking, savings, cash and card accounts (and on accounts
+/// without a type). Returns whether anything changed.
+///
+/// The setup wizard left the box unticked on every account but the first, and the budget counted every account whatever
+/// the box said. Now that it goes by the box, those accounts' spending would drop out of the budget; ticked, the budget
+/// stays what it was, and unticking one works.
+fn everyday_accounts_on_budget(
+    tx: &rusqlite::Connection,
+    codec: &crate::codec::Codec,
+    d: &DbRec,
+) -> Result<bool> {
+    let prop = |key: &str| {
+        let key = format!("{}.prop:{key}", d.key);
+        d.props.iter().find(|p| p.key == key).map(|p| p.id.clone())
+    };
+    let (Some(kind), Some(on)) = (prop("type"), prop("on_budget")) else {
+        return Ok(false);
+    };
+    let rows: Vec<(String, i64, i64, Vec<u8>)> = tx
+        .prepare_cached("SELECT id, rev, enc, payload FROM db_rows WHERE database_id = ?1")?
+        .query_map([&d.id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut changed = false;
+    for (id, rev, enc, raw) in rows {
+        let mut p: RowPayload = match codec.decode(&row_loc(&id, rev), enc, &raw) {
+            Ok(p) => p,
+            Err(StoreError::Damaged { .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        let everyday = option_of(p.values.get(&kind))
+            .is_none_or(|k| matches!(k, "checking" | "savings" | "cash" | "credit_card"));
+        if everyday && !matches!(p.values.get(&on), Some(CellValue::Check { v: true })) {
+            p.values.insert(on.clone(), CellValue::Check { v: true });
+            rewrite_row(tx, codec, &id, rev, &p)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 /// Level-1 upgrade of one generated database. Returns `(schema changed, data changed)`.
@@ -460,23 +504,36 @@ fn option_of(v: Option<&CellValue>) -> Option<&str> {
     }
 }
 
-fn day_of(v: Option<&CellValue>) -> Option<(NaiveDate, &DateValue)> {
+/// The day a date falls on where the person lives (9 PM in New York is still that day, though it is the next in UTC).
+fn day_of(v: Option<&CellValue>, tz: Tz) -> Option<(NaiveDate, &DateValue)> {
     match v? {
-        CellValue::Date { v: Some(d) } => NaiveDate::parse_from_str(d.start.get(..10)?, "%Y-%m-%d")
-            .ok()
-            .map(|n| (n, d)),
+        CellValue::Date { v: Some(d) } => crate::lifeapps::views::day_in(d, tz).map(|day| (day, d)),
         _ => None,
     }
 }
 
-/// `d` moved to `day`, keeping its time of day (and zone) when it has one.
-fn moved(d: &DateValue, day: NaiveDate) -> DateValue {
-    let rest = d.start.get(10..).unwrap_or_default();
+/// `d` moved to `day`, keeping its time of day on the person's clock (9 AM stays 9 AM when the clocks change).
+fn moved(d: &DateValue, day: NaiveDate, tz: Tz) -> DateValue {
+    use chrono::TimeZone as _;
+    let timed = d
+        .time
+        .then(|| chrono::DateTime::parse_from_rfc3339(&d.start).ok())
+        .flatten()
+        .and_then(|t| {
+            let at = day.and_time(t.with_timezone(&tz).time());
+            tz.from_local_datetime(&at).earliest().or_else(|| {
+                tz.from_local_datetime(&(at + Duration::hours(1)))
+                    .earliest()
+            })
+        });
     DateValue {
-        start: format!("{}{rest}", day.format("%Y-%m-%d")),
+        start: match timed {
+            Some(t) => format!("{}Z", t.naive_utc().format("%Y-%m-%dT%H:%M:%S")),
+            None => day.format("%Y-%m-%d").to_string(),
+        },
         end: None,
-        time: d.time,
-        tz: d.tz.clone(),
+        time: timed.is_some(),
+        tz: d.tz.clone().filter(|_| timed.is_some()),
     }
 }
 
@@ -639,6 +696,16 @@ impl Store {
             for d in &b.dbs {
                 for id in std::iter::once(&d.id).chain(d.rows.iter().map(|r| &r.id)) {
                     if let Some(fp) = disk_fingerprint(tx, codec, &b, id)? {
+                        // 0.3.0 hashed a row's amounts with their currency: a row nobody touched since gets the hash
+                        // of today, so a tune-up does not take it for the person's own edit.
+                        let stored = payload.fingerprints.get(id).and_then(|f| f.get("values"));
+                        if stored.is_some()
+                            && stored != fp.get("values")
+                            && disk_row_values(tx, codec, &b, id)?
+                                .is_some_and(|v| stored == Some(&build::fp::legacy_row(&v)))
+                        {
+                            payload.fingerprints.insert(id.clone(), fp.clone());
+                        }
                         before.insert(id.clone(), fp);
                     }
                 }
@@ -651,7 +718,10 @@ impl Store {
                 if page.deleted_at.is_some() {
                     continue;
                 }
-                let (schema, data) = upgrade_db(tx, codec, &ids, d)?;
+                let (schema, mut data) = upgrade_db(tx, codec, &ids, d)?;
+                if cur.app_id == "money-hq" && d.key == "accounts" {
+                    data |= everyday_accounts_on_budget(tx, codec, d)?;
+                }
                 if schema || data {
                     bump(tx, &d.id, schema, data)?;
                     changed.push(d.id.clone());
@@ -873,6 +943,7 @@ impl Store {
             _ => CellValue::Status { v: id },
         };
         let today = self.local_today()?;
+        let tz = self.date_ctx()?.tz;
         let today_cell = CellValue::Date {
             v: Some(DateValue {
                 start: today.format("%Y-%m-%d").to_string(),
@@ -980,7 +1051,7 @@ impl Store {
                     && let Some(rp) = recurrence
                     && let Some(CellValue::Recurrence { v: Some(rv) }) = v.get(&rp.id)
                 {
-                    let old_due = due.and_then(|d| day_of(v.get(&d.id)));
+                    let old_due = due.and_then(|d| day_of(v.get(&d.id), tz));
                     if let Some(next) = next_due(rv, old_due.map(|x| x.0), today) {
                         let mut nv: BTreeMap<String, CellValue> = BTreeMap::new();
                         let skip: BTreeSet<&str> =
@@ -1013,18 +1084,18 @@ impl Store {
                                     time: false,
                                     tz: None,
                                 },
-                                |(_, dv)| moved(dv, next),
+                                |(_, dv)| moved(dv, next, tz),
                             );
                             nv.insert(d.id.clone(), CellValue::Date { v: Some(dv) });
                         }
                         if let (Some(sp), Some((old, _))) = (scheduled, old_due)
-                            && let Some((sday, sv)) = day_of(v.get(&sp.id))
+                            && let Some((sday, sv)) = day_of(v.get(&sp.id), tz)
                         {
                             let shifted = sday + (next - old);
                             nv.insert(
                                 sp.id.clone(),
                                 CellValue::Date {
-                                    v: Some(moved(sv, shifted)),
+                                    v: Some(moved(sv, shifted, tz)),
                                 },
                             );
                         }
@@ -1056,6 +1127,7 @@ impl Store {
                 view_id: None,
                 template_id: None,
             })?;
+            self.reminders_carry_over(&after, &row.id)?;
             spawned.push((after, row.id, rule));
         }
         if !spawned.is_empty() || !settled.is_empty() {

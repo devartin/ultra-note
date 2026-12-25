@@ -25,6 +25,8 @@ const PRAGMAS: &[(&str, &str)] = &[
     ("cache_size", "-32768"),
     ("busy_timeout", "5000"),
     ("wal_autocheckpoint", "1000"),
+    // On a Mac a plain fsync may leave data in the drive's own cache (other systems ignore this one).
+    ("checkpoint_fullfsync", "ON"),
 ];
 
 /// Connection-level hardening: `DEFENSIVE`, limits, no extension loading (never enabled in this build).

@@ -27,7 +27,7 @@ export function keyStorageNote(storage: KeyStorage | null): string {
     case "keychain":
       return "Protected by this computer’s keychain.";
     case "obfuscated":
-      return "Obfuscated on this computer, not protected.";
+      return "Scrambled on this computer, not protected.";
     default:
       return "";
   }
@@ -44,8 +44,8 @@ export function keyStorageFaq(storage: KeyStorage | null): string {
     case "keychain":
       return "API keys and account connections are protected by this computer’s keychain. Turn on encryption in Privacy & security to seal them with your workspace key.";
     case "obfuscated":
-      return "API keys and account connections are obfuscated on this computer, not protected: someone who can read your files could recover them. Turn on encryption in Privacy & security to protect them.";
+      return "API keys and account connections are scrambled on this computer, not protected: someone who can read your files could recover them. Turn on encryption in Privacy & security to protect them.";
     default:
-      return "With encryption on, API keys and account connections are sealed with your workspace key. Without it, they are protected by this computer’s keychain, or only obfuscated when there is no keychain.";
+      return "With encryption on, API keys and account connections are sealed with your workspace key. Without it, they are protected by this computer’s keychain, or only scrambled when there is no keychain.";
   }
 }

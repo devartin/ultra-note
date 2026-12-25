@@ -1,0 +1,52 @@
+{
+  "about": "A zero-based budget started in December after three months of history, run through the desktop's command bodies (src-tauri/src/commands/finance/edit.rs, budget_parity) and the browser mock (src/backend/mock/budgetParity.test.ts). By hand: the on-budget accounts held 2,600 on 30 November (1,000 - 200 + 3 x 1,000 - 3 x 400; the card payment stays inside). December: 3,000 + 2,600 - 2,945 assigned = 2,655. January takes back the 135 left of Groceries: 2,655 + 135 - 450 = 2,340.",
+  "today": "2026-12-24",
+  "accounts": [
+    { "name": "Main", "type": "checking", "opening": "1000" },
+    { "name": "Visa", "type": "credit_card", "opening": "200" },
+    { "name": "Car loan", "type": "auto_loan", "opening": "9000" },
+    { "name": "Brokerage", "type": "investment", "opening": "0" }
+  ],
+  "transactions": [
+    { "date": "2026-09-01", "account": "Main", "amount": "3000", "payee": "Acme Payroll", "category": "Paycheck" },
+    { "date": "2026-10-01", "account": "Main", "amount": "3000", "payee": "Acme Payroll", "category": "Paycheck" },
+    { "date": "2026-11-01", "account": "Main", "amount": "3000", "payee": "Acme Payroll", "category": "Paycheck" },
+    { "date": "2026-12-01", "account": "Main", "amount": "3000", "payee": "Acme Payroll", "category": "Paycheck" },
+    { "date": "2026-09-02", "account": "Main", "amount": "-2000", "payee": "City Utilities", "category": "Utilities" },
+    { "date": "2026-10-02", "account": "Main", "amount": "-2000", "payee": "City Utilities", "category": "Utilities" },
+    { "date": "2026-11-02", "account": "Main", "amount": "-2000", "payee": "City Utilities", "category": "Utilities" },
+    { "date": "2026-12-02", "account": "Main", "amount": "-2000", "payee": "City Utilities", "category": "Utilities" },
+    { "date": "2026-09-10", "account": "Visa", "amount": "-400", "payee": "Harvest Market", "category": "Groceries" },
+    { "date": "2026-10-10", "account": "Visa", "amount": "-400", "payee": "Harvest Market", "category": "Groceries" },
+    { "date": "2026-11-10", "account": "Visa", "amount": "-400", "payee": "Harvest Market", "category": "Groceries" },
+    { "date": "2026-12-06", "account": "Visa", "amount": "-380", "payee": "Harvest Market", "category": "Groceries" },
+    { "date": "2026-12-20", "account": "Main", "amount": "15", "payee": "Harvest Market", "category": "Groceries" },
+    { "date": "2026-11-28", "account": "Main", "amount": "-600", "payee": "Card payment", "transferTo": "Visa" },
+    { "date": "2026-12-10", "account": "Main", "amount": "-345", "payee": "Car payment", "category": "Debt payments", "transferTo": "Car loan" },
+    { "date": "2026-12-15", "account": "Main", "amount": "-25", "payee": "Corner Shop" },
+    { "date": "2026-12-16", "account": "Brokerage", "amount": "-40", "payee": "Bistro", "category": "Dining out" },
+    { "date": "2026-12-18", "account": "Main", "amount": "-60", "payee": "Rail", "category": "Travel" }
+  ],
+  "assignments": [
+    { "month": "2026-12", "category": "Utilities", "amount": "2000" },
+    { "month": "2026-12", "category": "Groceries", "amount": "500" },
+    { "month": "2026-12", "category": "Debt payments", "amount": "345" },
+    { "month": "2026-12", "category": "Travel", "amount": "100" },
+    { "month": "2027-01", "category": "Groceries", "amount": "450" },
+    { "month": "2026-10", "category": "Groceries", "amount": "0" }
+  ],
+  "expect": {
+    "2026-11": {
+      "toBeAssigned": "5000.00", "uncategorizedOut": "0.00",
+      "available": { "Utilities": "-2000.00", "Groceries": "-400.00", "Debt payments": "0.00", "Dining out": "0.00", "Travel": "0.00" }
+    },
+    "2026-12": {
+      "toBeAssigned": "2655.00", "uncategorizedOut": "25.00",
+      "available": { "Utilities": "0.00", "Groceries": "135.00", "Debt payments": "0.00", "Dining out": "0.00", "Travel": "40.00" }
+    },
+    "2027-01": {
+      "toBeAssigned": "2340.00", "uncategorizedOut": "0.00",
+      "available": { "Utilities": "0.00", "Groceries": "450.00", "Debt payments": "0.00", "Dining out": "0.00", "Travel": "40.00" }
+    }
+  }
+}

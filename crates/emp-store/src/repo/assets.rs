@@ -522,6 +522,19 @@ impl Store {
         Ok(n)
     }
 
+    /// Ids of every file kept in a workspace, oldest first.
+    pub fn asset_ids(&self, workspace_id: &str) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT id FROM assets WHERE workspace_id = ?1 ORDER BY created_at, id",
+            )?;
+            let ids = q
+                .query_map([workspace_id], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<String>, _>>()?;
+            Ok(ids)
+        })
+    }
+
     /// `asset_open_external`: decrypts to the vault's `tmp/` (wiped on lock) and returns the path for the opener.
     pub fn asset_open_external(&self, id: &str) -> Result<PathBuf> {
         let row = self.asset_row(id)?;

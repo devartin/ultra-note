@@ -12,6 +12,8 @@ pub enum VaultState {
     Uninitialized,
     Locked,
     Unlocked,
+    /// There is a workspace on this computer, but it could not be opened (`VaultStatus.openError` says why).
+    Unavailable,
 }
 
 /// `VaultStatus.integrity`.
@@ -78,6 +80,14 @@ pub struct VaultStatus {
     /// store reports `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_triggers: Option<LockTriggers>,
+    /// Filled in by the app with the state `unavailable`: the error code of the attempt to open the workspace, or
+    /// `KEY_UNAVAILABLE` when the system did not hand out the key of a workspace without a password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_error: Option<String>,
+    /// Filled in by the app: the key kept on this computer was gone and was replaced when the workspace opened, so
+    /// saved API keys and connected accounts have to be added again ([`crate::Store::recover_device_key`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub key_replaced: bool,
 }
 
 /// Whether the app hears a lock trigger's native signal on this computer (`VaultStatus.lockTriggers`).

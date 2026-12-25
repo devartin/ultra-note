@@ -41,7 +41,7 @@ const LIB_DEFAULTS: Record<string, PickItem & { icon: string }> = {
   inbox: { name: 'Inbox zero', type: 'yes_no', schedule: 'weekdays', twoMinute: 'Archive five emails', cue: 'At 4:30 PM', timeOfDay: 'afternoon', icon: 'inbox' },
   language: { name: 'Language practice', type: 'duration', schedule: 'daily', target: 15, unit: 'min', twoMinute: 'One lesson', cue: 'On the commute', timeOfDay: 'morning', icon: 'languages' },
   floss: { name: 'Floss', type: 'yes_no', schedule: 'daily', twoMinute: 'One tooth', cue: 'After brushing', timeOfDay: 'evening', icon: 'smile' },
-  budget: { name: 'Budget check-in', type: 'yes_no', schedule: 'x_per_week', perWeek: 1, twoMinute: 'Open Money HQ', cue: 'Sunday coffee', timeOfDay: 'morning', icon: 'piggy-bank' },
+  budget: { name: 'Budget check-in', type: 'yes_no', schedule: 'x_per_week', perWeek: 1, twoMinute: 'Open Money', cue: 'Sunday coffee', timeOfDay: 'morning', icon: 'piggy-bank' },
   stretch: { name: 'Stretch', type: 'duration', schedule: 'daily', target: 5, unit: 'min', twoMinute: 'One stretch', cue: 'After standing up from work', timeOfDay: 'afternoon', icon: 'activity' },
 };
 
@@ -353,7 +353,9 @@ function demoHistory(env: Env, log: DbHandle, habits: { id: Id; item: PickItem &
       else if (r < trend + 0.09) status = 'Skipped';
       if (!status) continue;
       const target = item.target ?? 1;
-      const value = item.type === 'yes_no' || item.type === 'avoid' ? null : status === 'Partial' ? Math.round(target * (0.4 + rnd() * 0.4) * 10) / 10 : Math.round(target * (0.95 + rnd() * 0.35) * 10) / 10;
+      // Whole glasses, minutes and steps (half hours of sleep): below the target when partly done, at least the target when done.
+      const step = item.unit === 'h' ? 0.5 : 1;
+      const value = item.type === 'yes_no' || item.type === 'avoid' ? null : status === 'Partial' ? Math.max(step, Math.floor((target * (0.4 + rnd() * 0.4)) / step) * step) : Math.ceil((target * (1 + rnd() * 0.3)) / step) * step;
       env.row(log, {
         Entry: c.text(`${item.name} · ${isoDay(date.getTime())}`),
         Date: c.date(isoDay(date.getTime())),

@@ -1,28 +1,44 @@
 /**
- * Right panel (§6.1): 320 wide, resizable 280–480, tabs Outline · Page info · Guide. Outline comes from
- * `page_outline` (refreshed on `page:changed`), Page info shows dates, kind and backlinks, and Guide hosts the
- * life-app checklists (ticks via `lifeapp_checklist_tick`).
+ * Right panel (§6.1): 320 wide, resizable 280–480. A page has Outline (`page_outline`, refreshed on `page:changed`)
+ * and Page info (dates, kind, what links here and where it is only mentioned: LinkedFrom.tsx); an app, and a page an app made, has the app's Guide: its setup checklist,
+ * each item opening the screen where it is done. Only the tabs that apply are listed, and one alone is just a title.
  */
-import { Check, LayoutGrid, Link2, ListTree, ScrollText, X } from "lucide-react";
+import { Check, ChevronRight, ListTree, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { navigate, routePageId, useRoute } from "@/app/router";
 import { api, listen } from "@/backend";
-import type { Backlink, Id, LifeAppInstance, OutlineItem, PageMeta } from "@/backend/types";
+import type { Id, LifeAppInstance, OutlineItem, PageMeta } from "@/backend/types";
+import { readingTime, usePageCount } from "@/features/editor/lib/wordCount";
 import { formatDateTime, formatRelative } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
-import { useUi, type RightPanelTab } from "@/stores/ui";
+import { useCompactWindow, useUi, type RightPanelTab } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
 import { EmptyState } from "@/ui/EmptyState";
 import { IconButton } from "@/ui/IconButton";
-import { Progress } from "@/ui/Progress";
 import { Resizable } from "@/ui/Resizable";
 import { Skeleton } from "@/ui/Skeleton";
 import { Tabs } from "@/ui/Tabs";
 import { spring } from "@/ui/motion/tokens";
-import { PageIcon } from "./PageIcon";
+import { LinkedFrom } from "./LinkedFrom";
 import { lifeAppIdentity } from "./Sidebar/lifeAppIdentity";
+
+/** The least a page keeps beside the panel; with less the panel lies over the page instead of squeezing it. */
+const PAGE_MIN = 460;
+
+function useNoRoomBeside(panel: number): boolean {
+  const compact = useCompactWindow();
+  const sidebar = useUi((s) => (s.sidebarCollapsed ? 0 : s.sidebarWidth));
+  const inner = useSyncExternalStore(
+    (f) => {
+      window.addEventListener("resize", f);
+      return () => window.removeEventListener("resize", f);
+    },
+    () => window.innerWidth,
+  );
+  return inner - (compact ? 0 : sidebar) - panel < PAGE_MIN;
+}
 
 export function RightPanel() {
   const open = useUi((s) => s.rightPanelOpen);
@@ -36,14 +52,23 @@ export function RightPanel() {
   const instance = useWorkspace((s) =>
     route.t === "app" ? s.lifeapps.find((i) => i.id === route.instanceId) : meta?.appInstanceId ? s.lifeapps.find((i) => i.id === meta.appInstanceId) : undefined,
   );
-  const available = !!meta || !!instance;
+  const tabs: { value: RightPanelTab; label: string }[] = [
+    // Headings are a document's: a spreadsheet or a database has none to outline.
+    ...(meta?.kind === "doc" ? ([{ value: "outline", label: "Outline" }] as const) : []),
+    ...(meta ? ([{ value: "info", label: "Page info" }] as const) : []),
+    ...(instance ? ([{ value: "guide", label: "Setup guide" }] as const) : []),
+  ];
+  const available = tabs.length > 0;
+  const over = useNoRoomBeside(width);
+  const shown = tabs.find((t) => t.value === tab) ?? tabs[0];
 
   return (
     <AnimatePresence initial={false}>
       {open && available ? (
         <m.div
           key="rp"
-          className="h-full flex-none"
+          className="emp-rpanel-slot"
+          data-over={over ? "" : undefined}
           initial={{ opacity: 0, x: 16 }}
           animate={{ opacity: 1, x: 0, transition: spring.ui }}
           // motion: sidePeek
@@ -52,23 +77,17 @@ export function RightPanel() {
           <Resizable side="left" width={live} min={280} max={480} defaultWidth={320} onWidthChange={setLive} onResizeEnd={(w) => useUi.getState().setRightPanelWidth(w)} className="h-full" aria-label="Resize panel">
             <aside className="emp-rpanel" data-region="panel" aria-label="Page panel">
               <div className="flex items-center gap-1 px-3 pt-1.5">
-                <Tabs<RightPanelTab>
-                  className="min-w-0 flex-1"
-                  aria-label="Panel"
-                  value={tab}
-                  onValueChange={(t) => useUi.getState().setRightPanelTab(t)}
-                  items={[
-                    { value: "outline", label: "Outline", disabled: !meta },
-                    { value: "info", label: "Page info", disabled: !meta },
-                    { value: "guide", label: "Guide" },
-                  ]}
-                />
+                {tabs.length > 1 ? (
+                  <Tabs<RightPanelTab> className="min-w-0 flex-1" aria-label="Panel" value={shown.value} onValueChange={(t) => useUi.getState().setRightPanelTab(t)} items={tabs} />
+                ) : (
+                  <h2 className="t-section min-w-0 flex-1 truncate py-1.5">{shown.label}</h2>
+                )}
                 <IconButton size="xs" icon={X} label="Close panel" onClick={() => useUi.getState().toggleRightPanel()} />
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-3">
-                {tab === "outline" && meta ? <OutlineTab meta={meta} /> : null}
-                {tab === "info" && meta ? <InfoTab meta={meta} /> : null}
-                {tab === "guide" || !meta ? <GuideTab instance={instance} /> : null}
+                {shown.value === "outline" && meta ? <OutlineTab meta={meta} /> : null}
+                {shown.value === "info" && meta ? <InfoTab meta={meta} /> : null}
+                {shown.value === "guide" && instance ? <Checklist inst={instance} /> : null}
               </div>
             </aside>
           </Resizable>
@@ -118,20 +137,29 @@ function OutlineTab({ meta }: { meta: PageMeta }) {
   );
 }
 
+/** Words and reading time of a document, or of what is selected in it. */
+function WordRows({ id }: { id: Id }) {
+  const n = usePageCount(id);
+  const of = n?.selected ?? n;
+  return (
+    <>
+      <div className="emp-info-row">
+        <dt>Words</dt>
+        <dd className="tabular" title={of ? `${of.characters.toLocaleString()} characters` : undefined}>
+          {!n ? "" : n.selected ? `${n.selected.words.toLocaleString()} of ${n.words.toLocaleString()}` : n.words.toLocaleString()}
+        </dd>
+      </div>
+      <div className="emp-info-row">
+        <dt>Reading time</dt>
+        <dd className="tabular">{of ? readingTime(of.words) : ""}</dd>
+      </div>
+    </>
+  );
+}
+
 function InfoTab({ meta }: { meta: PageMeta }) {
-  const [links, setLinks] = useState<Backlink[] | null>(null);
   const bump = useRefreshOn(meta.id);
   const children = useTree((s) => s.children.get(meta.id)?.length ?? 0);
-  useEffect(() => {
-    let live = true;
-    api.page
-      .backlinks({ id: meta.id })
-      .then((r) => live && setLinks(r))
-      .catch(() => live && setLinks([]));
-    return () => {
-      live = false;
-    };
-  }, [meta.id, bump]);
   const kind = meta.kind === "doc" && meta.flags.project ? "Project" : { doc: "Document", database: "Database", sheet: "Spreadsheet", app: "App", dashboard: "Dashboard" }[meta.kind];
   return (
     <div className="flex flex-col gap-6">
@@ -148,8 +176,9 @@ function InfoTab({ meta }: { meta: PageMeta }) {
           <dt>Last edited</dt>
           <dd title={formatDateTime(meta.updatedAt)}>{formatRelative(meta.updatedAt)}</dd>
         </div>
+        {meta.kind === "doc" ? <WordRows id={meta.id} /> : null}
         <div className="emp-info-row">
-          <dt>Sub-pages</dt>
+          <dt>Pages inside</dt>
           <dd className="tabular">{children}</dd>
         </div>
         {meta.flags.locked ? (
@@ -159,68 +188,26 @@ function InfoTab({ meta }: { meta: PageMeta }) {
           </div>
         ) : null}
       </dl>
-      <section aria-labelledby="bl-h">
-        <h3 id="bl-h" className="mb-2 flex items-center gap-1.5 text-caption text-tertiary">
-          <Link2 size={12} aria-hidden /> Backlinks {links ? <span className="tabular">· {links.length}</span> : null}
-        </h3>
-        {!links ? (
-          <PanelSkeleton rows={2} />
-        ) : links.length ? (
-          <ul className="flex flex-col gap-1">
-            {links.map((l, i) => (
-              <li key={`${l.sourceId}${l.blockId ?? ""}${i}`}>
-                <button
-                  type="button"
-                  className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-160 hover:bg-hover"
-                  onClick={() => navigate({ t: "page", id: l.sourceId, blockId: l.blockId })}
-                >
-                  <span className="flex items-center gap-1.5 text-body-sm font-medium text-primary">
-                    <PageIcon icon={l.sourceIcon} size={15} />
-                    <span className="truncate">{l.sourceTitle || "Untitled"}</span>
-                  </span>
-                  {l.snippet ? <span className="line-clamp-2 text-caption text-tertiary">{l.snippet}</span> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="px-2 text-body-sm text-tertiary">No pages link here yet. Type @ in another page to mention this one.</p>
-        )}
-      </section>
+      <LinkedFrom meta={meta} bump={bump} skeleton={<PanelSkeleton rows={2} />} />
     </div>
   );
 }
 
-function GuideTab({ instance }: { instance?: LifeAppInstance }) {
-  const all = useWorkspace((s) => s.lifeapps);
-  const list = useMemo(() => (instance ? [instance] : all), [instance, all]);
-  if (!list.length) {
-    return (
-      <EmptyState
-        icon={LayoutGrid}
-        title="Guides live in apps"
-        body="Add an app and its setup checklist will show up here."
-        actions={
-          <button type="button" className="emp-link text-body-sm" onClick={() => navigate({ t: "lifeapps" })}>
-            Browse apps
-          </button>
-        }
-        className="!py-8"
-      />
-    );
-  }
-  return (
-    <div className="flex flex-col gap-6">
-      {list.map((inst) => (
-        <Checklist key={inst.id} inst={inst} />
-      ))}
-    </div>
-  );
-}
+/**
+ * Where each checklist item is done, by app and item id: the tab it opens. An item ticks itself when the work happens
+ * (`autoTick` in the manifests), so pressing one goes there. The two that nothing in the app can notice are ticked by
+ * hand.
+ */
+const DONE_IN: Record<string, Record<string, string>> = {
+  "money-hq": { import: "transactions", categorize: "transactions", weekly: "transactions", budget: "budget", ef_goal: "plan", subscriptions: "plan" },
+  portfolio: { accounts: "holdings", positions: "holdings", targets: "rebalance", rebalance: "rebalance", ips: "ips" },
+  "tax-organizer": { status: "estimator", documents: "documents", deduction: "deductions", quarterly: "quarterly" },
+  "life-os": { capture: "tasks", inbox: "tasks", project: "lists", review: "review" },
+};
+const BY_HAND: Record<string, string> = { "tax-organizer": "preparer", "spreadsheet-studio": "checks" };
 
 function Checklist({ inst }: { inst: LifeAppInstance }) {
   const id = lifeAppIdentity(inst.appId);
-  const Icon = id.icon;
   const done = inst.checklist.filter((c) => c.done).length;
   const tick = async (itemId: string) => {
     useWorkspace.setState((s) => ({
@@ -233,43 +220,38 @@ function Checklist({ inst }: { inst: LifeAppInstance }) {
       void useWorkspace.getState().refreshLifeapps();
     }
   };
+  if (!inst.checklist.length) return <p className="text-body-sm text-tertiary">Nothing to set up.</p>;
   return (
     <section aria-label={`${id.name} guide`}>
-      <div className="mb-2 flex items-center gap-2">
-        <Icon size={16} strokeWidth={1.75} className="flex-none text-secondary" aria-hidden />
-        <span className="flex-1 text-body-sm font-semibold text-primary">{id.name}</span>
-        <span className="text-caption text-tertiary tabular">
-          {done}/{inst.checklist.length}
-        </span>
-      </div>
-      <Progress value={inst.checklist.length ? done / inst.checklist.length : 0} size={2} aria-label={`${done} of ${inst.checklist.length} done`} />
-      {inst.checklist.length ? (
-        <ul className="mt-2 flex flex-col">
-          {inst.checklist.map((c) => (
+      <p className="mb-2 text-body-sm text-secondary">{done === inst.checklist.length ? `${id.name} is all set up.` : `${done} of ${inst.checklist.length} done.`}</p>
+      <ul className="flex flex-col">
+        {inst.checklist.map((c) => {
+          const byHand = BY_HAND[inst.appId] === c.id;
+          const tab = DONE_IN[inst.appId]?.[c.id] ?? (inst.appId === "habits" ? "checkin" : undefined);
+          return (
             <li key={c.id}>
               <button
                 type="button"
-                disabled={c.done}
-                onClick={() => void tick(c.id)}
-                className="flex w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left text-body-sm hover:bg-hover disabled:hover:bg-transparent"
+                role={byHand ? "checkbox" : undefined}
+                aria-checked={byHand ? c.done : undefined}
+                disabled={c.done && byHand}
+                onClick={() => (byHand ? void tick(c.id) : navigate({ t: "app", instanceId: inst.id, tab }))}
+                className="emp-guide-item"
+                data-done={c.done ? "" : undefined}
               >
-                <span
-                  className="flex h-4 w-4 flex-none items-center justify-center rounded-full"
-                  style={c.done ? { background: "var(--accent-solid)", color: "var(--accent-contrast)" } : { border: "1.25px solid var(--border-strong)" }}
-                  aria-hidden
-                >
-                  {c.done ? <Check size={10} strokeWidth={3} /> : null}
+                <span className="mark" aria-hidden>
+                  {c.done ? <Check size={11} strokeWidth={3} /> : null}
                 </span>
-                <span className={c.done ? "text-tertiary line-through decoration-[var(--text-disabled)]" : "text-primary"}>{c.label}</span>
+                <span className="min-w-0 flex-1">
+                  {c.label}
+                  {c.done && !byHand ? <span className="sr-only"> (done)</span> : null}
+                </span>
+                {byHand ? null : <ChevronRight className="go" aria-hidden />}
               </button>
             </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-2 flex items-center gap-1.5 text-caption text-tertiary">
-          <ScrollText size={12} aria-hidden /> Nothing to set up.
-        </p>
-      )}
+          );
+        })}
+      </ul>
     </section>
   );
 }

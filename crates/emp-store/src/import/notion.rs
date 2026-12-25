@@ -319,6 +319,8 @@ impl Store {
             relations: Vec<usize>,
         }
         let mut pending_dbs: Vec<DbPending> = Vec::new();
+        // Notion writes numbers with a decimal point wherever it runs.
+        let rules = self.table_rules()?.with_decimal_point();
         let total = (nodes.len() * 2) as u64;
         // Pass 1: pages and databases, parents first.
         for (i, (key, kind)) in nodes.iter().enumerate() {
@@ -388,6 +390,7 @@ impl Store {
                             parent_id: parent.clone(),
                             title: title.clone(),
                         },
+                        &rules,
                         &guard,
                     )?;
                     report.warnings.extend(res.warnings);

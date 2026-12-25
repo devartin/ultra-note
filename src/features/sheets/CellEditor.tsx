@@ -6,12 +6,15 @@
  * F4 to cycle `$` anchors.
  */
 import { AnimatePresence, m } from 'motion/react';
-import { AlertCircle } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { AlertCircle, ChevronDown } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { isMac } from '@/lib/platform';
 import { transitions } from '@/ui/motion/presets';
 import { formulaSpans } from './formula';
 import { acceptCompletion, FormulaAssist, useAssist, type AssistItem, type AssistState } from './FormulaAssist';
+import { useCellList } from './cellList';
+import { CellListPop } from './CellListPop';
+import { selectionText } from './cellText';
 import { useGridVersion, type GridController } from './GridController';
 import { cycleAbsolute, handleGridKey, type GridKeyUi } from './keys';
 
@@ -125,6 +128,8 @@ export function CellEditor({ ctrl, ui, gridRef, barRef }: CellEditorProps) {
   const inCell = !!edit && edit.sheetId === ctrl.sheetId;
   const [assist, setIndex, dismiss] = useAssist(edit && edit.origin === 'cell' ? edit.text : null, edit?.caret ?? 0, ctrl.names);
 
+  const list = useCellList(ctrl);
+
   // Grid size, cached from a ResizeObserver so placing never reads layout (it runs on every overlay paint, i.e.
   // every frame of the selection glide).
   const gridSize = useRef<{ w: number; h: number } | null>(null);
@@ -236,7 +241,7 @@ export function CellEditor({ ctrl, ui, gridRef, barRef }: CellEditorProps) {
       }
       return;
     }
-    if (handleEditKey(e, ctrl, assist, setIndex, dismiss, 'cell')) {
+    if (list.onKey(e) || handleEditKey(e, ctrl, assist, setIndex, dismiss, 'cell')) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -278,8 +283,20 @@ export function CellEditor({ ctrl, ui, gridRef, barRef }: CellEditorProps) {
   };
 
   const spans = edit ? formulaSpans(edit.text) : [];
+  // What a screen reader hears for the selection: the canvas itself says nothing. The focused field carries it as its
+  // name; a changed name is not always read out, so the same words follow in a live region once the selection settles.
+  const label = inCell ? `Editing ${ctrl.selectionLabel}` : selectionText(ctrl);
+  const [said, setSaid] = useState('');
+  useEffect(() => {
+    if (inCell) return;
+    const t = window.setTimeout(() => setSaid(document.activeElement === taRef.current ? label : ''), 150);
+    return () => window.clearTimeout(t);
+  }, [label, inCell]);
   return (
     <>
+      <span className="sr-only" aria-live="polite">
+        {said}
+      </span>
       <div ref={wrapRef} className="emp-cell-editor" data-editing={inCell ? '' : undefined} data-mode={edit?.mode}>
         {inCell ? (
           <div className="emp-cell-editor-mirror" aria-hidden>
@@ -295,7 +312,7 @@ export function CellEditor({ ctrl, ui, gridRef, barRef }: CellEditorProps) {
         <textarea
           ref={taRef}
           className="emp-cell-editor-input"
-          aria-label={inCell ? `Editing ${ctrl.selectionLabel}` : `Cell ${ctrl.selectionLabel}`}
+          aria-label={label}
           aria-describedby={edit?.error ? 'emp-cell-editor-error' : undefined}
           spellCheck={false}
           autoComplete="off"
@@ -328,6 +345,22 @@ export function CellEditor({ ctrl, ui, gridRef, barRef }: CellEditorProps) {
             if (!ctrl.edit) ctrl.beginEdit({ mode: 'enter', text: '' });
           }}
         />
+        {list.here && !ctrl.selectedChart ? (
+          <button
+            type="button"
+            className="emp-cell-list-key"
+            tabIndex={-1}
+            aria-label="Open the list"
+            title="Choose from the list"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={() => (ctrl.edit ? ctrl.cancelEdit() : ctrl.openList())}
+          >
+            <ChevronDown size={12} aria-hidden />
+          </button>
+        ) : null}
         <AnimatePresence>
           {inCell && edit?.error ? (
             <m.div
@@ -345,6 +378,7 @@ export function CellEditor({ ctrl, ui, gridRef, barRef }: CellEditorProps) {
           ) : null}
         </AnimatePresence>
       </div>
+      {inCell ? <CellListPop anchor={wrapRef} state={list.state} onPick={list.pick} onHover={list.mark} /> : null}
       <FormulaAssist anchor={wrapRef} state={assist} open={inCell && edit?.origin === 'cell'} onPick={pick} onHover={setIndex} />
     </>
   );

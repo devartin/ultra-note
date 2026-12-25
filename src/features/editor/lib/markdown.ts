@@ -3,9 +3,11 @@
  * (headings, lists, tables, code fences) become blocks. Works on TipTap JSON so it runs without a view.
  */
 import type { TipTapNode } from '@/backend/types';
+import { useTree } from '@/stores/tree';
 import { newBlockId } from './ids';
 import { pageInfo } from './pageInfo';
-import { internalHref, isAllowedHref } from './links';
+import { internalHref, isAllowedHref, rowHref } from './links';
+import { headingOf, rowInfo } from './rowInfo';
 
 // ───────────────────────────────────────────────────────────────────────────── export
 
@@ -27,6 +29,7 @@ export function inlineToMarkdown(nodes: TipTapNode[] | undefined): string {
         if (has('bold')) t = `**${t}**`;
         if (has('italic')) t = `_${t}_`;
         if (has('strike')) t = `~~${t}~~`;
+        if (has('highlight')) t = `==${t}==`;
       }
       const link = marks.find((m) => m.type === 'link');
       if (link?.attrs?.href) t = `[${t}](${String(link.attrs.href)})`;
@@ -37,9 +40,16 @@ export function inlineToMarkdown(nodes: TipTapNode[] | undefined): string {
     else if (n.type === 'mention') {
       if (n.attrs?.kind === 'date') out += String((n.attrs.date as { start?: string } | null)?.start ?? '');
       else {
+        if (n.attrs?.kind === 'row') {
+          const row = String(n.attrs.rowId ?? '');
+          out += `[${escapeMd(rowInfo(row)?.title || String(n.attrs.label ?? '') || 'Untitled')}](${rowHref(row)})`;
+          continue;
+        }
         const id = String(n.attrs?.pageId ?? '');
         const meta = pageInfo(id);
-        out += `[${escapeMd(meta?.title || 'Untitled')}](${internalHref(id)})`;
+        const block = n.attrs?.blockId ? String(n.attrs.blockId) : undefined;
+        const heading = headingOf(n.attrs ?? {});
+        out += `[${escapeMd(`${meta?.title || 'Untitled'}${heading ? `: ${heading}` : ''}`)}](${internalHref(id, block)})`;
       }
     }
   }
@@ -154,7 +164,19 @@ function text(t: string, marks?: Mark[]): TipTapNode {
   return marks && marks.length ? { type: 'text', text: t, marks } : { type: 'text', text: t };
 }
 
-/** Inline markdown → TipTap inline nodes (bold, italic, strike, code, links, $math$). */
+/** The one page with this name; null when there is none or more than one. */
+function pageNamed(name: string): string | null {
+  const want = name.trim().toLocaleLowerCase();
+  let found: string | null = null;
+  for (const p of useTree.getState().byId.values()) {
+    if (p.deletedAt || p.title.trim().toLocaleLowerCase() !== want) continue;
+    if (found) return null;
+    found = p.id;
+  }
+  return found;
+}
+
+/** Inline markdown → TipTap inline nodes (bold, italic, strike, highlight, code, links, page links, $math$). */
 export function parseInline(src: string, marks: Mark[] = []): TipTapNode[] {
   const out: TipTapNode[] = [];
   let buf = '';
@@ -203,6 +225,27 @@ export function parseInline(src: string, marks: Mark[] = []): TipTapNode[] {
       i += m[0].length;
       continue;
     }
+    if ((m = /^==(?![\s=])([^=\n]*[^\s=])==(?!=)/.exec(rest))) {
+      flush();
+      out.push(...parseInline(m[1], [...marks, { type: 'highlight', attrs: { color: 'yellow' } }]));
+      i += m[0].length;
+      continue;
+    }
+    // [[Page]] and [[Page|words]], as Obsidian writes them: a link when one page has that name, else as written.
+    if ((m = /^\[\[([^[\]|\n]+)(?:\|([^[\]|\n]+))?\]\]/.exec(rest))) {
+      // [[Page#Heading]]: the page, opened at that heading. A name with a "#" of its own is that page first.
+      const at = m[1].indexOf('#');
+      const whole = pageNamed(m[1]);
+      const id = whole ?? (at > 0 ? pageNamed(m[1].slice(0, at)) : null);
+      const heading = whole || at < 0 ? '' : m[1].slice(m[1].lastIndexOf('#') + 1).trim();
+      if (id) {
+        flush();
+        if (m[2]) out.push(text(m[2], [...marks, { type: 'link', attrs: { href: internalHref(id) } }]));
+        else out.push({ type: 'mention', attrs: { kind: 'page', pageId: id, date: null, reminderId: null, ...(heading && !heading.startsWith('^') ? { heading } : {}) } });
+      } else buf += m[0];
+      i += m[0].length;
+      continue;
+    }
     if ((m = /^(\*|_)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}])/u.exec(rest)) && (i === 0 || !/[\p{L}\p{N}]/u.test(src[i - 1]))) {
       flush();
       out.push(...parseInline(m[2], [...marks, { type: 'italic' }]));
@@ -228,6 +271,12 @@ function inlineBlock(type: string, src: string, attrs?: Record<string, unknown>)
   if (attrs) n.attrs = attrs;
   if (inl.length) n.content = inl;
   return n;
+}
+
+/** "3." starts a list at 3; inside a list the number counts itself. */
+function startsAt(list: TipTapNode[], marker: string): number | null {
+  const n = parseInt(marker, 10);
+  return n === 1 || list[list.length - 1]?.content?.[0]?.type === 'numberedItem' ? null : n;
 }
 
 const LIST_RE = /^(\s*)([-*+]|\d{1,3}[.)])\s+(\[[ xX]\]\s+)?(.*)$/;
@@ -322,7 +371,7 @@ export function markdownToBlocks(md: string): TipTapNode[] {
       const node = todo
         ? inlineBlock('todoItem', body, { checked: /x/i.test(todo) })
         : /\d/.test(marker)
-          ? inlineBlock('numberedItem', body, { start: null })
+          ? inlineBlock('numberedItem', body, { start: startsAt(target(indent), marker) })
           : inlineBlock('bulletItem', body);
       const children: TipTapNode[] = [];
       const block = container(node);
@@ -367,7 +416,7 @@ export function looksLikeMarkdown(s: string): boolean {
   let hits = 0;
   for (const l of lines) {
     if (/^(#{1,6}\s|\s*[-*+]\s|\s*\d{1,3}[.)]\s|>\s|```|\s*\|.*\|\s*$|\s*-\s\[[ xX]\]\s)/.test(l)) hits++;
-    else if (/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/.test(l)) hits += 0.5;
+    else if (/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|==[^\s=][^=]*==|\[\[[^\]]+\]\])/.test(l)) hits += 0.5;
   }
   return hits >= 1;
 }

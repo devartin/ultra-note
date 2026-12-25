@@ -22,8 +22,10 @@ import { Select } from "@/ui/Select";
 import { Tooltip } from "@/ui/Tooltip";
 import { dayLabel, fmtMoney, num, todayIso, toMoney } from "../shared/format";
 import { Glyph, categoryGlyph } from "../shared/ui";
+import { inOrder } from "./CategoryPicker";
 import { useLedgerCtx, type Txn, type TxnPatch } from "./ledger";
 import { useMoney } from "./MoneyHQ";
+import { ReceiptField, type Receipt } from "./Receipts";
 
 /** An amount as the decimal string the money fields hold (two places). */
 const dec = (n: number): string => toMoney(n).amount;
@@ -43,7 +45,7 @@ export function SplitDialog({ txn, onClose }: { txn: Txn; onClose: () => void })
   const used = parts.reduce((a, p) => a + num(p.amount), 0);
   const remaining = Math.round((total - used) * 100) / 100;
   const valid = Math.abs(remaining) < 0.005 && parts.every((p) => p.categoryId && num(p.amount) > 0);
-  const options = l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={categoryGlyph(c.name, c.icon)} color={c.color} size={18} /> }));
+  const options = inOrder(l.categories, txn.amount > 0).map((c) => ({ value: c.id, label: c.name, group: c.group, icon: <Glyph name={categoryGlyph(c.name, c.icon)} color={c.color} size={18} /> }));
   return (
     <Dialog
       open
@@ -110,14 +112,16 @@ export function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
   const [payee, setPayee] = useState("");
   const [amount, setAmount] = useState<string | null>(null);
   const [outflow, setOutflow] = useState(true);
-  const [account, setAccount] = useState<string | null>(l.accounts.find((a) => a.type === "checking")?.id ?? l.accounts[0]?.id ?? null);
+  const accounts = l.accounts.filter((a) => !a.closed);
+  const [account, setAccount] = useState<string | null>(accounts.find((a) => a.type === "checking")?.id ?? accounts[0]?.id ?? null);
   const [category, setCategory] = useState<string | null>(null);
+  const [receipts, setReceipts] = useState<Receipt[]>([]);
   const valid = payee.trim() && amount && num(amount) > 0 && account && /^\d{4}-\d{2}-\d{2}$/.test(date);
   const [busy, setBusy] = useState(false);
   const save = async () => {
     if (!valid || busy) return;
     setBusy(true);
-    const t = { date, payee: payee.trim(), amount: (outflow ? -1 : 1) * num(amount), accountId: account!, categoryId: category };
+    const t = { date, payee: payee.trim(), amount: (outflow ? -1 : 1) * num(amount), accountId: account!, categoryId: category, ...(receipts.length ? { receipts } : {}) };
     const ok = await l.addTxn(t);
     setBusy(false);
     if (!ok) return;
@@ -156,8 +160,9 @@ export function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
           <MoneyField label="Amount" value={amount} onChange={setAmount} />
           <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
-        <Select label="Account" value={account} onValueChange={setAccount} options={l.accounts.map((a) => ({ value: a.id, label: a.name }))} />
-        <Select label="Category" value={category} onValueChange={setCategory} options={l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group }))} searchable placeholder="Optional" />
+        <Select label="Account" value={account} onValueChange={setAccount} options={accounts.map((a) => ({ value: a.id, label: a.name }))} />
+        <Select label="Category" value={category} onValueChange={setCategory} options={inOrder(l.categories, !outflow).map((c) => ({ value: c.id, label: c.name, group: c.group }))} searchable placeholder="Optional" />
+        <ReceiptField value={receipts} onChange={setReceipts} />
         <button type="submit" hidden />
       </form>
     </Dialog>
@@ -178,6 +183,7 @@ export function EditDialog({ txn, onClose, onSave, onSplit }: { txn: Txn; onClos
   const [account, setAccount] = useState<string | null>(txn.accountId);
   const [category, setCategory] = useState<string | null>(txn.categoryId);
   const [memo, setMemo] = useState(txn.memo);
+  const [receipts, setReceipts] = useState<Receipt[]>(txn.receipts ?? []);
   const [busy, setBusy] = useState(false);
   const value = (outflow ? -1 : 1) * num(amount ?? "0");
   const valid = !!payee.trim() && !!amount && num(amount) > 0 && !!account && /^\d{4}-\d{2}-\d{2}$/.test(date);
@@ -188,6 +194,7 @@ export function EditDialog({ txn, onClose, onSave, onSplit }: { txn: Txn; onClos
   if (!transfer && account && account !== txn.accountId) patch.accountId = account;
   if (!transfer && !split && category !== txn.categoryId) patch.categoryId = category;
   if (memo !== txn.memo) patch.memo = memo;
+  if (receipts.map((r) => r.assetId).join() !== (txn.receipts ?? []).map((r) => r.assetId).join()) patch.receipts = receipts;
   const changed = Object.keys(patch).length > 0;
   const twin = txn.transferAccountId ? l.acct.get(txn.transferAccountId) : undefined;
   const acctCurrency = account ? l.acct.get(account)?.currency : undefined;
@@ -242,9 +249,52 @@ export function EditDialog({ txn, onClose, onSave, onSplit }: { txn: Txn; onClos
           <MoneyField label="Amount" value={amount} onChange={setAmount} currency={acctCurrency} disabled={split} />
           <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
-        <Select label="Account" value={account} onValueChange={setAccount} options={l.accounts.map((a) => ({ value: a.id, label: a.name }))} disabled={transfer} />
-        {transfer || split ? null : <Select label="Category" value={category ?? NO_CATEGORY} onValueChange={(v) => setCategory(v === NO_CATEGORY ? null : v)} options={[{ value: NO_CATEGORY, label: "Uncategorised" }, ...l.categories.map((c) => ({ value: c.id, label: c.name, group: c.group }))]} searchable />}
+        <Select label="Account" value={account} onValueChange={setAccount} options={l.accounts.filter((a) => !a.closed || a.id === txn.accountId).map((a) => ({ value: a.id, label: a.name }))} disabled={transfer} />
+        {transfer || split ? null : <Select label="Category" value={category ?? NO_CATEGORY} onValueChange={(v) => setCategory(v === NO_CATEGORY ? null : v)} options={[{ value: NO_CATEGORY, label: "No category yet" }, ...inOrder(l.categories, !outflow).map((c) => ({ value: c.id, label: c.name, group: c.group }))]} searchable />}
         <Input label="Note" value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="Optional" />
+        <ReceiptField value={receipts} onChange={setReceipts} />
+        <button type="submit" hidden />
+      </form>
+    </Dialog>
+  );
+}
+
+/** Another name for a payee, on every transaction that has it and on the next imports. */
+export function RenameDialog({ from, onClose, onSave }: { from: string; onClose: () => void; onSave: (to: string) => Promise<void> }) {
+  const [to, setTo] = useState(from);
+  const [busy, setBusy] = useState(false);
+  const valid = !!to.trim() && to.trim() !== from;
+  const save = async () => {
+    if (!valid || busy) return;
+    setBusy(true);
+    await onSave(to.trim());
+    onClose();
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Rename everywhere"
+      description={`Every transaction called “${from}” gets the new name, and so do the ones you import later.`}
+      size="sm"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={!valid} loading={busy} onClick={() => void save()} kbd="↵">
+            Rename
+          </Button>
+        </>
+      }
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <Input label="Name" value={to} onChange={(e) => setTo(e.target.value)} autoFocus onFocus={(e) => e.target.select()} />
         <button type="submit" hidden />
       </form>
     </Dialog>

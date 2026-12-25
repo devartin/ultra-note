@@ -179,7 +179,7 @@ fn sparse_corner_cells_do_not_allocate_the_whole_grid() {
 #[test]
 fn cells_outside_the_grid_are_dropped_with_a_warning() {
     let xml = sheet_xml(
-        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="XFE1"><v>2</v></c></row><row r="2000000"><c r="A2000000"><v>3</v></c></row></sheetData>"#,
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="XFE1"><v>2</v></c><c r="B1"><f>A1+1</f><v>2</v></c></row><row r="2000000"><c r="A2000000"><v>3</v></c></row></sheetData>"#,
     );
     let bytes = patch_xlsx(&one_sheet_xlsx(), &[("xl/worksheets/sheet1.xml", &xml)]);
     let r = import_xlsx(
@@ -190,6 +190,8 @@ fn cells_outside_the_grid_are_dropped_with_a_warning() {
     .expect("import");
     let s = r.workbook.sheets()[0].id;
     assert_eq!(r.workbook.value(s, 0, 0), Value::Number(1.0));
+    // The cells after a dropped one are still read, formulas included.
+    assert_eq!(r.workbook.cell_info(s, 0, 1).input, "=A1+1");
     assert!(
         r.warnings.iter().any(|w| w.contains("outside")),
         "{:?}",
@@ -404,7 +406,7 @@ fn period_and_holiday_loops_are_bounded() {
         "#CALC!"
     );
     assert!(eval_on_second_sheet(&[], "=CUMPRINC(0.1,1E+9,1,1,1E+9,0)").starts_with('#'),);
-    assert_eq!(eval_on_second_sheet(&[], "=DDB(2400,300,10,2)"), "384");
+    assert_eq!(eval_on_second_sheet(&[], "=DDB(2400,300,10,2)"), "384.00");
     // A million holidays used to be scanned once per day and once per holiday.
     assert_eq!(
         eval_on_second_sheet(&[], "=NETWORKDAYS(1,2958465,SEQUENCE(1000000))"),
@@ -456,4 +458,55 @@ fn lifted_array_copies_are_charged() {
         eval_on_second_sheet(&[], "=SUM(INDEX(SEQUENCE(10),SEQUENCE(3)))"),
         "6"
     );
+}
+
+#[test]
+fn shared_formulas_expand_within_a_limit() {
+    let sheet = |formula: &str, rows: u32| {
+        let mut body = format!(
+            r#"<sheetData><row r="1"><c r="A1"><f t="shared" ref="A1:A{rows}" si="0">{formula}</f><v>0</v></c></row>"#
+        );
+        for r in 2..=rows {
+            body.push_str(&format!(
+                r#"<row r="{r}"><c r="A{r}"><f t="shared" si="0"/><v>0</v></c></row>"#
+            ));
+        }
+        body.push_str("</sheetData>");
+        patch_xlsx(
+            &one_sheet_xlsx(),
+            &[("xl/worksheets/sheet1.xml", &sheet_xml(&body))],
+        )
+    };
+    let import =
+        |bytes: &[u8]| import_xlsx(bytes, Arc::new(CacheHost::new()), &ImportOptions::default());
+    let wb = import(&sheet("B1*2", 3)).expect("import").workbook;
+    let s = wb.sheets()[0].id;
+    assert_eq!(wb.cell_info(s, 2, 0).input, "=B3*2");
+    // 8,000 characters repeated in 20,000 cells: 160 MB of formulas from a file of a few hundred KB.
+    let long = vec!["B1"; 2_700].join("+");
+    let started = Instant::now();
+    match import(&sheet(&long, 20_000)) {
+        Err(emp_sheets::SheetError::TooLarge(m)) => assert!(m.contains("shared formulas"), "{m}"),
+        Err(e) => panic!("expected TooLarge, got {e}"),
+        Ok(_) => panic!("expected TooLarge, got a workbook"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn error_values_from_newer_excel_versions_import() {
+    let xml = sheet_xml(
+        r##"<sheetData><row r="1"><c r="A1" t="e"><v>#SPILL!</v></c><c r="B1" t="e"><v>#CALC!</v></c><c r="C1" t="e"><v>#FIELD!</v></c><c r="D1" t="e"><v>#BUSY!</v></c><c r="E1"><v>5</v></c></row></sheetData>"##,
+    );
+    let bytes = patch_xlsx(&one_sheet_xlsx(), &[("xl/worksheets/sheet1.xml", &xml)]);
+    let wb = import_xlsx(
+        &bytes,
+        Arc::new(CacheHost::new()),
+        &ImportOptions::default(),
+    )
+    .expect("import")
+    .workbook;
+    let s = wb.sheets()[0].id;
+    let shown: Vec<String> = (0..5).map(|c| wb.display(s, 0, c)).collect();
+    assert_eq!(shown, ["#SPILL!", "#CALC!", "#VALUE!", "#FETCH!", "5"]);
 }

@@ -439,7 +439,7 @@ export default async function run({ shots } = {}) {
     // ── export (.ics) keeps location and notes (EE-09)
     const out = join(work, 'my-events.ics');
     await nativeClick(s, 'button[aria-label="Calendar menu"]');
-    await u.click('Export events (.ics)', { selector: '[role=menuitem]' });
+    await u.click('Export your events', { selector: '[role=menuitem]' });
     await sleep(600);
     // A plain workspace has nothing to protect: no password before the save dialog (r3-x-icsreauth).
     check(!(await s.exec(`return [...document.querySelectorAll('[role=dialog]')].some(d=>/Confirm it/.test(d.innerText))`)), 'plain workspace: the calendar export asked for a password');
@@ -457,7 +457,7 @@ export default async function run({ shots } = {}) {
     const teamPath = join(work, 'team.ics');
     writeFileSync(teamPath, TEAM_ICS.replaceAll('{D0}', fmt(today)).replace('{D1}', fmt(d1)).replace('{D2}', fmt(d2)));
     await nativeClick(s, 'button[aria-label="Calendar menu"]');
-    await u.click('Import .ics', { selector: '[role=menuitem]' });
+    await u.click('Import a calendar file', { selector: '[role=menuitem]' });
     await answerFileDialog(dataHome, teamPath);
     await u.waitText('Imported', 15000).catch(() => check(false, 'no "Imported" toast'));
     await sleep(1000);
@@ -487,7 +487,7 @@ export default async function run({ shots } = {}) {
       await sleep(300);
     }
     // rename
-    await nativeClick(s, '.cal-src-row .cal-src-more');
+    await nativeClick(s, '.cal-rail button[aria-label="Team calendar options"]');
     await sleep(300);
     await u.click('Rename', { selector: '[role=menuitem]' });
     await u.waitText('Rename calendar');
@@ -516,7 +516,7 @@ export default async function run({ shots } = {}) {
     await s.keys(KEY.escape);
     await sleep(300);
     // remove
-    await nativeClick(s, '.cal-src-row .cal-src-more');
+    await nativeClick(s, '.cal-rail button[aria-label="Work team options"]');
     await sleep(300);
     await u.click('Remove calendar', { selector: '[role=menuitem]' });
     await u.waitText('Remove “Work team”?');
@@ -600,7 +600,7 @@ async function encryptedExport({ work, check, shots }) {
     await u.waitText('Event added');
     await sleep(600);
     await nativeClick(s, 'button[aria-label="Calendar menu"]');
-    await u.click('Export events (.ics)', { selector: '[role=menuitem]' });
+    await u.click('Export your events', { selector: '[role=menuitem]' });
     let asked = false;
     for (let i = 0; i < 25 && !asked; i++) {
       asked = await s.exec(`return [...document.querySelectorAll('[role=dialog]')].some(d=>/Confirm it/.test(d.innerText))`);

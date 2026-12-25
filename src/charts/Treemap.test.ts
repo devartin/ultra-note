@@ -1,8 +1,10 @@
-/** Treemap heat map labels (wave 3c): a holding without today's price reads "—", never a made-up "0.0%". */
-import { describe, expect, it } from 'vitest';
-import { changeLabel } from './Treemap';
+/// <reference types="node" />
+/** Treemap: labels that never invent a number, tones that always leave the words readable, a layout that adds up. */
 import { readFileSync } from 'node:fs';
-import { contrastRatio, divergingColor, inkOn, parseRgb } from './theme';
+import { describe, expect, it } from 'vitest';
+import { contrast, mix, type Rgba } from '@/test/guards/color';
+import { collectRootDecls, evalColor, resolveTokens, substitute } from '@/test/guards/tokens';
+import { changeLabel, squarify, TILE_INK, tileByChange } from './Treemap';
 
 describe('Treemap change labels', () => {
   it('says "—" for an unknown change and a signed percent otherwise', () => {
@@ -13,45 +15,56 @@ describe('Treemap change labels', () => {
     expect(changeLabel(0)).not.toBe('—');
   });
 
-  it('gives an unknown change the neutral fill', () => {
-    const t = { surface2: 'NEUTRAL', gain: 'G', loss: 'L' } as unknown as Parameters<typeof divergingColor>[0];
-    expect(divergingColor(t, Number.NaN)).toBe('NEUTRAL');
-    expect(divergingColor(t, 1)).not.toBe('NEUTRAL');
+  it('gives an unknown change and a flat day the neutral tile, and more ink to a bigger move', () => {
+    expect(tileByChange(Number.NaN)).toBe(0);
+    expect(tileByChange(0.01)).toBe(0);
+    const steps = [0.1, 0.5, 1, 3].map(tileByChange);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    expect(tileByChange(-0.5)).toBe(tileByChange(0.5));
   });
 });
 
-/** fix1 walk-enc#11: allocation tile labels must read at 4.5:1 on every categorical hue, in every theme. */
-describe('Treemap tile ink', () => {
-  const css = readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
-  const all = (name: string) => [...css.matchAll(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})`, 'g'))].map((m) => m[1]);
-  const surfaces = all('bg-surface-1'); // light, dark, midnight
-  const inks = [all('chart-ink-light')[0], all('chart-ink-dark')[0]] as [string, string]; // one pair for every theme
-  const cats = (k: number) => [1, 2, 3, 4, 5, 6, 7, 8].map((i) => all(`cat-${i}`)[k]).concat(all('cat-other')[k]);
-  const themes: [string, string[], string][] = [
-    ['light', cats(0), surfaces[0]],
-    ['dark', cats(1), surfaces[1]],
-    ['midnight', cats(1), surfaces[2]],
-  ];
-
-  it.each(themes)('%s: every hue at 0.88 over the card gets an ink at ≥ 4.5:1', (_name, hues, surface) => {
-    expect(hues).toHaveLength(9);
-    expect(surface).toMatch(/^#/);
-    expect(inks.every((c) => /^#/.test(c))).toBe(true);
-    for (const hue of hues) {
-      const f = parseRgb(hue)!;
-      const u = parseRgb(surface)!;
-      const mixed = f.map((c, i) => c * 0.88 + u[i] * 0.12) as [number, number, number];
-      const ink = parseRgb(inkOn(hue, surface, 0.88, inks))!;
-      expect(contrastRatio(mixed, ink), `${hue} on ${surface}`).toBeGreaterThanOrEqual(4.5);
-    }
+/** Every tile label reads at 4.5:1, for every content colour, for gain and loss, in every theme (fix1 walk-enc#11). */
+describe('Treemap tile colours', () => {
+  const sheet = (f: string) => readFileSync(new URL(`../styles/${f}`, import.meta.url), 'utf8');
+  const decls = collectRootDecls(['tokens.css', 'material.css', 'theme.css'].map(sheet));
+  it.each(['light', 'dark', 'midnight'] as const)('%s: words are readable on every step', (theme) => {
+    const tokens = resolveTokens(decls, { theme, accent: 'graphite' });
+    const color = (name: string): Rgba => {
+      const c = evalColor(substitute(`var(${name})`, tokens));
+      expect(c, name).not.toBeNull();
+      return c!;
+    };
+    const paper = color('--bg-canvas');
+    // The second line is ink at 86%; measured here at 80% to keep some room.
+    const ink = mix('srgb', color('--text-primary'), 80, paper, 20);
+    for (const mark of ['blue', 'teal', 'green', 'amber', 'coral', 'rose', 'slate'].map((h) => `--c-${h}`).concat('--gain', '--loss'))
+      for (const step of TILE_INK) {
+        const tile = mix('srgb', color(mark), step, paper, 100 - step);
+        expect(contrast(ink, tile), `${theme}: ${mark} at ${step}%`).toBeGreaterThanOrEqual(4.5);
+      }
   });
+});
 
-  it('parses the colour forms the theme hands out and falls back to the light ink otherwise', () => {
-    expect(parseRgb('#fff')).toEqual([255, 255, 255]);
-    expect(parseRgb('rgb(1, 2, 3)')).toEqual([1, 2, 3]);
-    expect(parseRgb('color-mix(in oklab, red 30%, transparent)')).toBeUndefined();
-    expect(inkOn('color-mix(in oklab, red 30%, transparent)', '#000', 1, inks)).toBe(inks[0]);
-    expect(inkOn('#000000', '#ffffff', 1, inks)).toBe(inks[0]);
-    expect(inkOn('#ffffff', '#000000', 1, inks)).toBe(inks[1]);
+describe('squarify', () => {
+  const area = (t: { w: number; h: number }) => t.w * t.h;
+  it('gives every value its share of the box and overlaps nothing', () => {
+    const values = [31, 18, 13, 10, 8, 6, 5, 3];
+    const tiles = squarify(values, 600, 240);
+    const total = values.reduce((a, b) => a + b, 0);
+    tiles.forEach((t, i) => expect(area(t)).toBeCloseTo((values[i] / total) * 600 * 240, 3));
+    for (let a = 0; a < tiles.length; a++)
+      for (let b = a + 1; b < tiles.length; b++) {
+        const A = tiles[a];
+        const B = tiles[b];
+        const w = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x);
+        const h = Math.min(A.y + A.h, B.y + B.h) - Math.max(A.y, B.y);
+        expect(w < 1e-6 || h < 1e-6).toBe(true);
+      }
+  });
+  it('handles one value, none, and one that dwarfs the rest', () => {
+    expect(squarify([5], 100, 50)).toEqual([{ x: 0, y: 0, w: 100, h: 50 }]);
+    expect(squarify([], 100, 50)).toEqual([]);
+    expect(squarify([1e6, 1, 1], 300, 200)).toHaveLength(3);
   });
 });

@@ -45,6 +45,10 @@ fn hook_rejects_oversized_and_malformed_messages() {
         ['plugin:notification|is_permission_granted', {}],
         ['plugin:notification|notify', { options: { title: 'x' } }],
         ['plugin:notification|request_permission', {}],
+        ['phone_haptic', { req: { kind: 'tick' } }],
+        ['vault_biometric_set', { req: { enabled: true, password: 'correct horse battery staple' } }],
+        ['vault_biometric_set', { req: { enabled: 'yes' } }],
+        ['vault_biometric_set', { req: { enabled: true, path: '/etc/passwd' } }],
     ]";
     let Some(out) = run_hook(cases) else {
         eprintln!("node is not installed; skipping the isolation hook test");
@@ -69,6 +73,11 @@ fn hook_rejects_oversized_and_malformed_messages() {
             // The notification plugin's page-load check is read-only and goes through (it used to be refused on
             // every load, an unhandled rejection); sending and asking for permission stay refused.
             "plugin:notification|is_permission_granted",
+            REJECTED,
+            REJECTED,
+            // The iPhone app's own commands (a desktop build has no handler or permission for them).
+            "phone_haptic",
+            "vault_biometric_set",
             REJECTED,
             REJECTED,
         ]

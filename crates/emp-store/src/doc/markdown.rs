@@ -650,6 +650,14 @@ pub fn escape(text: &str) -> String {
             ch,
             '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '|' | '~' | '$'
         ) || (ch == '&' && starts_reference(&text[i + 1..]))
+            // `==word==` is a highlight: only two that could open one are written with a backslash.
+            || (ch == '='
+                && !text[..i].ends_with('=')
+                && text[i + 1..].starts_with('=')
+                && text[i + 2..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c != '=' && !c.is_whitespace()))
         {
             out.push('\\');
         }
@@ -679,13 +687,14 @@ fn merged_text(nodes: &[TipTapNode]) -> Vec<TipTapNode> {
     out
 }
 
-/// A mark written as delimiters around its text, outermost first (`[` … `](url)`, `**`, `*`, `~~`, `<u>`).
+/// A mark written as delimiters around its text, outermost first (`[` … `](url)`, `**`, `*`, `~~`, `==`, `<u>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Wrap {
     Link(String),
     Bold,
     Italic,
     Strike,
+    Highlight,
     Underline,
 }
 
@@ -696,7 +705,8 @@ impl Wrap {
             Wrap::Bold => 1,
             Wrap::Italic => 2,
             Wrap::Strike => 3,
-            Wrap::Underline => 4,
+            Wrap::Highlight => 4,
+            Wrap::Underline => 5,
         }
     }
 }
@@ -735,6 +745,7 @@ fn wrap_of(m: &crate::model::TipTapMark, r: &dyn PageResolver) -> Option<Wrap> {
         "bold" => Wrap::Bold,
         "italic" => Wrap::Italic,
         "strike" => Wrap::Strike,
+        "highlight" => Wrap::Highlight,
         "underline" => Wrap::Underline,
         "link" => {
             let href = m
@@ -761,6 +772,7 @@ fn delim(w: &Wrap, under: bool) -> Option<&'static str> {
         (Wrap::Italic, false) => Some("*"),
         (Wrap::Italic, true) => Some("_"),
         (Wrap::Strike, _) => Some("~~"),
+        (Wrap::Highlight, _) => Some("=="),
         _ => None,
     }
 }
@@ -829,7 +841,17 @@ fn segments(node: &TipTapNode, r: &dyn PageResolver) -> Vec<Seg> {
                         .unwrap_or("");
                     format!("@{d}")
                 }
-                _ => page_link(c.attr_str("pageId").unwrap_or(""), r),
+                _ => match super::row_mention(c) {
+                    Some((id, title)) => format!("[{}](emp://row/{id})", escape(title)),
+                    None => {
+                        let mut s = page_link(c.attr_str("pageId").unwrap_or(""), r);
+                        if let Some(h) = c.attr_str("heading").filter(|h| !h.is_empty()) {
+                            s.push_str(": ");
+                            s.push_str(&escape(h));
+                        }
+                        s
+                    }
+                },
             }),
             "emoji" => Seg::Atom(c.attr_str("native").unwrap_or("").to_owned()),
             "mathInline" => Seg::Atom(format!("${}$", c.attr_str("latex").unwrap_or(""))),

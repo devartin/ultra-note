@@ -1,8 +1,8 @@
+import { FileText } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { renderIcon, type IconComponent } from "./Button";
 import { Progress } from "./Progress";
-import { SlabGlyph } from "./SlabGlyph";
 
 export interface FileDropZoneProps {
   /** Called with dropped files (browser mode) — desktop flows should prefer `onBrowse` → file_pick grants. */
@@ -11,7 +11,7 @@ export interface FileDropZoneProps {
   onBrowse?: () => void;
   title?: ReactNode;
   hint?: ReactNode;
-  /** Custom icon instead of the slab glyph. */
+  /** Another icon instead of the plain file. */
   icon?: IconComponent | ReactNode;
   /** 0..1 — shows a progress groove under the copy (import/parse progress). */
   progress?: number | null;
@@ -22,11 +22,10 @@ export interface FileDropZoneProps {
 }
 
 /**
- * File drop zone (docs/DESIGN.md §6.2): a recessed well with a dashed rim and the slab glyph. On drag-over the well
- * inverts into a raised panel, the glyph lifts and its slabs separate (exploded view), the rim goes solid; on drop the
- * slabs re-stack on `release`. `progress` shows a filling groove.
+ * File drop zone: a dashed outline round a plain file icon. On drag-over the rim goes solid in the accent. `progress`
+ * shows a filling groove.
  */
-export function FileDropZone({ onFiles, onBrowse, title = "Drop a file here", hint, icon, progress, accept, disabled, className, children }: FileDropZoneProps) {
+export function FileDropZone({ onFiles, onBrowse, title = "Drop a file here", hint, icon = FileText, progress, accept, disabled, className, children }: FileDropZoneProps) {
   const [over, setOver] = useState(false);
   const depth = useRef(0);
   const ok = (f: File) => !accept?.length || accept.some((ext) => f.name.toLowerCase().endsWith(ext.toLowerCase()));
@@ -57,7 +56,7 @@ export function FileDropZone({ onFiles, onBrowse, title = "Drop a file here", hi
         if (files.length) onFiles?.(files);
       }}
     >
-      {icon ? <span className="emp-dropzone-icon">{renderIcon(icon)}</span> : <SlabGlyph className="emp-dropzone-glyph" size={40} exploded={over} />}
+      <span className="emp-dropzone-icon">{renderIcon(icon)}</span>
       <span className="text-body text-primary font-medium">{title}</span>
       {hint ? <span className="text-body-sm text-tertiary">{hint}</span> : null}
       {progress !== undefined && progress !== null ? <Progress className="emp-dropzone-progress" value={progress} size={4} aria-label="Import progress" /> : null}

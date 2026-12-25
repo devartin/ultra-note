@@ -7,7 +7,8 @@ import { api, hasCode } from '@/backend';
 import type { LockReason, VaultStatus } from '@/backend/types';
 import { flushAll } from './flush';
 
-export type AppPhase = 'booting' | 'onboarding' | 'lock' | 'shell' | 'error';
+/** `unavailable`: a workspace is on this computer but did not open (never first run, never the lock screen). */
+export type AppPhase = 'booting' | 'onboarding' | 'lock' | 'shell' | 'unavailable' | 'error';
 
 interface VaultState {
   status: VaultStatus | null;

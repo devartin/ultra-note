@@ -9,6 +9,7 @@ import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
 import { Checkbox } from '@/ui/Checkbox';
 import { SearchField } from '@/ui/SearchField';
+import { sortWordsOf } from '../sheetActions';
 import type { GridController } from '../GridController';
 
 /** Rows the list shows at once (search finds the rest). */
@@ -35,6 +36,7 @@ export function FilterMenu({ ctrl, col, heading, onDone }: { ctrl: GridControlle
     };
   }, [ctrl, col]);
 
+  const words = sortWordsOf(ctrl, col);
   const q = query.trim().toLowerCase();
   const matching = useMemo(() => (values?.values ?? []).filter((v) => !q || (v.text || 'empty').toLowerCase().includes(q)), [values, q]);
   const shown = matching.slice(0, SHOWN);
@@ -72,13 +74,13 @@ export function FilterMenu({ ctrl, col, heading, onDone }: { ctrl: GridControlle
     <div className="emp-filter-menu" aria-label={`Filter ${heading}`}>
       <div className="emp-filter-sort">
         <Button size="sm" variant="ghost" icon={ArrowDownAZ} onClick={() => (onDone(), void ctrl.sortFilterColumn(col, 'asc'))}>
-          Sort A → Z
+          {words.asc}
         </Button>
         <Button size="sm" variant="ghost" icon={ArrowUpAZ} onClick={() => (onDone(), void ctrl.sortFilterColumn(col, 'desc'))}>
-          Sort Z → A
+          {words.desc}
         </Button>
       </div>
-      <SearchField size="sm" shortcut={null} placeholder="Search values" value={query} onChange={(e) => setQuery(e.target.value)} onClear={() => setQuery('')} aria-label="Search values" />
+      {(values?.values.length ?? 0) > 8 ? <SearchField size="sm" autoFocus shortcut={null} placeholder="Search values" value={query} onChange={(e) => setQuery(e.target.value)} onClear={() => setQuery('')} aria-label="Search values" /> : null}
       <div className="emp-filter-list" role="group" aria-label="Values to show">
         {values === null ? (
           <p className="emp-filter-note">Loading values…</p>
@@ -99,7 +101,7 @@ export function FilterMenu({ ctrl, col, heading, onDone }: { ctrl: GridControlle
       </div>
       <div className="emp-filter-foot">
         <Button size="sm" variant="ghost" disabled={!current.length && !hidden.size} onClick={() => (onDone(), void ctrl.setFilterColumn(col, []))}>
-          Clear
+          Show all
         </Button>
         <span className="flex-1" />
         <Button size="sm" variant="secondary" onClick={onDone}>

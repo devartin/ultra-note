@@ -440,6 +440,9 @@ fn copy_tree(
     Ok(())
 }
 
+/// A database row that links somewhere: its title, icon and path (its database last).
+type LinkingRow = (String, Option<Icon>, Vec<String>);
+
 impl Store {
     pub(crate) fn tree_changed(
         &self,
@@ -881,7 +884,8 @@ impl Store {
         Ok(())
     }
 
-    /// `page_restore`: restores trashed pages (to the root if the parent is gone).
+    /// `page_restore`: restores trashed pages (to the root if the parent is gone). Pages that belong inside one another
+    /// come back inside one another, whatever order they are named in.
     pub fn page_restore(&self, ids: &[String]) -> Result<Vec<PageMeta>> {
         if ids.len() > MAX_IDS {
             return Err(StoreError::TooLarge("too many ids"));
@@ -891,7 +895,18 @@ impl Store {
         let ids = ids.to_vec();
         let restored: Vec<(PageMeta, Vec<String>)> = self.write(move |tx| {
             let mut out = Vec::new();
+            // The outer page first: a page whose parent is still in Trash goes to the top level.
+            let mut by_depth = Vec::with_capacity(ids.len());
             for id in ids {
+                let (mut depth, mut up) = (0usize, load_page(tx, &id)?.and_then(|r| r.parent_id));
+                while let Some(p) = up.filter(|_| depth < crate::search::MAX_PATH_DEPTH) {
+                    depth += 1;
+                    up = load_page(tx, &p)?.and_then(|r| r.parent_id);
+                }
+                by_depth.push((depth, id));
+            }
+            by_depth.sort_by_key(|(depth, _)| *depth);
+            for (_, id) in by_depth {
                 let Some(row) = load_page(tx, &id)? else { continue };
                 let Some(at) = row.deleted_at else { continue };
                 let sql = "WITH RECURSIVE sub(id) AS (SELECT ?1 UNION ALL SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id WHERE p.deleted_at = ?2 AND p.trash_root = 0) SELECT id FROM sub";
@@ -919,16 +934,26 @@ impl Store {
             Ok(out)
         })?;
         let mut metas = Vec::new();
-        for (meta, sub) in restored {
-            {
-                let mut idx = s.search.write();
+        // One change per workspace, however many pages came back: every open screen reads the tree again for each.
+        let mut back: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        {
+            let mut idx = s.search.write();
+            for (meta, sub) in restored {
                 for id in &sub {
                     idx.set_hidden(id, false);
                 }
+                back.entry(meta.workspace_id.clone())
+                    .or_default()
+                    .extend(sub);
+                metas.push(meta);
             }
-            let upserted = self.page_get_meta(&sub)?;
-            self.tree_changed(&meta.workspace_id, upserted, Vec::new());
-            metas.push(meta);
+        }
+        for (ws, ids) in back {
+            let mut upserted = Vec::with_capacity(ids.len());
+            for chunk in ids.chunks(MAX_IDS) {
+                upserted.extend(self.page_get_meta(chunk)?);
+            }
+            self.tree_changed(&ws, upserted, Vec::new());
         }
         Ok(metas)
     }
@@ -949,6 +974,7 @@ impl Store {
                     continue;
                 };
                 let sub = subtree_ids(tx, &id, false)?;
+                crate::repo::rows::delete_row_secrets(tx, &sess.codec, &sub)?;
                 tx.prepare_cached("DELETE FROM pages WHERE id = ?1")?
                     .execute([&id])?;
                 // Gone for good: out of the workspace's recents (Trash kept them) and favourites.
@@ -977,6 +1003,9 @@ impl Store {
             {
                 let mut idx = s.search.write();
                 let mut links = s.links.write();
+                for row in idx.remove_rows_of(&sub.iter().map(String::as_str).collect()) {
+                    links.remove(&row);
+                }
                 for id in &sub {
                     idx.remove(id);
                     links.remove(id);
@@ -1018,14 +1047,15 @@ impl Store {
         })
     }
 
-    /// `trash_empty` (job): purges every trash root of a workspace.
+    /// `trash_empty` (job): purges every trash root of a workspace, and every deleted row.
     pub fn trash_empty(&self, workspace_id: &str, progress: &dyn Progress) -> Result<usize> {
         let roots: Vec<String> = self
             .trash_list(workspace_id, None)?
             .into_iter()
             .map(|m| m.id)
             .collect();
-        let total = roots.len() as u64;
+        let rows = self.trash_rows_all(workspace_id)?;
+        let total = (roots.len() + rows.len()) as u64;
         for (i, chunk) in roots.chunks(100).enumerate() {
             if progress.cancelled() {
                 return Err(StoreError::Cancelled);
@@ -1033,10 +1063,18 @@ impl Store {
             self.page_purge(chunk)?;
             progress.progress(((i + 1) * 100).min(roots.len()) as u64, total, "trash");
         }
-        Ok(roots.len())
+        for (i, chunk) in rows.chunks(crate::repo::rows::MAX_BATCH).enumerate() {
+            if progress.cancelled() {
+                return Err(StoreError::Cancelled);
+            }
+            self.trash_rows_purge(chunk)?;
+            let done = roots.len() + ((i + 1) * crate::repo::rows::MAX_BATCH).min(rows.len());
+            progress.progress(done as u64, total, "trash");
+        }
+        Ok(roots.len() + rows.len())
     }
 
-    /// Purges trash older than `trashRetentionDays` (maintenance).
+    /// Purges trash older than `trashRetentionDays` (maintenance): pages, and rows deleted from a database.
     pub fn trash_purge_expired(&self) -> Result<usize> {
         let days = i64::from(self.vault_settings()?.trash_retention_days);
         let cutoff = self.now() - days * 86_400_000;
@@ -1048,7 +1086,7 @@ impl Store {
         for chunk in ids.chunks(100) {
             self.page_purge(chunk)?;
         }
-        Ok(ids.len())
+        Ok(ids.len() + self.trash_rows_purge_before(cutoff)?)
     }
 
     /// `page_duplicate` (job): copies a doc/dashboard page (deep: with its doc-page descendants) right after it.
@@ -1189,7 +1227,7 @@ impl Store {
         Ok((meta, new_rev))
     }
 
-    /// `page_backlinks`: pages linking here, with snippets (trashed sources excluded).
+    /// `page_backlinks`: pages and database rows linking here, with snippets (trashed sources excluded).
     pub fn page_backlinks(&self, id: &str) -> Result<Vec<Backlink>> {
         let s = self.session()?;
         let links = s.links.read().backlinks(id);
@@ -1204,8 +1242,13 @@ impl Store {
                     m
                 }
             };
-            let Some(meta) = meta.filter(|m| m.deleted_at.is_none()) else {
-                continue;
+            let (source_title, source_icon, source_path) = match meta {
+                Some(m) if m.deleted_at.is_none() => (m.title, m.icon, None),
+                Some(_) => continue,
+                None => match self.backlink_row(&s, &source, &mut cache)? {
+                    Some((title, icon, path)) => (title, icon, Some(path)),
+                    None => continue,
+                },
             };
             // Page mentions in the snippet read as "@<current title>".
             let snippet = crate::doc::index::resolve_snippet(&link.snippet, |pid| {
@@ -1225,13 +1268,128 @@ impl Store {
             });
             out.push(Backlink {
                 source_id: source,
-                source_title: meta.title,
-                source_icon: meta.icon,
+                source_title,
+                source_icon,
                 block_id: link.block_id,
                 snippet,
+                source_kind: source_path.is_some().then(|| "row".to_owned()),
+                source_path: source_path.unwrap_or_default(),
             });
         }
         Ok(out)
+    }
+
+    /// `page_unlinked_mentions`: places that say this page's title in plain words without linking to it, newest first.
+    /// Titles under four letters say too little; pages that link here already are listed by `page_backlinks`.
+    pub fn page_unlinked_mentions(&self, id: &str, limit: usize) -> Result<Vec<Backlink>> {
+        let s = self.session()?;
+        let meta = self
+            .read(|c| load_meta(c, &s.codec, id))?
+            .ok_or(StoreError::NotFound("page"))?;
+        let title = meta.title.trim();
+        if title.chars().filter(|c| c.is_alphanumeric()).count() < 4 {
+            return Ok(Vec::new());
+        }
+        let linked: HashSet<String> = s
+            .links
+            .read()
+            .backlinks(id)
+            .into_iter()
+            .map(|(source, _)| source)
+            .collect();
+        // (source, its database for a row, block, snippet), taken out of the index before the database is asked.
+        type Place = (String, Option<String>, String, String);
+        let places: Vec<Place> = {
+            let idx = s.search.read();
+            idx.places_that_say(title)
+                .into_iter()
+                .filter(|(d, ..)| d.id != id && !linked.contains(&d.id))
+                .map(|(d, at, pos, len)| {
+                    let (block, text) = &d.blocks[at];
+                    (
+                        d.id.clone(),
+                        d.db_id.clone(),
+                        block.clone(),
+                        crate::doc::index::snippet_around(text, pos, len),
+                    )
+                })
+                .collect()
+        };
+        let mut out: Vec<Backlink> = Vec::new();
+        let mut cache: HashMap<String, Option<PageMeta>> = HashMap::new();
+        for (source, db, block, snippet) in places {
+            if out.len() >= limit.clamp(1, 200) {
+                break;
+            }
+            // The page it is on, or the row's database: gone, in Trash or in another workspace is no place to list.
+            let home = db.as_deref().unwrap_or(&source);
+            let of = match cache.get(home) {
+                Some(m) => m.clone(),
+                None => {
+                    let m = self.read(|c| load_meta(c, &s.codec, home))?;
+                    cache.insert(home.to_owned(), m.clone());
+                    m
+                }
+            };
+            let Some(of) =
+                of.filter(|m| m.deleted_at.is_none() && m.workspace_id == meta.workspace_id)
+            else {
+                continue;
+            };
+            let (source_title, source_icon, path) = if db.is_some() {
+                match self.backlink_row(&s, &source, &mut cache)? {
+                    Some((title, icon, path)) => (title, icon, Some(path)),
+                    None => continue,
+                }
+            } else {
+                (of.title, of.icon, None)
+            };
+            out.push(Backlink {
+                source_id: source,
+                source_title,
+                source_icon,
+                block_id: Some(block),
+                snippet,
+                source_kind: path.is_some().then(|| "row".to_owned()),
+                source_path: path.unwrap_or_default(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// The title, icon (its own or its database's) and path of a database row that links somewhere, or `None` when it
+    /// is gone or its database is in Trash. Live rows are in the search index, which `page_backlinks`' links come with.
+    fn backlink_row(
+        &self,
+        s: &Arc<Session>,
+        id: &str,
+        cache: &mut HashMap<String, Option<PageMeta>>,
+    ) -> Result<Option<LinkingRow>> {
+        let row = {
+            let idx = s.search.read();
+            idx.get(id).filter(|d| !d.hidden).and_then(|d| {
+                Some((
+                    d.title.clone(),
+                    d.icon.clone(),
+                    d.db_id.clone()?,
+                    idx.path(id),
+                ))
+            })
+        };
+        let Some((title, icon, db, path)) = row else {
+            return Ok(None);
+        };
+        let of = match cache.get(&db) {
+            Some(m) => m.clone(),
+            None => {
+                let m = self.read(|c| load_meta(c, &s.codec, &db))?;
+                cache.insert(db, m.clone());
+                m
+            }
+        };
+        Ok(of
+            .filter(|m| m.deleted_at.is_none())
+            .map(|m| (title, icon.or(m.icon), path)))
     }
 
     /// `page_outline`: headings of a page's doc.
@@ -1323,8 +1481,67 @@ impl Store {
         req.icon = tpl.icon;
         req.template_page_id = Some(template_id.to_owned());
         let meta = self.page_create(req)?.meta;
+        let made = self.page_get(&meta.id)?;
+        if let Some(mut doc) = made.doc
+            && crate::doc::template_dates::fill_dates(
+                &mut doc,
+                self.local_today()?,
+                &self.clock_text()?,
+            )
+        {
+            self.page_save_doc(
+                &meta.id,
+                crate::model::DocOwnerKind::Page,
+                doc,
+                made.doc_rev,
+            )?;
+        }
         self.tour_tick_quiet("templates");
         Ok(meta)
+    }
+
+    /// The time now as the person writes one ("3:40 PM", "15:40").
+    fn clock_text(&self) -> Result<String> {
+        let ctx = self.date_ctx()?;
+        Ok(chrono::DateTime::from_timestamp_millis(ctx.now_ms)
+            .unwrap_or_default()
+            .with_timezone(&ctx.tz)
+            .format(if self.vault_settings()?.clock == 24 {
+                "%H:%M"
+            } else {
+                "%-I:%M %p"
+            })
+            .to_string())
+    }
+
+    /// A template's title and its text with new block ids and its dates filled in for `day`.
+    fn template_doc(
+        &self,
+        template_id: &str,
+        day: chrono::NaiveDate,
+    ) -> Result<(String, TipTapDoc)> {
+        let (title, mut doc) = if template_id.starts_with("builtin:") {
+            let t = builtin_templates()?
+                .into_iter()
+                .find(|t| t.id == template_id)
+                .ok_or(StoreError::NotFound("template"))?;
+            (t.title, t.doc)
+        } else {
+            let t = self.page_get(template_id)?;
+            if t.meta.flags.template != Some(true) || t.meta.deleted_at.is_some() {
+                return Err(StoreError::NotFound("template"));
+            }
+            (t.meta.title, t.doc.ok_or(StoreError::NotFound("template"))?)
+        };
+        regenerate_ids(&mut doc)?;
+        crate::doc::template_dates::fill_dates(&mut doc, day, &self.clock_text()?);
+        Ok((title, doc))
+    }
+
+    /// `template_get`: what a template would put into a page now.
+    pub fn template_get(&self, template_id: &str) -> Result<(String, TipTapDoc)> {
+        let today = self.local_today()?;
+        self.template_doc(template_id, today)
     }
 
     /// `daily_note_open`: the daily note for `date` (`YYYY-MM-DD`) in the first workspace, created if missing
@@ -1392,7 +1609,15 @@ impl Store {
         } else {
             "calendar"
         }));
-        req.doc = Some(daily_note_doc()?);
+        // The person's own layout, if they chose one and it is still there.
+        let own = match &ws.daily_template_id {
+            Some(t) => self.template_doc(t, day).ok().map(|(_, doc)| doc),
+            None => None,
+        };
+        req.doc = Some(match own {
+            Some(doc) => doc,
+            None => daily_note_doc()?,
+        });
         let created = self.page_create_inner(req, false)?.meta;
         // Newest first: go before the newest note that is older than this one (the mock's `beforeId`).
         let mut older: Vec<_> = notes

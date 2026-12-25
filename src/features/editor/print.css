@@ -39,11 +39,50 @@
     transform: none !important;
   }
 
+  /* Bullets, highlights, callouts, code and table headers are backgrounds: without this the browser leaves them out. */
+  [data-print-root] {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
   /* Editing affordances never print. */
   [data-print-root] .emp-drop-overlay,
   [data-print-root] .emp-find-anchor,
   [data-print-root] [data-drag-handle],
-  [data-print-root] .emp-block-handle {
+  [data-print-root] .emp-block-handle,
+  [data-print-root] .emp-backlinks,
+  [data-print-root] .emp-page-controls,
+  [data-print-root] .emp-editor-tail,
+  [data-print-root] .emp-chevron,
+  [data-print-root] .emp-code-bar,
+  [data-print-root] .emp-code-caption:placeholder-shown,
+  [data-print-root] .emp-img-toolbar,
+  [data-print-root] .emp-img-handle,
+  [data-print-root] .emp-img-caption[data-empty],
+  [data-print-root] .emp-table-add,
+  [data-print-root] .emp-table-cell-menu {
     display: none !important;
   }
+
+  /* Hints for writing are not part of the page. */
+  [data-print-root] .emp-p.is-empty::before,
+  [data-print-root] .emp-h.is-empty .emp-h-text::before,
+  [data-print-root] .is-empty.is-current::after,
+  [data-print-root] .is-empty.is-current [class$="-text"]::before,
+  [data-print-root] .is-empty.is-current .emp-todo-inline::before,
+  [data-print-root] .emp-block[data-empty-toggle] > .emp-toggle::after,
+  [data-print-root] .emp-block[data-empty-toggle] > .emp-h::after {
+    content: none !important;
+  }
+
+  /* Paper can't be unfolded: closed toggles print open. */
+  [data-print-root] .emp-block[data-collapsed] > .emp-group {
+    display: block !important;
+    height: auto !important;
+    opacity: 1 !important;
+  }
+
+  /* Wide tables print whole, and long pages are laid out before they are cut into sheets. */
+  [data-print-root] .emp-table-scroll { overflow: visible !important; }
+  [data-print-root] .emp-prose .emp-block { content-visibility: visible !important; }
 }

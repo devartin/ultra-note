@@ -10,11 +10,15 @@
  */
 import { create } from "zustand";
 import { api, errorMessage, hasCode } from "@/backend";
-import type { Id, LifeAppInstance } from "@/backend/types";
+import type { Id, LifeAppInstance, VaultSettings } from "@/backend/types";
 import { useSettings } from "@/stores/settings";
 import { useWorkspace } from "@/stores/workspace";
 import { writeLockIdentity } from "../identity";
+import { firstAnswers } from "./firstAnswers";
+import { workspaceNameFor } from "./names";
 import { detectRegion } from "./region";
+
+export { workspaceNameFor };
 
 const NS = "ui.onboarding" as const;
 
@@ -100,11 +104,6 @@ export async function completeFirstRun(): Promise<void> {
   await api.kv.set({ ns: NS, key: "completedAt", value: Date.now() });
 }
 
-/** "Sam" → "Sam’s workspace". */
-export function workspaceNameFor(name: string): string {
-  return `${name.trim().slice(0, 60)}’s workspace`;
-}
-
 let runningFor: Id | null = null;
 
 /**
@@ -165,14 +164,20 @@ async function leftToBuild(workspaceId: Id): Promise<{ plan: SetupPlan; todo: st
   return todo.length ? { plan, todo, installed, built } : null;
 }
 
+/** Region and currency as first run saved them; a build that resumes on a later launch reads them again. */
+async function vaultSettings(): Promise<VaultSettings | null> {
+  return useSettings.getState().vault ?? (await api.settings.get().catch(() => null))?.vault ?? null;
+}
+
 async function buildOne(workspaceId: Id, appId: string, built: Set<string>): Promise<void> {
   patchRow(appId, { state: "running", progress: 0.02, error: undefined });
   try {
+    const { answers, disabledKeys } = await firstAnswers(appId, await vaultSettings());
     const job = await api.lifeapp.install({
       appId,
-      answers: {},
+      answers,
       mode: "quick",
-      disabledKeys: [],
+      disabledKeys,
       workspaceId,
       sampleData: false,
       onEvent: (e: { kind: string; done?: number; total?: number }) => {
@@ -180,6 +185,9 @@ async function buildOne(workspaceId: Id, appId: string, built: Set<string>): Pro
       },
     });
     const res = await job.result;
+    // "Tune up" starts from what the app was built with, as after the setup wizard: without this it would offer the
+    // manifest's defaults (dollars, a sample habit) and applying it would add them.
+    if (Object.keys(answers).length) await api.kv.set({ ns: "ui.lifeapps", key: `answers:${res.instanceId}`, value: answers }).catch(() => undefined);
     patchRow(appId, { state: "done", progress: 1, instanceId: res.instanceId });
   } catch (e) {
     // Already set up (another window, or a build that finished just before quitting): that is success.

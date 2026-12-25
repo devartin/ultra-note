@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use emp_sheets::dialect::RowValue;
 use emp_sheets::workbook::persist::WorkbookFile;
 use emp_sheets::workbook::sheet::CondFormatRule;
 use emp_sheets::workbook::style::{CellRole, FontStyle};
@@ -47,6 +48,17 @@ fn sheet_err(e: emp_sheets::SheetError) -> StoreError {
 
 /// The number format templates use for dates; shown in the workspace's date format instead.
 const ISO_DATE_FMT: &str = "yyyy-mm-dd";
+
+/// The number format a template asks for, as the workspace writes it: `yyyy-mm-dd` in its date format, `currency` (and
+/// `currency0`, without cents) in its currency.
+fn workspace_fmt(f: &str, date_fmt: &str, currency: &str) -> String {
+    match f {
+        ISO_DATE_FMT => date_fmt.to_owned(),
+        "currency" => emp_sheets::numfmt::currency_format(currency, None),
+        "currency0" => emp_sheets::numfmt::currency_format(currency, Some(0)),
+        other => other.to_owned(),
+    }
+}
 
 /// A typed ISO date (`2027-01-01`), which the sheet engine reads as a date and formats `yyyy-mm-dd`.
 fn is_iso_date(t: &str) -> bool {
@@ -110,6 +122,10 @@ fn fill_sheet(
         };
         wb.set_style(sid, &dates, &patch).map_err(sheet_err)?;
     }
+    let currency = match actx.answers.get("currency") {
+        Some(RowValue::Text(code)) => code.to_string(),
+        _ => "USD".to_owned(),
+    };
     for st in &s.styles {
         let patch = StylePatch {
             font: (st.bold || st.italic || st.color.is_some()).then(|| {
@@ -121,13 +137,10 @@ fn fill_sheet(
                 })
             }),
             fill: st.fill.clone().map(Some),
-            num_fmt: st.num_fmt.as_deref().map(|f| {
-                Some(if f == ISO_DATE_FMT {
-                    date_fmt.to_owned()
-                } else {
-                    f.to_owned()
-                })
-            }),
+            num_fmt: st
+                .num_fmt
+                .as_deref()
+                .map(|f| Some(workspace_fmt(f, date_fmt, &currency))),
             role: match st.role.as_deref() {
                 Some("input") => Some(Some(CellRole::Input)),
                 Some("output") => Some(Some(CellRole::Output)),
@@ -305,6 +318,7 @@ pub fn build(
                 col_widths: sf.col_widths.clone(),
                 row_heights: sf.row_heights.clone(),
                 merges: sf.merges.clone(),
+                lists: Vec::new(),
                 cond_formats: sf
                     .cond_formats
                     .iter()
@@ -312,6 +326,8 @@ pub fn build(
                     .collect(),
                 charts: sf.charts.clone(),
                 filter: sf.filter.clone(),
+                col_styles: sf.col_styles.clone(),
+                row_styles: sf.row_styles.clone(),
                 max_row: mr,
                 max_col: mc,
             },

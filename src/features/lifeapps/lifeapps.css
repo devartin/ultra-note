@@ -4,7 +4,7 @@
  * uppercase labels. `--app` tints a subtree. Compositor only: transform / opacity animate.
  */
 
-/* ════════ App tile — a flat square in the app colour with a white glyph ════════ */
+/* ════════ App tile: the app's glyph on a small raised key ════════ */
 .la-tile {
   position: relative;
   display: inline-flex;
@@ -14,73 +14,82 @@
   width: 36px;
   height: 36px;
   border-radius: var(--radius-lg);
-  color: #fff;
-  background-color: var(--app, var(--text-secondary));
+  color: var(--icon-strong);
+  background-color: var(--bg-raised);
+  box-shadow: var(--edge-raised);
 }
 .la-tile-sm { width: 22px; height: 22px; border-radius: var(--radius-sm); }
 .la-tile-lg { width: 40px; height: 40px; border-radius: var(--radius-lg); }
 .la-tile-xl { width: 48px; height: 48px; border-radius: var(--radius-xl); }
-.la-tile-hero { width: 72px; height: 72px; border-radius: var(--radius-xl); }
+.la-tile-hero { width: 72px; height: 72px; border-radius: var(--radius-2xl); }
 
-/* ════════ Gallery ════════ */
-.la-gallery { width: 100%; max-width: calc(var(--page-reading) + 2 * var(--page-gutter)); margin: 0 auto; padding: 48px var(--page-gutter) 96px; }
-.la-gallery-head h1 { margin: 0; font-size: calc(30rem / 14); line-height: calc(39 / 30); font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
-.la-gallery-head p { margin-top: 4px; font-size: calc(14rem / 14); line-height: calc(20 / 14); color: var(--text-secondary); }
-.la-picked { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; font-size: calc(13rem / 14); color: var(--text-secondary); }
-.la-list { margin-top: 24px; border-top: 1px solid var(--border-subtle); }
-.la-list-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
-.la-list-glyph { flex: none; color: var(--text-secondary); }
-.la-list-name { font-size: calc(14rem / 14); font-weight: 500; color: var(--text-primary); }
-.la-list-desc { margin-top: 1px; font-size: calc(13rem / 14); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.la-gallery-foot { margin-top: 32px; font-size: calc(12rem / 14); color: var(--text-tertiary); }
+/* ════════ Apps: yours, one line each; then the ones to add, with what they are for ════════ */
+.la-gallery-body { display: flex; flex-direction: column; gap: 32px; }
+.la-apps { display: flex; flex-direction: column; margin: 0 -36px 0 calc(-1 * var(--row-bleed)); }
+.la-app { position: relative; display: flex; align-items: center; height: 40px; border-radius: var(--radius-md); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.la-app:hover { background: var(--state-hover); transition-duration: var(--dur-hover); }
+.la-app:is(:hover, :focus-within) .lo-more { opacity: 1; transition-duration: var(--dur-hover); }
+.la-app svg { flex: none; color: var(--icon); }
+.la-app-open { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; height: 100%; padding: 0 36px 0 var(--row-bleed); font-size: calc(14rem / 14); font-weight: 500; color: var(--text-primary); text-align: left; outline: none; }
+.la-app:has(> .la-app-open:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+.la-app.is-new { gap: 12px; height: 56px; padding: 0 36px 0 var(--row-bleed); }
+.la-app-what { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+.la-app-name { font-size: calc(14rem / 14); line-height: calc(20 / 14); font-weight: 500; color: var(--text-primary); }
+/* Names in one column, so what each app does reads as a second one. */
+.la-app-own { flex: none; width: 176px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.la-app-about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13rem / 14); line-height: calc(18 / 13); font-weight: 400; color: var(--text-tertiary); }
+.la-app-ask { flex: none; font-size: calc(13rem / 14); color: var(--text-secondary); opacity: 0; }
+.la-app:is(:hover, :focus-within) .la-app-ask { opacity: 1; }
+@media (hover: none) { .la-app-ask { opacity: 1; } }
+.la-gallery-foot { font-size: calc(12rem / 14); color: var(--text-tertiary); }
 /* Build-stage bars grow together (no per-bar stagger), inside the build moment (C3). */
 @keyframes la-a-grow { from { transform: scaleY(0.25); } }
 
-/* ════════ Wizard ════════ */
-.la-wiz { --sheet-w: 720px; }
-.la-wiz-header { isolation: isolate; padding: 18px 20px 0 20px; display: flex; flex-direction: column; gap: 16px; }
-.la-wiz-header .la-tile { margin-bottom: 3px; }
-.la-wiz-progress { display: flex; gap: 4px; height: 4px; padding: 0 0 12px; }
-.la-wiz-seg { position: relative; flex: 1; height: 4px; border-radius: 999px; overflow: hidden; background: var(--bg-surface-3); }
-.la-wiz-seg > i {
-  position: absolute; inset: 0; border-radius: inherit; transform-origin: left center; transform: scaleX(0);
-  background: var(--app);
-  transition: transform var(--dur-settle) var(--spring-settle);
-}
-.la-wiz-seg.is-done > i { transform: scaleX(1); }
-.la-wiz-seg.is-on > i { transform: scaleX(0.42); }
-.la-wiz-seg.is-fill > i { transition: transform 200ms var(--ease-out); }
+/* ════════ Setup: one question at a time ════════ */
+.emp-sheet.la-wiz[data-size="wizard"] { --sheet-w: 560px; }
+.la-wiz-header { isolation: isolate; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 24px; }
 .la-wiz-body { padding: 0 !important; overflow: hidden !important; display: flex; flex-direction: column; }
-.la-wiz-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; height: 100%; min-height: 0; }
-.la-wiz-q { padding: 26px 24px 32px; overflow-y: auto; min-height: 0; }
+.la-wiz-one { height: 100%; min-height: 0; }
+.la-wiz-q { height: 100%; padding: 16px 24px 32px; overflow-y: auto; }
 .la-wiz-compress { transform-origin: 30px 0; }
-/* The preview column: a quiet surface beside the questions. */
-.la-wiz-side {
-  position: relative;
-  padding: 18px 16px 28px;
-  overflow-y: auto;
-  min-height: 0;
-  background: var(--bg-surface-2);
-  border-left: 1px solid var(--border-subtle);
-}
-.la-q-title { font-size: calc(21rem / 14); line-height: 1.32; font-weight: 600; letter-spacing: -0.018em; color: var(--text-primary); outline: none; }
-.la-why {
-  display: inline-flex; align-items: center; gap: 4px; flex: none; height: 22px; margin-top: 3px; padding: 0 8px; border-radius: 999px;
-  font-size: calc(11rem / 14); font-weight: 600; color: var(--warning-text); background: var(--warning-soft);
-}
-.la-why.slab { background: var(--warning-soft); color: var(--warning-text); }
-.la-recchip { font-size: calc(11rem / 14); font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); }
+.la-q-title { font-size: calc(20rem / 14); line-height: calc(28 / 20); font-weight: 600; letter-spacing: -0.014em; color: var(--text-primary); outline: none; }
+.la-suggested { margin-left: 8px; font-size: calc(12rem / 14); font-weight: 400; color: var(--text-tertiary); }
 
-.la-choice { min-height: 104px; min-width: 0; padding: 14px; }
-.la-choice .emp-choice-desc { font-size: calc(12.5rem / 14); }
-.la-choice-row { min-height: 0; display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 2px; align-items: center; padding: 14px 44px 14px 14px; }
-.la-choice-row .emp-choice-icon { grid-row: span 2; margin: 0; }
-.la-choice-row .emp-choice-desc { grid-column: 2; }
-.la-choice-row .emp-choice-title { grid-column: 2; }
-.la-choice-mini { min-height: 92px; padding: 12px; }
-.la-choice-mini .emp-choice-icon { width: 28px; height: 28px; }
+/* The choices: one well of rows, the chosen one is the raised row. */
+.la-choices { display: flex; flex-direction: column; gap: 2px; margin: 0 calc(-1 * var(--row-bleed)); }
+.la-choice { position: relative; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px var(--row-bleed); border-radius: var(--radius-lg); text-align: left; transition: background-color var(--dur-hover-out) var(--ease-out); }
+.la-choice:hover { background: var(--state-hover); transition-duration: var(--dur-hover); }
+.la-choice[aria-checked="true"] { background: var(--bg-raised); box-shadow: var(--edge-raised); }
+.la-choice:active { transform: scale(var(--press-scale)); }
+.la-choice:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.la-choice > svg { flex: none; color: var(--icon); }
+.la-choice-what { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+.la-choice-name { font-size: calc(14rem / 14); line-height: calc(20 / 14); font-weight: 500; color: var(--text-primary); }
+.la-choice-about { font-size: calc(13rem / 14); line-height: calc(18 / 13); color: var(--text-tertiary); }
+.la-choice-check { display: flex; flex: none; width: 16px; color: var(--accent-text); }
 
-.la-optlist { border-radius: var(--radius-xl); overflow: hidden; }
+/* Reminders: a switch, what it is, when it comes. */
+.la-rems li + li { border-top: 1px solid var(--line); }
+.la-rem { display: flex; align-items: center; gap: 12px; min-height: 48px; font-size: calc(14rem / 14); }
+.la-rem-name { flex: 1; min-width: 0; font-weight: 500; color: var(--text-primary); }
+.la-rem-when { font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.la-rem .lo-link { font-size: calc(13rem / 14); }
+.la-rem-edit { padding: 0 0 16px 44px; }
+.la-more-chips { align-self: center; margin-left: 6px; font-size: calc(13rem / 14); }
+
+/* The summary: an answer a line, the whole line is the way back to its question. */
+.la-answers { margin: 0 calc(-1 * var(--row-bleed)); }
+.la-answer { display: flex; width: 100%; align-items: center; gap: 12px; min-height: 40px; padding: 8px var(--row-bleed); border-radius: var(--radius-md); font-size: calc(14rem / 14); line-height: calc(20 / 14); text-align: left; }
+.la-answer:hover { background: var(--state-hover); }
+.la-answer:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.la-answer-q { flex: none; width: 148px; color: var(--text-tertiary); }
+.la-answer-a { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; color: var(--text-primary); }
+.la-answer > svg { flex: none; color: var(--icon); opacity: 0; }
+.la-answer:is(:hover, :focus-visible) > svg { opacity: 1; }
+.la-changes-head { margin-bottom: 8px; font-size: calc(15rem / 14); line-height: calc(20 / 15); font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
+.la-made { padding: 10px 0 4px; }
+
+.la-optlist { border-radius: var(--radius-xl); overflow: hidden; background: var(--bg-field); box-shadow: var(--edge-field); }
 .la-optsearch { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; color: var(--text-tertiary); }
 .la-optsearch input { flex: 1; background: transparent; outline: none; font-size: calc(13rem / 14); color: var(--text-primary); }
 .la-optsearch input::placeholder { color: var(--text-tertiary); }
@@ -94,9 +103,9 @@
 .la-optrow-desc { color: var(--text-tertiary); }
 .la-optrow-check { margin-left: auto; width: 16px; color: var(--accent-text); display: flex; }
 
-/* multi_chips: flat pills that fill when on, with a check. */
+/* multi_chips: raised keys that take a check when on. */
 .la-chip.slab {
-  display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 13px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 13px; border-radius: var(--radius-md);
   font-size: calc(13rem / 14); font-weight: 500; color: var(--text-secondary);
 }
 .la-chip.slab:hover { color: var(--text-primary); }
@@ -130,20 +139,11 @@
 }
 .la-time:focus-visible { outline: var(--focus-width, 2px) solid var(--ring); outline-offset: 1px; }
 .la-daychip.slab { width: 30px; height: 30px; border-radius: 999px; font-size: calc(12rem / 14); font-weight: 600; color: var(--text-secondary); }
-.la-daychip.slab[aria-pressed="true"] { color: var(--text-primary); }
+/* A chosen day is filled: the text colour alone did not show which days a schedule has. */
+.la-daychip.slab[aria-pressed="true"], .la-daychip.slab[aria-pressed="true"]:hover { color: var(--bg-canvas); background: var(--text-primary); box-shadow: none; }
 
 .la-file { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 10px; border-radius: var(--radius-lg); font-size: calc(13rem / 14); }
 .la-connect { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-xl); }
-
-.la-review { display: flex; flex-direction: column; border-radius: var(--radius-xl); overflow: hidden; }
-.la-review-row { position: relative; display: grid; grid-template-columns: 44% 1fr; gap: 12px; align-items: center; min-height: 42px; padding: 8px 8px 8px 14px; font-size: calc(13rem / 14); }
-.la-review-row + .la-review-row { border-top: 1px solid var(--border-subtle); }
-.la-review-row dt { color: var(--text-secondary); }
-.la-review-row dd { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-primary); font-weight: 500; }
-.la-review-edit { margin-left: auto; width: 26px; height: 26px; flex: none; border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; color: var(--text-tertiary); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
-.la-review-row:hover .la-review-edit, .la-review-edit:focus-visible { opacity: 1; }
-.la-review-edit:hover { background: var(--ghost-hover, var(--state-hover)); color: var(--text-primary); }
-.la-review-edit:active { transform: scale(var(--press-scale)); }
 
 /* ─── preview column ─── */
 .la-preview { display: flex; flex-direction: column; gap: 16px; }
@@ -171,7 +171,7 @@
 .la-mini-kpi-l { font-size: 10px; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .la-mini-kpi-v { font-size: 13px; font-weight: 600; color: var(--text-primary); letter-spacing: -0.01em; }
 .la-mini-bars { display: flex; align-items: flex-end; gap: 4px; height: 40px; }
-.la-mini-bars span { flex: 1; height: 100%; border-radius: 4px 4px 0 0; background: var(--app); transform-origin: 50% 100%; transform: scaleY(var(--h)); transition: transform var(--dur-settle) var(--spring-settle); }
+.la-mini-bars span { flex: 1; height: 100%; border-radius: 3px 3px 0 0; background: var(--app); transform-origin: 50% 100%; transform: scaleY(var(--h)); transition: transform var(--dur-settle) var(--spring-settle); }
 .la-mini-bars span:nth-child(even) { background: var(--bg-surface-3); }
 .la-mini-caption { font-size: 11px; color: var(--text-tertiary); }
 .la-mini-alloc { display: flex; gap: 2px; height: 10px; border-radius: 999px; overflow: hidden; background: var(--bg-surface-2); }
@@ -190,7 +190,7 @@
 .la-mini-heat { display: grid; grid-template-columns: repeat(14, 1fr); gap: 2px; }
 .la-mini-heat span { aspect-ratio: 1; border-radius: var(--radius-xs); background: var(--app); }
 
-.la-diff { padding: 12px; border-radius: var(--radius-xl); margin-bottom: 16px; }
+.la-diff { margin: 0; }
 .la-diff-line { display: flex; align-items: flex-start; gap: 8px; }
 /* The tag sits on the first line of a title that wraps. */
 .la-diff-line > .la-diff-tag { margin-top: 2px; }
@@ -214,17 +214,19 @@
 .la-groove > i { position: absolute; inset: 0; border-radius: inherit; transform-origin: left center; background: var(--app); }
 
 /* ════════ The build stage (C3 signature): a veil over the content area, the plan builds itself ════════ */
+.la-stage, .la-handoff.la-stage-veil { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 .la-stage { position: fixed; z-index: 45; display: flex; align-items: center; justify-content: center; overflow: hidden; outline: none; }
-.la-stage-veil { position: absolute; inset: 0; background: color-mix(in oklab, var(--bg-window) 80%, transparent); }
+/* Opaque: the page behind (the gallery, with its own Set up buttons) showed through around the cards. */
+.la-stage-veil { position: absolute; inset: 0; background: var(--bg-canvas); }
 .la-stage-inner { position: relative; width: 100%; max-width: 920px; max-height: 100%; padding: 40px 40px 9vh; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
-.la-stage-head { position: relative; isolation: isolate; display: flex; align-items: center; gap: 18px; padding: 18px 18px 22px 20px; border-radius: var(--radius-xl); overflow: hidden; }
+.la-stage-head { position: relative; isolation: isolate; display: flex; align-items: center; gap: 16px; padding: 16px 16px 26px 16px; border-radius: var(--radius-xl); }
 .la-stage-head .la-tile { margin-bottom: 4px; }
-.la-stage-title { font-size: calc(24rem / 14); line-height: 1.2; font-weight: 700; letter-spacing: -0.022em; color: var(--text-primary); }
+.la-stage-title { font-size: calc(20rem / 14); line-height: calc(28 / 20); font-weight: 600; letter-spacing: -0.014em; color: var(--text-primary); }
 .la-stage-label { font-size: calc(13rem / 14); color: var(--text-secondary); min-height: 20px; }
-.la-stage-head .la-groove { position: absolute; left: 20px; right: 20px; bottom: 10px; height: 4px; }
+.la-stage-head .la-groove { position: absolute; left: 16px; right: 16px; bottom: 12px; height: 4px; }
 .la-stage-check {
   position: absolute; right: -6px; bottom: -6px; width: 24px; height: 24px; border-radius: 999px; display: flex; align-items: center; justify-content: center;
-  color: #fff; background: var(--gain); border: 2px solid var(--bg-canvas);
+  color: var(--accent-contrast); background: var(--accent-solid); border: 2px solid var(--bg-canvas);
 }
 
 .la-stage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
@@ -252,7 +254,7 @@
 .la-bcard-dash { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; align-items: end; }
 .la-bcard-dash .k { height: 28px; border-radius: var(--radius-sm); background: var(--bg-surface-2); }
 .la-bcard-bars { display: flex; align-items: flex-end; gap: 4px; height: 34px; }
-.la-bcard-bars span { flex: 1; height: 100%; border-radius: 4px 4px 0 0; background: color-mix(in oklab, var(--app) 70%, transparent); transform-origin: 50% 100%; transform: scaleY(var(--h)); }
+.la-bcard-bars span { flex: 1; height: 100%; border-radius: 3px 3px 0 0; background: color-mix(in oklab, var(--app) 70%, transparent); transform-origin: 50% 100%; transform: scaleY(var(--h)); }
 .la-bcard-bars span:nth-child(3n) { background: var(--bg-surface-3); }
 /* motion: lifeAppBuild */
 .la-bcard[data-filled] .la-bcard-bars span { animation: la-a-grow 480ms var(--spring-settle) both; }
@@ -286,7 +288,7 @@
 .la-hero h1 { font-size: var(--page-title-size); line-height: var(--page-title-leading); font-weight: var(--page-title-weight); letter-spacing: var(--page-title-tracking); color: var(--text-primary); }
 /* Same content box as .la-hero-inner (1120px inside the hero's 48px gutters), so KPIs, tabs and tab panels share one left edge.
    Both are anchored at the left gutter, not centred, so the hubs start where databases and Calendar start (VIS-04). */
-.la-hub-body { max-width: calc(var(--page-wide) + 2 * var(--page-gutter)); margin: 0; padding: 24px var(--page-gutter) 96px; }
+.la-hub-body { max-width: calc(var(--page-wide) + 2 * var(--page-gutter)); margin: 0; padding: 16px var(--page-gutter) 96px; }
 .la-tabs { margin-top: 24px; }
 .la-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 26px; }
 @media (max-width: 1100px) { .la-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .la-kpis .emp-kpi:not([data-spark]) { min-height: 88px; } }
@@ -295,163 +297,241 @@
 .la-section-title { display: flex; align-items: center; gap: 8px; font-size: calc(13rem / 14); font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
 .la-section-title .la-dim { color: var(--text-tertiary); font-weight: 500; }
 
-/* Insights: plain ruled lines, the fact then one verb (no cards, bars or icons). */
-.la-insights { display: flex; flex-direction: column; }
-.la-insight { display: flex; align-items: flex-start; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
-.la-insight:last-child { border-bottom: 0; }
-.la-insight.is-compact .la-insight-body { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.la-insight-title { font-size: calc(13.5rem / 14); font-weight: 500; color: var(--text-primary); line-height: 1.4; }
-.la-insight[data-sev="critical"] .la-insight-title { color: var(--loss-text); }
-.la-insight-app { color: var(--text-tertiary); font-weight: 500; }
-.la-insight-body { font-size: calc(13rem / 14); color: var(--text-secondary); line-height: 1.5; margin-top: 2px; }
-.la-insight-act { margin-top: 4px; padding: 0; background: none; border: 0; font: inherit; font-size: calc(13rem / 14); color: var(--accent-text); cursor: pointer; }
-.la-insight-act:hover { text-decoration: underline; text-underline-offset: 3px; }
-.la-insight-act:focus-visible { outline: var(--focus-width, 2px) solid var(--focus-ring); outline-offset: 1px; border-radius: var(--radius-xs); }
-.la-insight-x { opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
-.la-insight:hover .la-insight-x, .la-insight:focus-within .la-insight-x { opacity: 1; }
+/* Worth a look: the fact at the left, one verb at the right. */
+.la-insights { display: flex; flex-direction: column; margin: 0 -36px 0 calc(-1 * var(--row-bleed)); }
+.la-insight { position: relative; display: flex; align-items: center; gap: 16px; min-height: 36px; padding: 0 36px 0 var(--row-bleed); border-radius: var(--radius-md); font-size: calc(14rem / 14); }
+.la-insight:hover { background: var(--state-hover); }
+.la-insight:is(:hover, :focus-within) .lo-more { opacity: 1; transition-duration: var(--dur-hover); }
+.la-insight-title { flex: 1; min-width: 0; color: var(--text-primary); }
+.la-insight .lo-link { flex: none; font-size: calc(13rem / 14); }
+.la-insight-over { margin-top: 6px; font-size: calc(13rem / 14); color: var(--text-tertiary); }
 
-/* ════════ Quick add (Tasks, Lists, Habits): Home's capture field — same height, radius and hint line ════════ */
+/* ════════ Quick add (Tasks, Lists, Habits): Home's capture field, a well with its Add key ════════ */
+/* The column a list is read in: a title and its day stay together. */
+/* The rows end where the band above them ends: one right edge per page. */
+.la-main { max-width: none; }
+.la-main.la-gallery-body { max-width: 860px; }
 .lo-field { display: flex; flex-direction: column; }
-.lo-field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.lo-field-input {
-  flex: 1;
-  min-width: 220px;
-  height: var(--control-lg);
-  padding: 0 12px;
-  border: 1px solid var(--border-field);
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: calc(14rem / 14);
-}
+.lo-field-well { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 6px 6px 14px; border-radius: var(--radius-xl); background: var(--bg-field); box-shadow: var(--edge-field); transition: box-shadow var(--dur-press) var(--ease-out); }
+.lo-field-well:focus-within { box-shadow: var(--edge-focus); }
+/* Landing on the screen puts the caret here; the ring says "you moved here", so it waits for the first key or click. */
+.lo-field-well[data-landed]:focus-within { box-shadow: var(--edge-field); }
+.lo-field-plus { flex: none; color: var(--icon); }
+.lo-field-input { flex: 1; min-width: 120px; height: 32px; padding: 0; border: 0; background: none; outline: none; color: var(--text-primary); font: inherit; font-size: calc(14rem / 14); }
 .lo-field-input::placeholder { color: var(--text-tertiary); }
-.lo-field-input:hover { border-color: var(--border-field-hover); }
-.lo-field-input:focus { outline: var(--focus-width, 2px) solid var(--ring); outline-offset: 1px; border-color: var(--border-field-hover); }
-.lo-field-help {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-height: 20px;
-  margin-top: 6px;
-  padding-inline: 2px;
-  font-size: calc(12rem / 14);
-  line-height: calc(16 / 12);
-  color: var(--text-secondary);
-}
+.lo-field-help { display: flex; align-items: center; gap: 8px; height: 20px; overflow: hidden; white-space: nowrap; margin-top: 6px; padding-inline: 0; font-size: calc(12rem / 14); line-height: calc(16 / 12); color: var(--text-secondary); }
 .lo-field-hint { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--text-tertiary); }
 .lo-field-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-.lo-field-chip { color: var(--text-secondary); }
+.lo-field-chip { display: inline-flex; flex: none; align-items: center; color: var(--text-secondary); }
 .lo-field-chip::before { content: "·"; margin-right: 8px; color: var(--text-tertiary); }
+/* "Keep as text": beside the day read from the sentence, as quiet as the hint until pointed at. */
+.lo-field-plain { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; padding: 0 2px; color: var(--text-tertiary); border-radius: var(--radius-xs); }
+.lo-field-plain:hover { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
+.lo-field-plain:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; color: var(--text-primary); }
 .lo-field-enter { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--text-tertiary); }
+/* A text action in a line of words. */
+.lo-link { padding: 0; border-radius: 5px; font: inherit; font-weight: 500; color: var(--text-primary); }
+.lo-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.lo-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* ════════ Tasks ════════ */
-.lo-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 20px; align-items: start; }
-@media (max-width: 1080px) { .lo-grid { grid-template-columns: 1fr; } }
+/* The lists as words on the margin, the chosen one in full ink with a line under it: the second row of tabs of every app
+   (Money's Plan, .mp-tabs, has the same measures). */
+.lo-lanes { display: flex; align-items: center; gap: 20px; margin: 14px 0 6px; }
+.lo-lane-row { display: flex; min-width: 0; gap: 20px; }
+.lo-lane { display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1.5px solid transparent; border-radius: var(--radius-xs); font-weight: 500; color: var(--text-tertiary); transition: color var(--dur-hover-out) var(--ease-out); }
+.lo-lane:hover { color: var(--text-primary); transition-duration: 0ms; }
+.lo-lane[aria-checked="true"] { color: var(--text-primary); border-bottom-color: var(--text-primary); border-radius: 0; }
+.lo-lane:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.lo-lane.is-more { gap: 3px; }
+.lo-lane-n { font-weight: 400; color: var(--text-tertiary); }
+.lo-lane-about { margin-left: 10px; font-size: calc(12rem / 14); color: var(--text-tertiary); }
+.lo-lanes-end { margin-left: auto; font-size: calc(13rem / 14); }
+.lo-none { padding: 10px 0; font-size: calc(14rem / 14); color: var(--text-tertiary); }
+/* A closed part of a list: Late on a bad week, lists put away, what is done. */
+.lo-fold { display: inline-flex; align-items: center; gap: 6px; height: 32px; margin-left: -4px; padding: 0 8px 0 4px; border-radius: 6px; font-size: calc(13rem / 14); font-weight: 500; color: var(--text-secondary); }
+.lo-fold:hover { background: var(--state-hover); color: var(--text-primary); }
+.lo-fold:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
+.lo-away { margin-top: 20px; }
+.lo-late-fold { margin-bottom: 4px; }
+.lo-late-fold > .lo-fold, .lo-late-move { vertical-align: top; }
+.lo-late-move { display: inline-flex; align-items: center; gap: 2px; height: 32px; margin-left: 12px; }
+.lo-late-move .lo-link { font-size: calc(13rem / 14); font-weight: 400; color: var(--text-secondary); }
+.lo-late-move .lo-link:hover { color: var(--text-primary); }
+/* Several tasks selected: the wash of a picked row, and what can be done with all of them, over the end of the list. */
+.lo-task[data-picked], .lo-task[data-picked]:hover { background: var(--state-selected); }
+.lo-picked { position: sticky; bottom: 74px; z-index: 5; display: flex; justify-content: center; height: 0; align-items: flex-start; pointer-events: none; }
+.lo-picked > div { margin-top: 12px; display: flex; align-items: center; gap: 2px; padding: 5px 5px 5px 14px; border-radius: var(--radius-xl); background: var(--bg-overlay); box-shadow: var(--edge-float); white-space: nowrap; pointer-events: auto; }
+.lo-picked-n { padding-right: 8px; font-size: calc(13rem / 14); font-weight: 600; color: var(--text-primary); }
+/* A habit's reminder: the switch, and the time beside it once it is on. */
+.hb-remind { display: grid; grid-template-columns: minmax(0, 1fr) 128px; align-items: center; gap: 4px 16px; min-height: 32px; }
+.hb-remind > p { grid-column: 1 / -1; font-size: calc(12rem / 14); line-height: calc(16 / 12); color: var(--text-tertiary); }
+/* The line a day and a time are typed in, with its key. */
+.lo-when { display: flex; align-items: flex-start; gap: 8px; }
+.lo-when > :first-child { flex: 1; min-width: 0; }
+.lo-late-fold .lo-due-over { color: var(--text-tertiary); }
 /* The list is virtualised: rows sit at fixed 40px slots (positioned by transform) inside a box as tall as the list. */
-.lo-vlist { position: relative; margin: 0 -10px; }
+/* Text ends on the page's margin; the row's "…" stands in the bed of the highlight beyond it. */
+.lo-vlist { position: relative; margin: 0 -36px 0 calc(-1 * var(--row-bleed)); container-type: inline-size; }
 .lo-vrow { position: absolute; top: 0; left: 0; right: 0; height: 40px; }
 /* Only right after this client added or removed a row do the rows below glide to their new slot. */
 .lo-vlist[data-glide] > .lo-vrow { transition: transform var(--dur-pop) var(--ease-out); }
-.lo-task { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: var(--radius-lg); transition: background-color var(--dur-fast) var(--ease-out); }
-.lo-task:hover { background: var(--ghost-hover, var(--state-hover)); }
+.lo-task { position: relative; display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 36px 0 var(--row-bleed); border-radius: var(--radius-md); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.lo-task:hover { background: var(--state-hover); transition-duration: var(--dur-hover); }
 .lo-task.is-loading:hover { background: none; }
 /* A row this client added fades in and settles 4px (register rowInsert); refreshes and first load never animate. */
 .lo-task[data-fresh] { --drop: 4px; animation: emp-slab-settle var(--dur-pop) var(--ease-out) both; }
 /* A completed row leaves: fade and lift 4px (register taskComplete out), after its tick and strike. */
 .lo-task[data-leaving] { opacity: 0; transform: translateY(-4px); transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out); pointer-events: none; }
-.lo-task-title { position: relative; flex: 1; min-width: 0; display: flex; font-size: calc(13.5rem / 14); color: var(--text-primary); text-align: left; transition: color var(--dur-pop) var(--ease-out); }
-.lo-task-title:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 2px; border-radius: var(--radius-xs); }
+.lo-task-title { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 100%; font-size: calc(14rem / 14); color: var(--text-primary); text-align: left; outline: none; transition: color var(--dur-pop) var(--ease-out); }
+/* The keyboard's row: the ring is drawn round the whole row, not round its words. */
+.lo-task:has(> .lo-task-title:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+.lo-star { flex: none; color: var(--icon-strong); fill: currentColor; }
 .lo-task-text { position: relative; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The strike-through draws left to right with the tick (register taskComplete in). */
 .lo-task-text::after { content: ""; position: absolute; left: 0; right: 0; top: 55%; height: 1px; background: currentColor; transform: scaleX(0); transform-origin: left center; transition: transform var(--dur-pop) var(--ease-out); }
 .lo-task[data-done] .lo-task-title { color: var(--text-tertiary); }
 .lo-task[data-done] .lo-task-text::after { transform: scaleX(1); }
-/* The one task check (Tasks, Habits; VIS-05): a 16px ring that fills with ink and draws its tick, like the kit's
-   .emp-check but round. Priority tints the ring. 24px hit area. */
+/* The one task check (Tasks, Habits; VIS-05): an 18px ring that fills with the accent and draws its tick, like the kit's
+   round .emp-check. Every ring is alike; a high priority is a small flag beside the day. 34px hit area. */
 .lo-check {
-  --ring-c: var(--border-strong);
+  --ring-w: 1.5px; --ring-c: var(--border-strong);
   position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center;
-  width: 16px; height: 16px; margin: 4px; padding: 0; border-radius: 999px;
-  border: 1.25px solid var(--ring-c); background: var(--control-bg); color: var(--lit-fg);
-  transition: border-color var(--dur-pop) var(--ease-out), background-color var(--dur-pop) var(--ease-out);
+  width: 18px; height: 18px; padding: 0; border-radius: 999px;
+  border: var(--ring-w) solid var(--ring-c); background: transparent; color: var(--lit-fg);
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
 .lo-check::before { content: ""; position: absolute; inset: -8px; border-radius: 999px; }
 .lo-check:hover { --ring-c: var(--text-secondary); }
 .lo-check:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.lo-check[data-p="1"] { --ring-c: var(--loss); }
-.lo-check[data-p="2"] { --ring-c: var(--warning); }
-.lo-check svg { width: 12px; height: 12px; overflow: visible; }
-.lo-check-tick { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset var(--dur-pop) var(--ease-out); }
-:is(.lo-task[data-done], .hb-check[data-done], .hb-card[data-done]) .lo-check, .lo-check[aria-checked="true"] { border-color: var(--lit-a); background: var(--lit-a); }
-:is(.lo-task[data-done], .hb-check[data-done], .hb-card[data-done]) .lo-check-tick, .lo-check[aria-checked="true"] .lo-check-tick { stroke-dashoffset: 0; }
-.lo-meta { display: flex; align-items: center; gap: 7px; flex: none; font-size: calc(12rem / 14); color: var(--text-tertiary); }
-.lo-due-over { color: var(--loss-text); font-weight: 600; }
-.lo-due-today { color: var(--text-primary); font-weight: 600; }
-.lo-pri { width: 6px; height: 6px; border-radius: 999px; background: var(--text-tertiary); }
-.lo-pri:is([data-k="p1"], [data-k="do"], [data-k="do_now"]) { background: var(--loss); }
-.lo-pri:is([data-k="p2"], [data-k="delegate"]) { background: var(--warning); }
-.lo-pri:is([data-k="p3"], [data-k="schedule"]) { background: var(--info); }
-.lo-pri:is([data-k="p4"], [data-k="drop"]) { background: var(--bg-surface-3); }
+.lo-check svg { flex: none; width: 14px; height: 14px; overflow: visible; }
+.lo-check-tick { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset var(--dur-tick) var(--ease-out); }
+:is(.lo-task[data-done], .hb-row[data-done]) .lo-check, .lo-check[aria-checked="true"] { --ring-w: 0px; background: var(--check-on, var(--lit-a)); }
+:is(.lo-task[data-done], .hb-row[data-done]) .lo-check-tick, .lo-check[aria-checked="true"] .lo-check-tick { stroke-dashoffset: 0; }
+.lo-meta { display: flex; align-items: center; gap: 12px; flex: none; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.lo-where { max-width: 180px; }
+@container (max-width: 480px) { .lo-where { display: none; } }
+/* The row's menu button: there on hover and focus (always on touch), its place kept so nothing moves. */
+.lo-more { position: absolute; right: 6px; top: 50%; margin-top: -12px; opacity: 0; transition: opacity var(--dur-hover-out) var(--ease-out); }
+:is(.lo-task, .lo-list, .hb-row):is(:hover, :focus-within) .lo-more, .lo-more[data-state="open"] { opacity: 1; transition-duration: var(--dur-hover); }
+@media (hover: none) { .lo-more { opacity: 1; } }
+/* The sentence under the title opens the tasks it counts. */
+.lo-count { padding: 0; color: inherit; border-radius: 5px; }
+.lo-count:hover { color: var(--text-primary); }
+.lo-count:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.lo-late, .lo-due-over { color: var(--late-text); }
 
-.lo-project { display: flex; flex-direction: column; gap: 9px; padding: 15px; border-radius: var(--radius-xl); text-align: left; }
-.lo-project-next { border-top: 1px solid var(--border-subtle); }
-.lo-days { display: flex; width: 64px; height: 64px; flex: none; align-items: center; justify-content: center; border-radius: var(--radius-xl); font-size: calc(24rem / 14); font-weight: 700; font-variant-numeric: tabular-nums; background: var(--bg-surface-2); }
-.lo-days.is-late { color: var(--warning-text); }
-.lo-days.is-ok { color: var(--gain-text); }
-.lo-stepnum { display: flex; width: 24px; height: 24px; flex: none; align-items: center; justify-content: center; border-radius: 999px; font-size: calc(11.5rem / 14); font-weight: 600; color: var(--text-secondary); font-variant-numeric: tabular-nums; background: var(--bg-surface-2); }
+/* Lists: one line each. */
+.lo-lists { display: flex; flex-direction: column; margin: 0 -36px 0 calc(-1 * var(--row-bleed)); }
+.lo-list { position: relative; display: flex; align-items: center; height: 44px; padding-right: 36px; border-radius: var(--radius-md); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.lo-list:hover { background: var(--state-hover); transition-duration: var(--dur-hover); }
+.lo-list-open { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; height: 100%; padding: 0 0 0 var(--row-bleed); text-align: left; outline: none; }
+.lo-list:has(> .lo-list-open:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+.lo-list-name { flex: 0 1 auto; max-width: 46%; font-weight: 500; color: var(--text-primary); }
+.lo-list-next { flex: 1 1 0; min-width: 0; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.lo-list-next.is-missing { color: var(--text-secondary); }
+.lo-list-end > .emp-progress, .lo-list-end > div { width: 64px; }
+.lo-list-end { display: flex; flex: none; justify-content: flex-end; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.lo-list-head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; font-size: calc(13rem / 14); color: var(--text-secondary); }
+.lo-list-head h2 { font-size: calc(15rem / 14); line-height: calc(20 / 15); font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
+
+/* Review: steps that do the thing, then what got done. */
+.lo-review { display: grid; grid-template-columns: minmax(0, 1fr) var(--page-aside); gap: var(--column-gap); align-items: start; max-width: var(--page-wide); }
+@media (max-width: 1080px) { .lo-review { grid-template-columns: minmax(0, 1fr); gap: var(--section-gap); } }
+.lo-steps { margin: 0 calc(-1 * var(--row-bleed)); }
+.lo-step { display: flex; width: 100%; align-items: center; gap: 12px; height: 40px; padding: 0 var(--row-bleed); border-radius: var(--radius-md); font-size: calc(14rem / 14); color: var(--text-primary); text-align: left; }
+.lo-step:hover { background: var(--state-hover); }
+.lo-step:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.lo-step[data-done] { color: var(--text-tertiary); }
+.lo-stepmark { display: flex; flex: none; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px; border: 1.5px solid var(--line-strong); color: var(--text-secondary); }
+.lo-step[data-done] .lo-stepmark { border-color: transparent; background: var(--state-selected); }
+.lo-step-go { flex: none; color: var(--icon); opacity: 0; }
+.lo-step:is(:hover, :focus-visible) .lo-step-go { opacity: 1; }
+.lo-review-end { display: flex; align-items: center; gap: 8px; margin-top: 20px; }
+.lo-areas { display: flex; flex-direction: column; }
+.lo-areas li { display: grid; grid-template-columns: 112px minmax(0, 1fr) 24px; align-items: center; gap: 12px; height: 32px; font-size: calc(13rem / 14); color: var(--text-primary); }
+.lo-areas li > :last-child { text-align: right; color: var(--text-tertiary); }
 
 /* ════════ Habits ════════ */
-.hb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 16px; }
-@media (max-width: 900px) { .hb-grid { grid-template-columns: 1fr; } }
-.hb-card-body { display: flex; gap: 20px; align-items: stretch; }
-.hb-stats { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 10px; justify-content: space-between; }
-.hb-stat { display: flex; flex-direction: column; gap: 1px; }
-.hb-stat b { font-size: calc(20rem / 14); font-weight: 600; letter-spacing: -0.015em; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.hb-stat span { font-size: calc(11.5rem / 14); color: var(--text-tertiary); }
-.hb-card { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--radius-xl); }
-/* Heatmap: flat cells; done days in ink by level. */
-.hb-heat { position: relative; display: grid; grid-template-columns: repeat(12, 12px); grid-auto-flow: column; grid-template-rows: repeat(12, 12px); gap: 3px; flex: none; }
-.hb-tip { position: absolute; max-width: none; white-space: nowrap; pointer-events: none; transform: translate(-50%, calc(-100% - 6px)); }
-.hb-cell { width: 12px; height: 12px; border-radius: var(--radius-xs); position: relative; background: var(--bg-surface-2); }
-.hb-cell[data-level] { background: color-mix(in oklab, var(--text-primary) var(--lvl), transparent); }
-.hb-cell[data-level="1"] { --lvl: 25%; }
-.hb-cell[data-level="2"] { --lvl: 45%; }
-.hb-cell[data-level="3"] { --lvl: 65%; }
-.hb-cell[data-level="4"] { --lvl: 90%; }
-.hb-cell.is-today { outline: 1.5px solid var(--border-strong); outline-offset: 1px; }
-.hb-cell.is-off { background: transparent; border: 1px solid var(--border-subtle); }
-/* Days before the habit started: nothing to show yet (not "missed", not "not scheduled"), drawn as a ghost of the empty
-   cell so a new habit's grid still reads as a grid (fix1 r2). */
-.hb-cell.is-before { background: color-mix(in oklab, var(--bg-surface-2) 50%, transparent); }
+/* One line a habit: its circle in its own colour, the name, one quiet fact, the last seven days. */
+.hb-list { display: flex; flex-direction: column; margin: 0 -36px 0 calc(-1 * var(--row-bleed)); }
+.hb-row { --marks: 93px; position: relative; display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 36px 0 var(--row-bleed); border-radius: var(--radius-md); transition: background-color var(--dur-hover-out) var(--ease-out); }
+.hb-row:hover { background: var(--state-hover); transition-duration: var(--dur-hover); }
+.hb-row:has(> .hb-name:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+.hb-name { display: flex; flex: 1; min-width: 0; align-items: center; gap: 10px; height: 100%; font-size: calc(14rem / 14); color: var(--text-primary); text-align: left; outline: none; }
+.hb-row:is([data-done], [data-skipped]) .hb-name { color: var(--text-tertiary); }
+.hb-fact { flex: none; max-width: 200px; font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.hb-fact.is-amount { height: 24px; margin: 0 -6px; padding: 0 6px; border-radius: 6px; }
+.hb-fact.is-amount:hover, .hb-plus:hover { background: var(--state-active); color: var(--text-primary); }
+.hb-plus { flex: none; height: 24px; padding: 0 6px; border-radius: 6px; font-size: calc(13rem / 14); font-weight: 500; color: var(--text-secondary); opacity: 0; }
+.hb-row:is(:hover, :focus-within) .hb-plus { opacity: 1; }
+@media (hover: none) { .hb-plus { opacity: 1; } }
+.hb-marks { margin-left: 12px; }
+/* The day to check in at the left, the letters of the last seven days over their marks at the right. */
+.hb-head { display: flex; align-items: flex-end; justify-content: space-between; height: 32px; margin-bottom: 4px; }
+.hb-day { display: flex; align-items: baseline; gap: 12px; }
+.hb-day h2 { font-size: calc(15rem / 14); line-height: calc(20 / 15); font-weight: 600; }
+.hb-day .lo-link { font-size: calc(13rem / 14); font-weight: 400; color: var(--text-secondary); }
+.hb-day .lo-link:hover { color: var(--text-primary); }
+.hb-letters { display: grid; grid-template-columns: repeat(7, 9px); gap: 5px; padding-bottom: 6px; font-size: calc(11rem / 14); line-height: 1; color: var(--text-tertiary); }
+.hb-letters span { display: flex; justify-content: center; }
+.hb-letters span:last-child { font-weight: 600; color: var(--text-primary); }
+.hb-time { margin: 16px 0 2px; font-size: calc(12rem / 14); line-height: calc(16 / 12); font-weight: 500; color: var(--text-tertiary); }
+.hb-worth:not(:empty) { margin-top: 32px; }
+/* Partly done: the ring half filled, no tick. */
+.lo-check[data-partial] { --ring-c: var(--check-on, var(--lit-a)); }
+.lo-check[data-partial]::after { content: ""; position: absolute; inset: 0; border-radius: 999px; background: var(--check-on, var(--lit-a)); clip-path: inset(0 50% 0 0); }
 
-.hb-today { display: flex; flex-direction: column; gap: 4px; }
-/* Check-in rows: the round check on the left, the name, an amount only for quantity habits; ruled (no plates). */
-.hb-check { display: flex; width: 100%; align-items: center; gap: 10px; min-height: 44px; padding: 4px 2px; border-bottom: 1px solid var(--border-subtle); text-align: left; }
-.hb-check-name { transition: color var(--dur-pop) var(--ease-out); }
-.hb-check[data-done] .hb-check-name { color: var(--text-tertiary); }
+/* All habits: the same rows as a table; the heads sort. */
+.hb-table-head { display: flex; align-items: center; gap: 12px; height: 32px; border-bottom: 1px solid var(--line); font-size: calc(13rem / 14); color: var(--text-tertiary); }
+.hb-table-head button { font: inherit; color: inherit; text-align: left; border-radius: 5px; }
+.hb-table-head button:hover, .hb-table-head button[aria-pressed="true"] { color: var(--text-primary); }
+.hb-table-head button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.hb-c-name { flex: 1; min-width: 0; }
+.hb-c-often { flex: none; width: 136px; }
+.hb-c-weeks { display: flex; flex: none; align-items: center; gap: 10px; width: 280px; }
+.hb-c-streak { flex: none; width: 92px; font-size: calc(13rem / 14); color: var(--text-primary); text-align: right; }
+.hb-table-head .hb-c-streak { color: inherit; text-align: right; }
+.hb-rate { width: 40px; font-size: calc(13rem / 14); color: var(--text-secondary); text-align: right; }
+.hb-hue { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--habit); }
+@media (max-width: 1080px) { .hb-c-often { display: none; } }
+.hb-weeks { margin-top: var(--section-gap); }
+.hb-weeks-wait { height: 230px; margin-top: var(--section-gap); }
+
+/* A habit opened in place: its record beside what it says. */
+.hb-detail { display: flex; flex-wrap: wrap; gap: 20px 40px; padding: 8px 36px 20px calc(var(--row-bleed) + 30px); }
+.hb-list.is-table .hb-detail { padding-left: calc(var(--row-bleed) + 20px); }
+.hb-facts { display: flex; flex: 1; min-width: 220px; flex-direction: column; gap: 12px; font-size: calc(13rem / 14); }
+.hb-facts dl { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.hb-facts dl > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
+.hb-facts dt { color: var(--text-tertiary); }
+.hb-facts dd { margin: 0; color: var(--text-primary); }
+.hb-facts p { color: var(--text-tertiary); }
+.hb-acts { display: flex; gap: 4px; }
+/* A column per week, a row per weekday; the first row holds the months, the first column M, W, F. */
+.hb-heat { position: relative; display: grid; align-content: start; grid-auto-columns: 12px; grid-template-columns: 14px; grid-template-rows: 14px repeat(7, 12px); gap: 3px; flex: none; }
+.hb-axis { align-self: center; overflow: visible; white-space: nowrap; font-size: calc(11rem / 14); line-height: 1; color: var(--text-tertiary); pointer-events: none; }
+/* A new habit's first two weeks: this week's days with their letters. */
+.hb-week { display: flex; flex: none; gap: 8px; }
+.hb-week-day { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: calc(11rem / 14); color: var(--text-tertiary); }
+.hb-dot { width: 22px; height: 22px; border-radius: 6px; background: var(--state-selected); }
+.hb-cell { width: 12px; height: 12px; padding: 0; border-radius: 3px; position: relative; background: var(--state-selected); }
+:is(.hb-cell, .hb-dot)[data-level] { background: color-mix(in srgb, var(--habit) var(--lvl), var(--bg-canvas)); }
+:is(.hb-cell, .hb-dot)[data-level="1"] { --lvl: 16%; }
+:is(.hb-cell, .hb-dot)[data-level="3"] { --lvl: 34%; }
+:is(.hb-cell, .hb-dot)[data-level="4"] { --lvl: 70%; }
+:is(.hb-cell, .hb-dot).is-today[data-level="4"] { --lvl: 100%; }
+:is(.hb-cell, .hb-dot):focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+:is(.hb-cell, .hb-dot).is-today:not([data-level]) { background: transparent; border: 1.5px solid var(--border-strong); }
+.hb-dot.is-off, .hb-dot.is-ahead, .hb-cell.is-off { background: transparent; border: 1px solid var(--line); }
+/* Days before the habit started: nothing to show yet, not "missed". */
+.hb-cell.is-before { background: transparent; }
+.hb-tip { position: absolute; max-width: none; white-space: nowrap; pointer-events: none; transform: translate(-50%, calc(-100% - 6px)); }
 
 /* ════════ Studio ════════ */
-.st-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 14px; padding-bottom: 4px; }
-.st-tpl { display: flex; flex-direction: column; gap: 9px; padding: 10px 10px 14px; border-radius: var(--radius-xl); text-align: left; }
-.st-tpl:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 3px; }
-.st-tpl > .st-meta { padding: 0 4px; display: flex; flex-direction: column; gap: 4px; }
-.st-thumb { position: relative; height: 70px; border-radius: var(--radius-lg); display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; padding: 7px; overflow: hidden; }
-.st-thumb span { border-radius: var(--radius-xs); background: var(--bg-surface-2); }
-.st-thumb span.is-h { background: var(--bg-surface-3); }
-.st-thumb span.is-in { background: color-mix(in oklab, var(--app) 26%, transparent); }
-.st-thumb span.is-out { background: var(--app); }
-.st-wb-row { display: flex; align-items: center; gap: 12px; min-height: 50px; padding: 0 10px; margin: 0 -10px; border-radius: var(--radius-lg); text-align: left; transition: background-color var(--dur-fast) var(--ease-out); }
-.st-wb-row:hover { background: var(--ghost-hover, var(--state-hover)); }
-.st-wb-row:active { background: var(--ghost-press, var(--state-pressed)); }
-.st-wb-row:focus-visible { outline: 1.5px solid var(--ring); outline-offset: -1px; }
-.st-wb-row .st-go { transition: transform var(--dur-release) var(--spring-release); }
-.st-wb-row:hover .st-go { transform: translateX(2px); color: var(--text-primary); }
-.st-legend { width: 12px; height: 12px; margin-top: 4px; flex: none; border-radius: var(--radius-xs); }
 
 /* ════════ Reduced motion: complete and static; state changes are instant (brief §4) ════════ */
-:root[data-motion="reduced"] :is(.la-wiz-seg > i, .la-mini-bars span, .la-preview-item, .la-review-edit, .st-wb-row .st-go, .lo-check, .lo-check-tick, .lo-task, .lo-task-title, .lo-vlist > .lo-vrow, .hb-check-name) {
+:root[data-motion="reduced"] :is(.la-wiz-seg > i, .la-mini-bars span, .la-preview-item, .la-review-edit, .lo-check, .lo-check-tick, .lo-task, .lo-task-title, .lo-vlist > .lo-vrow, .hb-check-name) {
   animation: none !important;
   transition-duration: 0ms !important;
 }

@@ -106,7 +106,9 @@ export function ritualFiring(answers: Record<string, unknown>, r: Ritual, now: n
   const steps = isObj(answers.rituals) ? answers.rituals : {};
   const v = steps[r.ritual];
   const a: Record<string, unknown> = isObj(v) ? v : {};
-  const rrule = typeof a.rrule === 'string' && a.rrule.trim() ? a.rrule : r.fallback.rrule;
+  // An empty rule is a ritual that is off (Rust makes no reminder without one).
+  if (typeof a.rrule === 'string' && !a.rrule.trim()) return null;
+  const rrule = typeof a.rrule === 'string' ? a.rrule : r.fallback.rrule;
   const time = typeof a.time === 'string' && /^\d{2}:\d{2}$/.test(a.time) ? a.time : r.fallback.time;
   // Local wall-clock time, as Rust reads the ritual's time in the Settings time zone (never UTC).
   const fireAt = r.firstDay ? localAt(r.firstDay, time) : nextRuleFiring(rrule, time, now);

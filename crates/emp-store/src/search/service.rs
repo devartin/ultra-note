@@ -24,7 +24,7 @@ use crate::model::{
 };
 use crate::repo::docs::load_doc;
 use crate::repo::pages::{PAGE_COLS, decode_page, page_row, to_meta};
-use crate::search::{EventDoc, LinkIndexAlias, SearchDoc, SearchIndex, parse_query};
+use crate::search::{EventDoc, LinkIndexAlias, SearchDoc, SearchIndex, parse_query_in};
 use crate::vault::{Session, StoreEvent};
 use crate::{Progress, Result, Store, StoreError};
 
@@ -83,8 +83,9 @@ fn apply(
 
 /// kv namespace of the index snapshot.
 const SNAPSHOT_NS: &str = "search.snapshot";
-/// Snapshot format version (a different one is ignored and rebuilt).
-const SNAPSHOT_VERSION: u32 = 1;
+/// Snapshot format version (a different one is ignored and rebuilt). 2: rows are found by their fields too. 3: numbers
+/// in every spelling, amounts, dates and linked rows of rows, and the links rows hold.
+const SNAPSHOT_VERSION: u32 = 3;
 /// Base64 characters per kv entry (kv values are at most 1 MiB).
 const SNAPSHOT_CHUNK: usize = 700_000;
 /// The chunk size in use ([`SNAPSHOT_CHUNK`]; tests lower it to get several chunks from a small index).
@@ -461,6 +462,18 @@ impl Store {
         limit: usize,
         req_id: u64,
     ) -> Result<SearchQueryResult> {
+        self.search_query_in(None, q, filters, limit, req_id)
+    }
+
+    /// `search_query` in one workspace: its pages and the rows of its databases, plus calendar events.
+    pub fn search_query_in(
+        &self,
+        workspace_id: Option<&str>,
+        q: &str,
+        filters: Option<&SearchFilters>,
+        limit: usize,
+        req_id: u64,
+    ) -> Result<SearchQueryResult> {
         if q.chars().count() > MAX_QUERY_CHARS {
             return Err(StoreError::invalid_field(
                 "q",
@@ -470,7 +483,11 @@ impl Store {
         let s = self.session()?;
         let started = Instant::now();
         let now = self.now();
-        let parsed = parse_query(q, filters, now);
+        let mut parsed = parse_query_in(q, filters, &self.date_ctx()?);
+        parsed.pages = match workspace_id {
+            Some(ws) => self.pages_of_workspace(ws)?,
+            None => None,
+        };
         let ready = s.index_state.lock().ready;
         if !ready {
             // Someone is searching: the deferred post-unlock jobs (the index build first) start now rather than
@@ -483,6 +500,21 @@ impl Store {
             hits,
             index_ready: ready,
             took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// The pages of a workspace (Trash included), or `None` when there is only one workspace to look in.
+    fn pages_of_workspace(&self, workspace_id: &str) -> Result<Option<HashSet<String>>> {
+        self.read(|c| {
+            let others: bool = c
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM workspaces WHERE id <> ?1)")?
+                .query_row([workspace_id], |r| r.get(0))?;
+            if !others {
+                return Ok(None);
+            }
+            let mut st = c.prepare_cached("SELECT id FROM pages WHERE workspace_id = ?1")?;
+            let ids = st.query_map([workspace_id], |r| r.get(0))?;
+            Ok(Some(ids.collect::<rusqlite::Result<_>>()?))
         })
     }
 

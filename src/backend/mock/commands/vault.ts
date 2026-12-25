@@ -107,7 +107,27 @@ function emitStatus(ctx: MockCtx) {
 export const handlers: MockHandlers = {
   vault_status: (_req, ctx) => statusOf(ctx),
 
+  vault_open_retry: (req, ctx) => {
+    if (ctx.options?.openError === 'KEY_UNAVAILABLE' && req.resetKey) ctx.options.openError = null;
+    return statusOf(ctx);
+  },
+
+  vault_open_options: (_req, ctx) => {
+    if (!ctx.options?.openError) throw new BackendError('UNSUPPORTED', 'This workspace is open');
+    const day = 86_400_000;
+    const now = ctx.clock.now();
+    return {
+      snapshots: [1, 2, 9].map((d) => ({ id: `${now - d * day}-v1`, at: now - d * day, bytes: 4_812_300 - d * 40_000, schemaVersion: 1, location: 'local' as const })),
+      vaults: [],
+    };
+  },
+
   vault_create: async (req, ctx) => {
+    if (ctx.options?.openError) {
+      if (!req.startNew) throw new BackendError('UNSUPPORTED', 'There is already a workspace on this computer, but it couldn’t be opened');
+      ctx.options.openError = null;
+      return { status: statusOf(ctx) };
+    }
     const v = vaultRecord(ctx);
     if (v.state !== 'uninitialized') throw new BackendError('INVALID', 'Ultranote is already set up');
     const autoLock = validateAutoLock(req.autoLock ?? DEFAULT_AUTOLOCK);

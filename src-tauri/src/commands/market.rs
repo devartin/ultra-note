@@ -656,6 +656,72 @@ pub fn quotes_cached_refreshing(r: &Arc<MarketRouter>, keys: &[String]) -> Vec<Q
     out
 }
 
+/// `quotes` with their prices in `currency`, the one a portfolio is kept in. A quote in another currency without a known
+/// rate is left out, so its holding counts at cost; missing and old rates are fetched in the background, which announces
+/// the quotes again.
+pub fn quotes_in(r: &Arc<MarketRouter>, quotes: Vec<Quote>, currency: &str) -> Vec<Quote> {
+    let mut waiting = Vec::new();
+    let out = quotes
+        .into_iter()
+        .filter_map(|q| {
+            let rate = r.cached_rate(&q.currency, currency);
+            if !rate.is_some_and(|(_, fresh)| fresh) {
+                waiting.push(q.symbol.clone());
+            }
+            Some(q.converted(rate?.0, currency))
+        })
+        .collect();
+    if !waiting.is_empty() && may_fetch_rates(currency) {
+        let (r2, cur) = (Arc::clone(r), currency.to_owned());
+        tauri::async_runtime::spawn(async move {
+            if fetch_rates(&r2, &cur).await {
+                note_quote_arrival(&waiting);
+            }
+        });
+    }
+    out
+}
+
+/// How long to wait before asking for the same rates again (offline, or a provider that is down).
+const RATES_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// Whether the latest rates of `currency` may be asked for now; asking counts.
+pub fn may_fetch_rates(currency: &str) -> bool {
+    static ASKED: LazyLock<Mutex<HashMap<String, std::time::Instant>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let now = std::time::Instant::now();
+    let mut m = ASKED.lock();
+    if m.get(currency)
+        .is_some_and(|at| now.duration_since(*at) < RATES_COOLDOWN)
+    {
+        return false;
+    }
+    m.insert(currency.to_owned(), now);
+    true
+}
+
+/// Brings the latest rates of `currency` into the router's cache, within the first-fetch deadline. Whether they came.
+pub async fn fetch_rates(r: &Arc<MarketRouter>, currency: &str) -> bool {
+    matches!(
+        tokio::time::timeout(FIRST_FETCH_DEADLINE, r.fx(currency, &[], None)).await,
+        Ok(Ok(_))
+    )
+}
+
+/// Waits for the rates `currencies` need to be counted in `currency`, when they are not here yet.
+pub async fn ensure_rates<'a>(
+    r: &Arc<MarketRouter>,
+    currencies: impl IntoIterator<Item = &'a str>,
+    currency: &str,
+) {
+    let missing = currencies
+        .into_iter()
+        .any(|c| r.cached_rate(c, currency).is_none());
+    if missing && may_fetch_rates(currency) {
+        fetch_rates(r, currency).await;
+    }
+}
+
 /// Uncached symbols being fetched right now, each with a channel that closes when that fetch ends (3d M3): a request
 /// for the same symbols meanwhile (a screen's fetch beside its live subscription's first push, a resubscribe after a
 /// tile mounted) waits for that fetch instead of sending another, still within its own deadline.

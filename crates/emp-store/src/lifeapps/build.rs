@@ -289,7 +289,7 @@ fn hash<T: Serialize>(v: &T) -> String {
 /// review #2). No manifest seeds a computed cell. A money cell counts by its amount only: its currency is its
 /// column's (no app makes a per-row currency column), and a tune-up to another currency moves the column and every
 /// cell in it at once, so it is no change of a row of the app's or of yours (r5-apps-currency).
-fn row_values_hash(values: &BTreeMap<String, CellValue>) -> String {
+pub(crate) fn row_values_hash(values: &BTreeMap<String, CellValue>) -> String {
     let own: BTreeMap<&String, std::borrow::Cow<'_, CellValue>> = values
         .iter()
         .filter(|(_, v)| !matches!(v, CellValue::Computed { .. }))
@@ -425,6 +425,16 @@ pub mod fp {
         BTreeMap::from([("values".to_owned(), row_values_hash(values))])
     }
 
+    /// The row fingerprint 0.3.0 stored: money cells counted with their currency.
+    #[must_use]
+    pub fn legacy_row(values: &BTreeMap<String, CellValue>) -> String {
+        let own: BTreeMap<&String, &CellValue> = values
+            .iter()
+            .filter(|(_, v)| !matches!(v, CellValue::Computed { .. }))
+            .collect();
+        hash(&own)
+    }
+
     /// Reminder fingerprint.
     #[must_use]
     pub fn reminder(text: &str, fire_at: i64) -> BTreeMap<String, String> {
@@ -541,7 +551,7 @@ fn add_months(d: NaiveDate, n: i64) -> Option<NaiveDate> {
 fn num_of(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().replace([',', '$', '€', '£'], "").parse().ok(),
+        Value::String(s) => crate::query::cells::parse_number(s),
         Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         _ => None,
     }

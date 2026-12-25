@@ -1,14 +1,21 @@
 /**
  * Capture grammar (PROGRAMME-v3 K4 "⌘K hub", Flow r2 §2.7). In ⌘K it is prefix-only: plain text without a prefix is
  * never parsed (it is a search). Home's capture field passes `{ plain: true }` (1.0 brief §2.6): there plain text is
- * a task (in Tasks when it is installed, else a to-do in today's note), taken as written (no date guessing). So an
+ * a task (in Tasks when it is installed, else a to-do in today's note), taken as written except for a clear date, time
+ * or repeat at its end ("call mum tomorrow at 5pm", "pay rent every month"), with the length, priority and #tags that
+ * stand there with it ("friday 3pm 45 min !high"), as the Tasks field reads it; `typed` then
+ * holds the sentence, and `{ dates: false }` reads it without the date ("Keep as text"). So an
  * ordinary sentence stays a task, plain mode only takes the prefixes nobody writes by accident: `t …` / `n …`,
  * `task: …` / `note: …` with a colon, an amount with its sign (`−12.50 coffee`), and `spent 12.50 …` only when the
  * Money app is installed (`{ money: true }`). "Note to self buy milk" is a task titled exactly that.
  * A prefix can still begin a page title ("Task list", "note to self"); as Flow r2 §2.7 specifies, ⌘K then shows the
  * capture row first and the page second, so the page is one ↓ away and typing without the prefix finds it directly.
  *
- *   t …  / task …        a task (parseNatural: dates, "every monday", "30 min", !high/med/low, #tag) → Tasks (a real
+ *   remind me to … / remind me tomorrow at 5 to …
+ *                        a task that also reminds (calendar/remindWords.ts), in ⌘K and in plain mode; every task typed
+ *                        with a clock time does
+ *   t …  / task …  / add task … / todo: …
+ *                        a task (parseNatural: dates, "every monday", "30 min", !high/med/low, #tag) → Tasks (a real
  *                        task: due date, repeat rule, estimate, priority; a #tag sets the Context, Area or List of
  *                        that name, and one that names none stays in the title), else a to-do in today's note
  *   n …  / note …        a paragraph appended to today's note
@@ -24,22 +31,26 @@
  */
 import { api } from "@/backend";
 import type { CellValue, DbSchema, Id, TipTapDoc, TipTapNode } from "@/backend/types";
+import { dayText } from "@/lib/dates";
 import { getFormatLocale } from "@/lib/format";
+import { matchName } from "@/lib/matchName";
 import { formatMoney } from "@/lib/money";
-import { describeRecurrence, parseNatural, type Priority, type Recurrence } from "@/lib/nlp";
+import { inEnglish } from "@/lib/localWords";
+import { describeRecurrence, parseNatural, repeatMode, toRrule, type Priority, type Recurrence } from "@/lib/nlp";
 import { selectBaseCurrency, useSettings } from "@/stores/settings";
 import { useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { dayAndTime } from "@/features/calendar/clock";
+import { readRemind, remindNote } from "@/features/calendar/remindWords";
 import { parseTypedDate, regionDayFirst } from "./dayFirst";
 
 export type Capture =
-  | { kind: "task"; title: string; due?: Date; hasTime: boolean; priority?: Priority; tags: string[]; recurrence?: Recurrence; minutes?: number }
+  | { kind: "task"; title: string; due?: Date; hasTime: boolean; priority?: Priority; tags: string[]; recurrence?: Recurrence; minutes?: number; /** "Remind me to …": the sentence asked for a reminder. */ remind?: true; /** Plain mode: the sentence a date was read out of. */ typed?: string }
   | { kind: "note"; text: string }
   | { kind: "money"; amount: string; payee: string; date: Date; category?: string }
   | { kind: "error"; target: "task" | "note" | "money"; message: string; text: string };
 
-const TASK = /^(?:t|task)\s+(.*)$/is;
+const TASK = /^(?:(?:t|task|add (?:a )?task(?!\s+(?:to|in) this project\b))\s+|(?:task|to-?do):\s*)(.*)$/is;
 const NOTE = /^(?:n|note)\s+(.*)$/is;
 /** Plain mode (Home): the one-letter prefixes, or the word with a colon ("Task list for Monday" stays a task). */
 const TASK_PLAIN = /^(?:t\s+|task:\s*)(.*)$/is;
@@ -62,7 +73,7 @@ export function regionDecimal(): "." | "," {
   }
 }
 
-export { regionDayFirst };
+export { matchName, regionDayFirst, toRrule };
 
 /**
  * A typed amount as a decimal string ("7,50" → "7.50", "1.234,5" → "1234.5"), or null. With both marks the last one is
@@ -127,29 +138,85 @@ function parseMoneyRest(sign: 1 | -1, rest: string, ref: Date, dayFirst?: boolea
   return { kind: "money", amount: signed, payee, date, category };
 }
 
+const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
+/**
+ * What makes a date in plain text unmistakable: a day by its name (the short ones only as the last word or before a
+ * time: "call bob mon"), a clock time, a day in numbers ("24.12.", "10/01/2027"), "in 3 weeks", a day of a month, "this weekend", "end of month", "every …".
+ */
+export const CLEAR_DATE = new RegExp(
+  String.raw`\b(?:today|tonight|tomorrow|next\s+(?:week|weekend|month|year)|this\s+weekend|end\s+of\s+(?:(?:the|this)\s+)?(?:month|week|year)|eom|every|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)(?=[\s.,;!?)]*$|\s+(?:at\s+)?\d)|in\s+(?:an?|\d+)\s+(?:min|hour|day|week|month|year)[a-z]*|\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|\d{4}-\d{2}-\d{2}|${MONTH}\s+\d{1,2}|\d{1,2}\s+${MONTH}|\d{1,2}[./]\d{1,2}[./](?:\d{4}|\d{2})|(?:daily|weekly|fortnightly|monthly|quarterly|yearly))\b|(?<![\d./])\d{1,2}(?:\.\d{1,2}\.|\/\d{1,2})(?=[\s,;!?)]*$|\s)`,
+  "i",
+);
+/** "Task list for Monday", "Write about Friday": the date belongs to the words, not to the task. */
+const DATE_OF_WORDS = /\b(?:for|about|of|the|a|an|my|this|that|with|to)\s+$/i;
+
+/**
+ * Plain text as a task: its clear date, time or repeat when the sentence ends with one, else exactly as typed. A
+ * length, a priority and #tags that stand with the date at the end are read too ("submit report friday 3pm 45 min
+ * !high"), as the Tasks field reads them.
+ */
+function plainTask(text: string, ref: Date, dayFirst: boolean): Capture {
+  const asTyped: Capture = { kind: "task", title: text, hasTime: false, tags: [] };
+  const r = parseNatural(text, ref, { dayFirst });
+  if (!r.start) return asTyped;
+  // The end of the sentence, as far back as nothing but recognised words stands there.
+  let from = text.length;
+  const tail: typeof r.spans = [];
+  for (const x of [...r.spans].reverse()) {
+    if (/[^\s.,;!?)]/.test(text.slice(x.index + x.length, from))) break;
+    from = x.index;
+    tail.unshift(x);
+  }
+  const when = tail.find((x) => x.kind === "date" || x.kind === "recurrence");
+  // Everything read about the day has to stand there: "Call mum tomorrow about the party" stays as typed.
+  if (!when || r.spans.some((x) => (x.kind === "date" || x.kind === "recurrence") && x.index < from)) return asTyped;
+  const title = text.slice(0, from).replace(/[\s,;:–—-]+$/, "");
+  if (!title || DATE_OF_WORDS.test(text.slice(0, when.index)) || !CLEAR_DATE.test(inEnglish(text.slice(from))?.text ?? text.slice(from))) return asTyped;
+  // What was said about it earlier in the sentence stays in the title.
+  const said = parseNatural(`x ${text.slice(from)}`, ref, { dayFirst });
+  return {
+    ...asTyped,
+    title,
+    due: r.start,
+    hasTime: r.hasTime,
+    tags: said.tags,
+    ...(said.priority ? { priority: said.priority } : {}),
+    ...(r.recurrence ? { recurrence: r.recurrence } : {}),
+    ...(said.durationMinutes ? { minutes: said.durationMinutes } : {}),
+    typed: text,
+  };
+}
+
 /**
  * The capture a query asks for, or null when it has no capture prefix. With `plain`, text without a prefix is a
- * task titled exactly as typed, and only unmistakable prefixes count (see the header); `money` says the Money app is
- * installed, which is what makes "spent 12.50 lunch" an expense there.
+ * task titled as typed (with a clear date at its end read, unless `dates` is false), and only unmistakable prefixes
+ * count (see the header); `money` says the Money app is installed, which is what makes "spent 12.50 lunch" an expense
+ * there.
  */
-export function parseCapture(input: string, ref: Date = new Date(), opts: { plain?: boolean; money?: boolean; dayFirst?: boolean } = {}): Capture | null {
+export function parseCapture(input: string, ref: Date = new Date(), opts: { plain?: boolean; money?: boolean; dayFirst?: boolean; dates?: boolean } = {}): Capture | null {
   const s = input.replace(/^\s+/, "");
+  // "Keep as text" keeps those words too.
+  const asked = opts.dates === false ? null : readRemind(s, ref);
   let m = (opts.plain ? TASK_PLAIN : TASK).exec(s);
-  if (m) {
-    const body = m[1].trim();
-    if (!body) return { kind: "error", target: "task", message: "Type the task after t", text: body };
+  if (m || asked !== null) {
+    const body = (asked ?? m?.[1] ?? "").trim();
+    if (!body) return { kind: "error", target: "task", message: "Type your task", text: body };
     const r = parseNatural(body, ref, { dayFirst: opts.dayFirst ?? regionDayFirst() });
     const title = r.title.trim();
-    if (!title) return { kind: "error", target: "task", message: "Type the task after t", text: body };
+    if (!title) return { kind: "error", target: "task", message: "Type your task", text: body };
     const c: Capture = { kind: "task", title, due: r.start, hasTime: r.hasTime, priority: r.priority, tags: r.tags };
     if (r.recurrence) c.recurrence = r.recurrence;
     if (r.durationMinutes) c.minutes = r.durationMinutes;
+    if (asked !== null) {
+      c.remind = true;
+      if (r.start && opts.plain) c.typed = s.trim();
+    }
     return c;
   }
   m = (opts.plain ? NOTE_PLAIN : NOTE).exec(s);
   if (m) {
     const text = m[1].trim();
-    return text ? { kind: "note", text } : { kind: "error", target: "note", message: "Type the note after n", text };
+    return text ? { kind: "note", text } : { kind: "error", target: "note", message: "Type your note", text };
   }
   m = opts.plain && !opts.money ? null : SPENT.exec(s);
   if (m) return parseMoneyRest(-1, m[1], ref, opts.dayFirst);
@@ -161,7 +228,8 @@ export function parseCapture(input: string, ref: Date = new Date(), opts: { plai
   }
   if (opts.plain) {
     const title = s.trim();
-    if (title) return { kind: "task", title, hasTime: false, tags: [] };
+    if (!title) return null;
+    return opts.dates === false ? { kind: "task", title, hasTime: false, tags: [] } : plainTask(title, ref, opts.dayFirst ?? regionDayFirst());
   }
   return null;
 }
@@ -184,7 +252,7 @@ function dayIso(d: Date): string {
 
 /** "Wed, Dec 1", with the year when it is not this year's ("Wed, Dec 1, 2027"), so a date is never a year off unseen. */
 export const shortDay = (d: Date, now: Date = new Date()) =>
-  d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" as const } : {}) });
+  dayText(d, { weekday: "short", month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" as const } : {}) });
 
 function instance(appId: string) {
   return useWorkspace.getState().lifeapps.find((i) => i.appId === appId && !i.detached);
@@ -210,16 +278,6 @@ function prop(s: DbSchema, role: string) {
 function option(s: DbSchema, role: string, key: string, name: string = key): Id | null {
   const opts = (prop(s, role)?.config.options as { id: Id; name: string }[] | undefined) ?? [];
   return (opts.find((o) => o.id === key) ?? opts.find((o) => o.name.toLowerCase() === name.toLowerCase()))?.id ?? null;
-}
-
-const RRULE_DAY: Record<string, string> = { MO: "MO", TU: "TU", WE: "WE", TH: "TH", FR: "FR", SA: "SA", SU: "SU" };
-
-/** An RFC 5545 rule for a parsed repeat ("every friday" → `FREQ=WEEKLY;BYDAY=FR`). */
-export function toRrule(r: Recurrence): string {
-  const parts = [`FREQ=${r.freq.toUpperCase()}`];
-  if (r.interval > 1) parts.push(`INTERVAL=${r.interval}`);
-  if (r.byDay?.length) parts.push(`BYDAY=${r.byDay.map((d) => RRULE_DAY[d]).join(",")}`);
-  return parts.join(";");
 }
 
 const text = (v: string): CellValue => ({ t: "text", v: v ? [{ text: v }] : [] });
@@ -333,24 +391,6 @@ async function removeBlock(at: { pageId: Id; blockId: string; blank: TipTapNode 
 
 // ── #tags on tasks and #categories on money
 
-const norm = (v: string) => v.toLowerCase().replace(/^[@#]/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-
-/**
- * The item a typed `#tag` names: the same name, else the one name that starts with it, else the one with a word that
- * starts with it ("#dining" → "Dining out", "#home" → "@home"). Null when nothing (or more than one) matches.
- */
-export function matchName<T extends { name: string }>(items: readonly T[], tag: string): T | null {
-  const t = norm(tag);
-  if (!t) return null;
-  const tiers: ((n: string) => boolean)[] = [(n) => n === t, (n) => n.startsWith(t), (n) => n.split(" ").some((w) => w.startsWith(t))];
-  for (const test of tiers) {
-    const hits = items.filter((i) => test(norm(i.name)));
-    if (hits.length === 1) return hits[0];
-    if (hits.length > 1) return null;
-  }
-  return null;
-}
-
 /** What a task's #tags can name in Tasks: its contexts, areas and lists. */
 export interface TaskTags {
   contexts: { id: Id; name: string }[];
@@ -427,15 +467,36 @@ export function describeTag(hit: TagHit | null, tag: string): string {
   return hit ? `${TAG_KIND[hit.kind]} ${hit.name}` : `#${tag} in the title`;
 }
 
+/** Sets the reminder a typed task asked for; null when it has none (or it could not be set: the task is there anyway). */
+async function remindTyped(target: { kind: "row" | "block"; id: Id; blockId?: string; title: string }, c: Extract<Capture, { kind: "task" }>): Promise<Id | null> {
+  return (await import("@/features/calendar/reminders")).remindTyped(target, { start: c.due, hasTime: c.hasTime, remind: c.remind });
+}
+
+/** "Fri, Dec 25 · 5:00 PM, reminds you": a new task's day, for the confirmation. */
+function taskWhen(c: Extract<Capture, { kind: "task" }>, reminds: boolean): string {
+  const day = c.due ? (c.hasTime ? dayAndTime(shortDay(c.due), c.due) : shortDay(c.due)) : "";
+  const note = reminds || !c.due ? remindNote({ start: c.due, hasTime: c.hasTime, remind: c.remind }) : null;
+  return [day, note].filter(Boolean).join(", ");
+}
+
 async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: "row"; id: Id } | { t: "page"; id: Id; blockId?: string }) => void): Promise<Committed> {
   const lifeos = instance("life-os");
   const s = lifeos ? await dbWithRole(lifeos.id, "task.status") : null;
   if (!s) {
     // Without the Tasks app a task is an unchecked to-do in today's note, with its date written out (and its #tags kept).
     const named = [c.title, ...c.tags.map((t) => `#${t}`)].join(" ");
-    const label = c.due ? `${named} (${shortDay(c.due)}${c.recurrence ? `, ${describeRecurrence(c.recurrence).toLowerCase()}` : ""})` : named;
+    const label = c.due ? `${named} (${shortDay(c.due)}${c.recurrence ? `, ${describeRecurrence(c.recurrence).replace(/^./, (x) => x.toLowerCase())}` : ""})` : named;
     const at = await appendToTodayNote({ type: "todoItem", attrs: { checked: false }, content: [{ type: "text", text: label }] });
-    return { title: "Added to today’s note", detail: c.due ? shortDay(c.due) : undefined, view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }), undo: () => removeBlock(at) };
+    const reminder = await remindTyped({ kind: "block", id: at.pageId, blockId: at.blockId, title: named }, c);
+    return {
+      title: "Added to today’s note",
+      detail: taskWhen(c, reminder !== null) || undefined,
+      view: () => view({ t: "page", id: at.pageId, blockId: at.blockId }),
+      undo: async () => {
+        await removeBlock(at);
+        if (reminder) await api.reminder.delete({ id: reminder }).catch(() => undefined);
+      },
+    };
   }
   const values: Record<Id, CellValue> = {};
   // #tags set the Context, Area or List they name; one that names none stays in the title, so nothing typed is lost.
@@ -460,7 +521,8 @@ async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: 
     if (p && h) values[p.id] = { t: "relation", v: [h.id] };
   }
   const status = prop(s, "task.status");
-  const st = c.due ? option(s, "task.status", "next", "Next") : option(s, "task.status", "inbox", "Inbox");
+  // A task with a day is scheduled, as Tasks' own field files it; without one it waits in the Inbox.
+  const st = c.due ? (option(s, "task.status", "scheduled", "Scheduled") ?? option(s, "task.status", "next", "Next")) : option(s, "task.status", "inbox", "Inbox");
   if (status && st) values[status.id] = { t: status.type === "select" ? "select" : "status", v: st };
   const due = prop(s, "task.due");
   if (due && c.due) values[due.id] = { t: "date", v: c.hasTime ? { start: c.due.toISOString(), time: true } : { start: dayIso(c.due), time: false } };
@@ -478,9 +540,11 @@ async function commitTask(c: Extract<Capture, { kind: "task" }>, view: (r: { t: 
   const est = prop(s, "task.estimate");
   if (est && c.minutes) values[est.id] = { t: "number", v: c.minutes };
   const rec = prop(s, "task.recurrence");
-  if (rec && c.recurrence) values[rec.id] = { t: "recurrence", v: { rrule: toRrule(c.recurrence), dtstart: dayIso(c.due ?? new Date()), mode: "schedule" } };
+  if (rec && c.recurrence) values[rec.id] = { t: "recurrence", v: { rrule: toRrule(c.recurrence), dtstart: dayIso(c.due ?? new Date()), mode: repeatMode(c.recurrence) } };
   const row = await api.db.rowCreate({ databaseId: s.database.id, values });
-  const detail = [c.due ? shortDay(c.due) : "", ...hits.map((h) => describeTag(h, h.name))].filter(Boolean).join(" · ");
+  // Undo puts the task in the Trash, where its reminder waits with it.
+  const reminder = await remindTyped({ kind: "row", id: row.id, title: c.title }, c);
+  const detail = [taskWhen(c, reminder !== null), ...hits.map((h) => describeTag(h, h.name))].filter(Boolean).join(" · ");
   return {
     title: "Added to Tasks",
     detail: detail || undefined,
@@ -500,7 +564,8 @@ export interface MoneyTarget {
   instanceId: Id;
   txns: DbSchema;
   accounts: { id: Id; name: string }[];
-  categories: { id: Id; name: string }[];
+  /** `group`: the name of its budget group ("Income", "Everyday"). */
+  categories: { id: Id; name: string; group?: string }[];
   /** The currency Money keeps its amounts in: the one chosen in its setup (the amount column's), else the vault's. */
   currency: string;
 }
@@ -542,10 +607,13 @@ async function readMoneyTarget(): Promise<MoneyTarget | null> {
       const v = r.values[accts.database.primaryPropId];
       return { id: r.id, name: v && v.t === "text" ? v.v.map((x) => x.text).join("") || "Account" : "Account" };
     });
+  const group = cats ? prop(cats, "cat.group") : undefined;
+  const groups = new Map(((group?.config.options as { id: Id; name: string }[] | undefined) ?? []).map((o) => [o.id, o.name] as const));
   const categories = cats
     ? (await rowsOf(cats)).map((r) => {
         const v = r.values[cats.database.primaryPropId];
-        return { id: r.id, name: v && v.t === "text" ? v.v.map((x) => x.text).join("") : "" };
+        const g = group ? r.values[group.id] : undefined;
+        return { id: r.id, name: v && v.t === "text" ? v.v.map((x) => x.text).join("") : "", group: g?.t === "select" && g.v ? groups.get(g.v) : undefined };
       })
     : [];
   return { instanceId: money.id, txns, accounts, categories, currency: amountCurrency(txns) };
@@ -579,7 +647,8 @@ async function commitMoney(c: Extract<Capture, { kind: "money" }>, accountId: Id
   if (r["txn.cleared"] && cleared) values[r["txn.cleared"]] = { t: "status", v: cleared };
   const source = option(s, "txn.source", "manual", "Manual");
   if (r["txn.source"] && source) values[r["txn.source"]] = { t: "select", v: source };
-  if (r["txn.reviewed"]) values[r["txn.reviewed"]] = { t: "check", v: false };
+  // With its category chosen by the person who wrote it down there is nothing left to look at.
+  if (r["txn.reviewed"]) values[r["txn.reviewed"]] = { t: "check", v: !!cat };
   const row = await api.db.rowCreate({ databaseId: s.database.id, values });
   void api.kv.set({ ...LAST_ACCOUNT, value: acct.id }).catch(() => undefined);
   return {
@@ -615,6 +684,8 @@ export function describeCapture(
     const meta: string[] = [];
     if (c.due) meta.push(c.hasTime ? dayAndTime(shortDay(c.due), c.due) : shortDay(c.due));
     if (c.recurrence) meta.push(describeRecurrence(c.recurrence));
+    const note = remindNote({ start: c.due, hasTime: c.hasTime, remind: c.remind });
+    if (note) meta.push(note);
     if (c.minutes) meta.push(`${c.minutes} min`);
     if (c.priority) meta.push(`!${c.priority}`);
     // With Tasks' contexts, areas and lists loaded: what each tag will set (or that it stays in the title).

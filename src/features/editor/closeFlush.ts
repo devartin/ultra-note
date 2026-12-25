@@ -11,9 +11,9 @@
  * - its id is kept in sessionStorage (which survives the reload), and the next page removes any id still there before
  *   it registers its own.
  */
-import { flushAll } from '@/app/boot';
+import { flushAll } from '@/stores/flush';
 import { listen } from '@/backend';
-import { isTauri } from '@/lib/platform';
+import { isMac, isTauri } from '@/lib/platform';
 
 const CLOSE_EVENT = 'tauri://close-requested';
 const STALE_KEY = 'emp.closeFlush.listenerIds';
@@ -39,7 +39,8 @@ function writeIds(ids: number[]): void {
 }
 
 export function installCloseFlush(): void {
-  if (installed || !isTauri) return;
+  // On a Mac the window only hides (lib.rs `hide_window`): the page lives on and saves as it loses the focus.
+  if (installed || !isTauri || isMac) return;
   installed = true;
   void (async () => {
     try {

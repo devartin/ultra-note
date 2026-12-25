@@ -4,6 +4,7 @@
  */
 import { Extension } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
+import { closeHistory } from '@tiptap/pm/history';
 import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { revealPos } from '../lib/blocks';
@@ -117,7 +118,7 @@ export function replaceCurrent(view: EditorView, replacement: string): void {
   const s = getFind(view.state);
   const m = s.matches[s.index];
   if (!m) return;
-  const tr = view.state.tr;
+  const tr = closeHistory(view.state.tr);
   if (replacement) tr.insertText(replacement, m.from, m.to);
   else tr.delete(m.from, m.to);
   view.dispatch(tr);
@@ -128,7 +129,8 @@ export function replaceCurrent(view: EditorView, replacement: string): void {
 export function replaceAll(view: EditorView, replacement: string): number {
   const s = getFind(view.state);
   if (!s.matches.length) return 0;
-  const tr = view.state.tr;
+  // An undo step of its own: it must not take the words typed just before with it.
+  const tr = closeHistory(view.state.tr);
   for (const m of [...s.matches].reverse()) {
     if (replacement) tr.insertText(replacement, m.from, m.to);
     else tr.delete(m.from, m.to);

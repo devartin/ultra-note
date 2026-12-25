@@ -343,7 +343,7 @@ export default async function run({ shots }) {
     await sleep(600);
     const root = await s.exec(`return [...document.querySelectorAll('.emp-slash-item, [role=option]')].map(e=>e.querySelector('.emp-slash-title')?.innerText.trim()||e.innerText.split('\\n')[0].trim())`);
     check(root.length > 10 && root.length <= 32, `the "/" menu lists ${root.length} items`);
-    for (const want of ['Text', 'Heading 1', 'To-do list', 'Table', 'Board', 'Image', 'Spreadsheet']) check(root.includes(want), `the "/" menu lacks “${want}” (${root.join(', ')})`);
+    for (const want of ['Text', 'Heading 1', 'To-do list', 'Table', 'Simple table', 'Board', 'Image', 'Spreadsheet']) check(root.includes(want), `the "/" menu lacks “${want}” (${root.join(', ')})`);
     for (const jargon of ['Linked view of database', 'Database full page', 'Life app…', '5 columns', 'KPI']) check(!root.includes(jargon), `the "/" menu still shows “${jargon}”`);
     await typeText(s, 'db');
     await sleep(500);
@@ -643,7 +643,7 @@ export default async function run({ shots }) {
     const when = await cellText('When');
     check(/\d{2}:\d{2}/.test(when ?? '') && !/[AP]M/.test(when ?? ''), `a date-time cell ignores the 24-hour clock: “${when}”`);
     const tools = await s.exec(`return [...document.querySelectorAll('.edb-toolbar .edb-tool')].map(b=>b.innerText.trim()).filter(Boolean)`);
-    for (const t of ['Filter', 'Sort', 'Group', 'Properties']) check(tools.includes(t), `the database toolbar has no “${t}” label (${tools.join(', ')})`);
+    for (const t of ['Search or filter', 'View']) check(tools.includes(t), `the database toolbar has no “${t}” label (${tools.join(', ')})`);
     await dbl('Notes');
     await typeText(s, 'hello');
     await s.keys(KEY.escape);
@@ -937,12 +937,12 @@ export default async function run({ shots }) {
         check(!!head, 'the Due column header is not on screen');
         if (head) await clickAt(head);
         await waitFor(() => s.exec(`return !!document.querySelector('.edb-prop-menu')`), 4000, 'the Due property menu');
-        const typeItem = await centre(`return [...document.querySelectorAll('.edb-prop-menu .emp-menu-item')].find(b=>b.innerText.trim().startsWith('Type'))`);
+        const typeItem = await centre(`return document.querySelector('.edb-prop-menu .edb-type-key')`);
         if (typeItem) await clickAt(typeItem);
         await waitFor(() => s.exec(`return !!document.querySelector('.edb-type-list')`), 4000, 'the Change type list');
         await sleep(400);
         const offered = await s.exec(`return [...document.querySelectorAll('.edb-type-list .emp-menu-item')].map(b=>b.innerText.replace(/\\s+/g,' ').trim())`);
-        const want = ['Number', 'Money', 'Select keeps values', 'Multi-select keeps values', 'Status keeps values', 'Date', 'Checkbox', 'URL', 'Email', 'Phone', 'Rating', 'Progress', 'Ticker'];
+        const want = ['Number', 'Money', 'Select keeps values', 'Tags keeps values', 'Status keeps values', 'Date', 'Checkbox', 'Web link', 'Email', 'Phone', 'Rating', 'Progress', 'Stock price'];
         check(JSON.stringify(offered) === JSON.stringify(want), `a Text column offers ${JSON.stringify(offered)} (want ${JSON.stringify(want)})`);
         await u.shot('7a-change-type-list');
         const date = await centre(`return [...document.querySelectorAll('.edb-type-list .emp-menu-item')].find(b=>b.innerText.trim()==='Date')`);
@@ -997,7 +997,7 @@ export default async function run({ shots }) {
         await waitFor(() => s.exec(`return !!document.querySelector('.edb-prop-menu')`), 4000, 'the Attachments property menu');
         await sleep(400);
         const row = await s.exec(
-          `const b=[...document.querySelectorAll('.edb-prop-menu .emp-menu-item')].find(x=>x.innerText.trim().startsWith('Type'));const n=b&&document.getElementById(b.getAttribute('aria-describedby')||'');if(!n)return {disabled:b?.disabled??null,note:null};const r=n.getBoundingClientRect();const top=document.elementFromPoint(r.left+8,r.top+r.height/2);return {disabled:b.disabled,note:n.innerText.trim(),onTop:!!top&&n.contains(top)}`,
+          `const b=document.querySelector('.edb-prop-menu .edb-type-key');const n=b&&document.getElementById(b.getAttribute('aria-describedby')||'');if(!n)return {disabled:b?.disabled??null,note:null};const r=n.getBoundingClientRect();const top=document.elementFromPoint(r.left+8,r.top+r.height/2);return {disabled:b.disabled,note:n.innerText.trim(),onTop:!!top&&n.contains(top)}`,
         );
         check(row.disabled === true && row.note === 'This type can’t change. Add a new property to use another one.' && row.onTop, `a Files & media column's Type row: ${JSON.stringify(row)}`);
         await u.shot('7a-type-fixed-note');
@@ -1217,16 +1217,16 @@ export default async function run({ shots }) {
       const trip = snippets.find((t) => /Trip with/.test(t)) ?? '';
       check(/→/.test(trip) && (trip.match(/2031/g) ?? []).length === 2 && /every day/.test(trip), `a date range in a backlink reads “${trip}” (want both ends in words)`);
 
-      // "/table": one default view shows as an icon tab, not "Table  Table" (walk-plain#17)
+      // "/table": the one default view shows no tab, not "Table  Table" (walk-plain#17)
       const tables = (await invoke(s, 'page_create', { workspaceId: ws, parentId: null, kind: 'doc', title: 'Tables' })).meta;
       await openDoc(tables.id);
       await caretEnd(s);
       await typeText(s, '/table');
       await sleep(700);
       await s.keys(KEY.enter);
-      await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .edb-tab')`), 8000, 'the inline table').catch((e) => problems.push(e.message));
+      await waitFor(() => s.exec(`return !!document.querySelector('.emp-page .edb-table')`), 8000, 'the inline table').catch((e) => problems.push(e.message));
       const tabs = await s.exec(`return [...document.querySelectorAll('.emp-page .edb-tab')].map(e=>({t:e.innerText.trim(),a:e.getAttribute('aria-label')}))`);
-      check(tabs.length === 1 && tabs[0].t === '' && tabs[0].a === 'Table view', `"/table" view tabs: ${JSON.stringify(tabs)}`);
+      check(tabs.length === 0, `"/table" shows tabs for its only view: ${JSON.stringify(tabs)}`);
 
       // Charts from a spreadsheet: the picker names it, the range is its used range, the caption names its data, on
       // any of its sheets (walk-plain#12)
@@ -1697,7 +1697,7 @@ export default async function run({ shots }) {
       for (const [typed, close, want] of [['bk', 'enter', 'BK'], ['tk', 'escape', 'TK']]) {
         await mouse('.edb-table [role=columnheader]', 'ID');
         await sleep(600);
-        await mouse('button, [role=menuitem]', 'Edit property');
+        await mouse('.edb-prop-menu button', 'Settings');
         await sleep(600);
         await mouse('input[aria-label="Prefix"]');
         await s.chord([KEY.ctrl], 'a');
@@ -1728,7 +1728,10 @@ export default async function run({ shots }) {
       for (const type of ['Text', 'Formula']) {
         await mouse('.edb-th-add');
         await sleep(600);
-        await mouse('button', type);
+        // Formula is one of the "14 more types": typing finds it.
+        await typeText(s, type);
+        await sleep(200);
+        await mouse('.edb-type-list button', type);
         await sleep(800);
         check(/edb-input/.test(await active(s)), `a new ${type} property focuses ${await active(s)}, not its name`);
         await typeText(s, `My ${type.toLowerCase()}`);
@@ -1881,8 +1884,10 @@ export default async function run({ shots }) {
         const mdKinds = kindsOf((await invoke(s, 'page_get', { id: mdPage.id })).doc);
         await openDoc(mdPage.id);
         await sleep(800);
-        await mouse('button[aria-label="Export"]');
+        await mouse('button[aria-label="Page options"]');
         await sleep(600);
+        await mouse('[role=menuitem]', 'Export');
+        await sleep(400);
         await mouse('[role=menuitem]', 'Markdown');
         const mdFile = join(mdDir, 'Markdown round trip.md');
         await answerDialog(pid, /save|export/i, mdFile);
@@ -2086,8 +2091,10 @@ export default async function run({ shots }) {
         for (const b of r3Want) if (b.text === 'Gone [mention]') b.text = 'Gone Linked page';
         await openDoc(r3Page.id);
         await sleep(800);
-        await mouse('button[aria-label="Export"]');
+        await mouse('button[aria-label="Page options"]');
         await sleep(600);
+        await mouse('[role=menuitem]', 'Export');
+        await sleep(400);
         await mouse('[role=menuitem]', 'Markdown');
         const r3File = join(mdDir, 'Round three.md');
         await answerDialog(pid, /save|export/i, r3File);

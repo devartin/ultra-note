@@ -2,6 +2,7 @@
 import { DEFAULT_BOOT, readBootPrefs } from '@/lib/bootPrefs';
 import type { DeviceSettings, VaultSettings } from '../../types';
 import type { MockCtx } from '../ctx';
+import type { TableRules } from '@/features/databases/engine/tableImport';
 
 export function defaultDeviceSettings(): DeviceSettings {
   // Seed theme/accent/motion/density/textSize from the boot cache so a reload never flips the appearance.
@@ -86,6 +87,18 @@ export function patchVaultSettings(ctx: MockCtx, patch: Partial<VaultSettings>):
   };
   ctx.db.setMeta('settings.vault', next);
   return next;
+}
+
+/** How a table's text is read in this workspace, before its columns are looked at (Rust `Store::table_rules`). */
+export function mockTableRules(ctx: MockCtx): TableRules {
+  const v = vaultSettings(ctx);
+  let decimalComma = false;
+  try {
+    decimalComma = new Intl.NumberFormat(v.locale || 'en-US').formatToParts(1.5).find((p) => p.type === 'decimal')?.value === ',';
+  } catch {
+    // an unknown locale: a decimal point
+  }
+  return { dayFirst: mockDayFirst(ctx), decimalComma, tz: v.timezone, currency: (v.baseCurrency || 'USD').toUpperCase() };
 }
 
 /** Whether "3/12/2026" is day first (3 December), as Rust's `VaultSettings::day_first`: the date format setting when

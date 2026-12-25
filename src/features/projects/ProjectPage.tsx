@@ -1,16 +1,19 @@
 /**
  * Project view (brief §2.2): a `page` route whose meta has `flags.project`. The page's own header (icon and title,
- * editable as on any document) comes first, then a short line of what is inside, then **Contents** grouped as
- * Documents, Spreadsheets, Databases and Apps (icon, title, last edited; a click opens), with an **Add** menu, and
- * below them the project's notes in the normal editor. An empty project shows one sentence and the four add buttons.
+ * editable as on any document) comes first, then **Contents**: what is inside in a few words, an **Add** key, and one list
+ * (icon, title, last edited; a click opens). Documents, then spreadsheets, databases and apps; only a long list gets a
+ * head for each kind. Below them the project's notes in the normal editor. An empty project shows one sentence and the four add buttons.
+ *
+ * With the Tasks app, a project has tasks of its own (ProjectTasks.tsx): they stand first, once there is one.
  *
  * The notes are the ordinary `PageView`; the contents render through a portal into a slot placed between the page
  * header and the editor column, so the title, icon, cover, history and autosave stay exactly the document's.
  */
-import { AppWindow, Database, Ellipsis, FileText, FolderInput, Plus, Sheet } from "lucide-react";
+import { AppWindow, CircleCheck, Database, Ellipsis, FileText, FolderInput, Plus, Sheet } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
+import { entry, Waiting } from "@/app/entry";
 import { navigate, type AppRoute } from "@/app/router";
 import { preloadRoute } from "@/app/routes";
 import type { Id, PageMeta } from "@/backend/types";
@@ -19,7 +22,8 @@ import { PageIcon } from "@/features/shell/PageIcon";
 import { PageMenuItems, pageActions, routeForPage, type PageAction } from "@/features/shell/PageMenu";
 import { hubActions } from "@/features/shell/Sidebar/hubActions";
 import { lifeAppIdentity } from "@/features/shell/Sidebar/lifeAppIdentity";
-import { formatRelative } from "@/lib/dates";
+import { useLifeOsLists } from "@/features/lifeapps/views";
+import { dayText, formatRelative } from "@/lib/dates";
 import { appIndexOf, isProject, isTreeVisible, useTree, type AppHub } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
@@ -27,6 +31,8 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/ui/Me
 import { createInProject } from "./actions";
 import { loadAppCatalog } from "./catalog";
 import { openAddApp, openMoveHere } from "./dialogs";
+import { ensureList, followName, linkOf } from "./projectList";
+import { onProjectRequest } from "./request";
 import { CONTENT_GROUPS, contentsSummary, type ContentGroup } from "./summary";
 import "./projects.css";
 
@@ -94,8 +100,46 @@ function useContentsSlot(hostRef: RefObject<HTMLDivElement | null>, pageId: Id):
   return slot;
 }
 
-type Group = ContentGroup;
-const GROUPS = CONTENT_GROUPS;
+type Group = Exclude<ContentGroup, "tasks">;
+const GROUPS = CONTENT_GROUPS.filter((g): g is typeof g & { id: Group } => g.id !== "tasks");
+/** The rows and the field of the Tasks app come with their own chunk, only where a project has tasks. */
+const Tasks = entry(() => import("./ProjectTasks"));
+
+/** A project's tasks: its list in the Tasks app, which is made with the first of them. */
+function useProjectTasks(projectId: Id, title: string) {
+  const app = useWorkspace((s) => s.lifeapps.find((i) => i.appId === "life-os" && !i.detached));
+  const { lists, refresh } = useLifeOsLists(app?.id);
+  const [link, setLink] = useState<Awaited<ReturnType<typeof linkOf>>>(null);
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    setLink(null);
+    setAdding(false);
+    let live = true;
+    if (app) void linkOf(projectId).then((l) => live && setLink(l));
+    return () => {
+      live = false;
+    };
+  }, [projectId, app?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => onProjectRequest(projectId, () => setAdding(true)), [projectId]);
+  const list = (link && lists?.find((l) => l.id === link.listId)) ?? null;
+  const appId = app?.id;
+  useEffect(() => {
+    if (!appId || !link || !list) return;
+    // Typing a title saves it letter by letter: the list follows once it rests.
+    const t = window.setTimeout(() => void followName(appId, projectId, title, link, list).then((l) => l !== link && setLink(l)).catch(() => undefined), 1_000);
+    return () => window.clearTimeout(t);
+  }, [appId, projectId, title, link, list]);
+  const ensure = async (): Promise<Id> => {
+    if (!appId) throw new Error("Add the Tasks app first");
+    const id = await ensureList(appId, projectId, title, lists ?? []);
+    setLink(await linkOf(projectId));
+    refresh();
+    return id;
+  };
+  return { appId, lists, list, ensure, adding, setAdding, shown: !!appId && (adding || !!list?.total) };
+}
+/** From this many things inside, each kind stands under a head of its own; fewer read better as one list. */
+const LONG = 9;
 
 interface Item {
   meta: PageMeta;
@@ -128,20 +172,29 @@ function ProjectContents({ projectId }: { projectId: Id }) {
     }
     return out;
   }, [kids, apps]);
+  const tasks = useProjectTasks(projectId, project?.title ?? "");
   if (!project || !isProject(project)) return null;
-  const counts = { documents: groups.documents.length, sheets: groups.sheets.length, databases: groups.databases.length, apps: groups.apps.length };
-  const summary = contentsSummary(counts);
-  const empty = !summary;
+  const counts = { tasks: tasks.list ? tasks.list.total - tasks.list.done : 0, documents: groups.documents.length, sheets: groups.sheets.length, databases: groups.databases.length, apps: groups.apps.length };
+  const deadline = tasks.list?.deadline && tasks.list.done < tasks.list.total ? `due ${dayText(`${tasks.list.deadline}T12:00:00`, { month: "short", day: "numeric", ...(tasks.list.deadline.slice(0, 4) !== String(new Date().getFullYear()) ? { year: "numeric" as const } : {}) })}` : "";
+  const summary = [contentsSummary(counts), deadline].filter(Boolean).join(" · ");
+  const empty = !summary && !tasks.shown;
+  const addTask = tasks.appId ? () => tasks.setAdding(true) : undefined;
+  const heads = kids.length >= LONG;
 
   return (
     <section className="emp-project-contents" aria-label="Contents" data-empty={empty ? "" : undefined}>
       {empty ? (
         <div className="emp-project-empty">
-          <p>Nothing in this project yet. Add a document, a spreadsheet, a database or an app to keep the work together.</p>
+          <p>Nothing in this project yet. Add a document, {addTask ? "a task, " : ""}a spreadsheet, a database or an app to keep the work together.</p>
           <div className="emp-project-empty-actions">
             <Button size="sm" variant="secondary" icon={FileText} onClick={() => void createInProject(projectId, "doc")}>
               New document
             </Button>
+            {addTask ? (
+              <Button size="sm" variant="secondary" icon={CircleCheck} onClick={addTask}>
+                Add a task
+              </Button>
+            ) : null}
             <Button size="sm" variant="secondary" icon={Sheet} onClick={() => void createInProject(projectId, "sheet")}>
               New spreadsheet
             </Button>
@@ -163,14 +216,19 @@ function ProjectContents({ projectId }: { projectId: Id }) {
             <span className="emp-project-summary" data-testid="project-summary">
               {summary}
             </span>
-            <AddMenu projectId={projectId} />
+            <AddMenu projectId={projectId} onTask={addTask} />
           </div>
+          {tasks.shown && tasks.appId ? (
+            <Waiting.Provider value={null}>
+              <Tasks.C instanceId={tasks.appId} title={project.title} lists={tasks.lists} list={tasks.list} ensure={tasks.ensure} adding={tasks.adding} onAdd={() => tasks.setAdding(true)} heads={heads} />
+            </Waiting.Provider>
+          ) : null}
           {GROUPS.map((g) =>
             groups[g.id].length ? (
-              <div key={g.id} className="emp-project-group" data-group={g.id}>
-                <h3>
+              <div key={g.id} className="emp-project-group" data-group={g.id} data-head={heads ? "" : undefined}>
+                <h3 className={heads ? undefined : "sr-only"}>
                   {g.title}
-                  <span className="count">{groups[g.id].length}</span>
+                  {heads ? <span className="count">{groups[g.id].length}</span> : null}
                 </h3>
                 <ul>
                   {groups[g.id].map((item) => (
@@ -187,15 +245,25 @@ function ProjectContents({ projectId }: { projectId: Id }) {
   );
 }
 
-function AddMenu({ projectId }: { projectId: Id }) {
+function AddMenu({ projectId, onTask }: { projectId: Id; onTask?: () => void }) {
+  /** "Task" gives the caret to the field: the closing menu must not hand the focus back to its button. */
+  const [toField, setToField] = useState(false);
   return (
-    <Menu>
+    <Menu onOpenChange={(open) => open && setToField(false)}>
       <MenuTrigger asChild>
-        <Button size="sm" variant="ghost" icon={Plus} className="emp-project-add">
+        <Button size="sm" variant="secondary" icon={Plus} className="emp-project-add">
           Add
         </Button>
       </MenuTrigger>
-      <MenuContent align="end" width={240}>
+      <MenuContent align="end" width={272} noReturnFocus={toField}>
+        {onTask ? (
+          <MenuItem icon={CircleCheck} onSelect={() => {
+            setToField(true);
+            window.setTimeout(onTask, 60);
+          }}>
+            Task
+          </MenuItem>
+        ) : null}
         <MenuItem icon={FileText} onSelect={() => void createInProject(projectId, "doc")}>
           New document
         </MenuItem>
@@ -228,7 +296,7 @@ function ContentRow({ item }: { item: Item }) {
   return (
     <li className="emp-project-row" data-id={meta.id} data-menu-open={menuOpen ? "" : undefined}>
       <button type="button" className="emp-project-open" onClick={() => navigate(route)} onPointerEnter={() => preloadRoute(route)}>
-        <span className="glyph">{Glyph ? <Glyph aria-hidden /> : <PageIcon icon={meta.icon} kind={meta.kind} project={isProject(meta)} size={16} />}</span>
+        <span className="glyph">{Glyph ? <Glyph aria-hidden /> : <PageIcon page={meta} size={16} />}</span>
         <span className="title">{title}</span>
         {hub ? null : <span className="edited">Edited {formatRelative(Math.min(meta.updatedAt, Date.now()))}</span>}
       </button>

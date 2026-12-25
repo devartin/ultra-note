@@ -2,11 +2,13 @@
  * Data-level sheet operations used by the mock backend: structural edits (insert / delete rows and columns with
  * reference rewriting across the workbook), fill series, paste, sort, merge and TSV clipboard text.
  */
-import type { CondFormatRule, Rect } from '@/backend/types';
+import type { CondFormatRule, Rect, SheetList } from '@/backend/types';
 import { cellKey, keyCol, keyRow, MAX_COLS, MAX_ROWS, rectContains, rectsIntersect, splitSheetRef } from './addr';
 import { parseLiteral, type Calc, type CellRec, type SheetData, type WorkbookData } from './calc';
-import { isDateFormat } from './numfmt';
-import { adjustFormula, adjustSpan, isFormula, shiftFormula, type StructuralEdit } from './refs';
+import { inRuns, movedCell, movedRect, type CellMove } from './moves';
+import { moveLists } from './lists';
+import { adjustFormula, adjustSpan, isFormula, moveFormula, shiftFormula, type StructuralEdit } from './refs';
+import { monthsApart, seriesOf, type SeriesAt } from './series';
 import { compare, type Scalar } from './values';
 
 export interface CellEdit {
@@ -57,6 +59,18 @@ export function applyStructural(wb: WorkbookData, sheets: SheetData[], target: S
   }
   if (axis === 'rows') target.rowHeights = nextSizes;
   else target.colWidths = nextSizes;
+  // Styles of whole rows / columns move with them.
+  const styles = axis === 'rows' ? target.rowStyles : target.colStyles;
+  if (styles) {
+    const next = Object.fromEntries(
+      Object.entries(styles).flatMap(([k, v]) => {
+        const span = adjustSpan(Number(k), Number(k), at, count, max);
+        return span ? [[String(span[0]), v]] : [];
+      }),
+    );
+    if (axis === 'rows') target.rowStyles = next;
+    else target.colStyles = next;
+  }
   // Merges and conditional formats.
   const adjustRect = (rect: Rect): Rect | null => {
     const span = axis === 'rows' ? adjustSpan(rect.r0, rect.r1, at, count, MAX_ROWS) : adjustSpan(rect.c0, rect.c1, at, count, MAX_COLS);
@@ -93,115 +107,43 @@ export function applyStructural(wb: WorkbookData, sheets: SheetData[], target: S
 
 // ───────────────────────────────────────────────────────────────────────────── fill
 
-const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const DAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const LISTS = [MONTHS_SHORT, MONTHS_LONG, DAYS_SHORT, DAYS_LONG];
+/** Whether a row is hidden by the filter. */
+export type Hidden = (r: number) => boolean;
+export const NONE_HIDDEN: Hidden = () => false;
 
-function listIndex(s: string): { list: string[]; i: number; upper: boolean; lower: boolean } | null {
-  for (const list of LISTS) {
-    const i = list.findIndex((x) => x.toLowerCase() === s.toLowerCase());
-    if (i >= 0) return { list, i, upper: s === s.toUpperCase() && s.length > 1, lower: s === s.toLowerCase() };
-  }
-  return null;
-}
+const span = (a: number, b: number): number[] => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
-function caseLike(word: string, like: { upper: boolean; lower: boolean }): string {
-  return like.upper ? word.toUpperCase() : like.lower ? word.toLowerCase() : word;
-}
-
-type SeriesFn = (k: number) => string;
-
-/** Builds the generator for one line of source inputs (k = 1 is the first cell after the source). */
-function seriesFor(inputs: string[], dateLike: boolean, mode: 'series' | 'copy'): SeriesFn | null {
-  if (mode === 'copy' || inputs.some((s) => isFormula(s) || s === '')) return null;
-  const vals = inputs.map((s) => parseLiteral(s));
-  if (vals.every((v) => typeof v === 'number')) {
-    const nums = vals as number[];
-    if (nums.length === 1) {
-      if (!dateLike) return null;
-      return (k) => String(nums[0] + k);
-    }
-    // Least-squares linear trend, as Excel's fill does for 2+ numbers.
-    const n = nums.length;
-    const mx = (n - 1) / 2;
-    const my = nums.reduce((s, x) => s + x, 0) / n;
-    let sxy = 0;
-    let sxx = 0;
-    nums.forEach((y, x) => {
-      sxy += (x - mx) * (y - my);
-      sxx += (x - mx) ** 2;
-    });
-    const slope = sxx ? sxy / sxx : 0;
-    const icept = my - slope * mx;
-    const round = (x: number) => String(Number.parseFloat(x.toPrecision(15)));
-    return (k) => round(icept + slope * (n - 1 + k));
-  }
-  if (inputs.length >= 1 && vals.every((v) => typeof v === 'string')) {
-    const lis = inputs.map(listIndex);
-    if (lis.every((x) => x && x.list === lis[0]!.list)) {
-      const first = lis[0]!;
-      const step = lis.length > 1 ? (lis[1]!.i - first.i + first.list.length) % first.list.length || 1 : 1;
-      const last = lis[lis.length - 1]!;
-      return (k) => caseLike(first.list[(((last.i + step * k) % first.list.length) + first.list.length) % first.list.length], first);
-    }
-    const nm = inputs.map((s) => /^(.*?)(\d+)(\D*)$/.exec(s));
-    if (nm.every((m) => m && m[1] === nm[0]![1] && m[3] === nm[0]![3])) {
-      const nums = nm.map((m) => Number(m![2]));
-      const step = nums.length > 1 ? nums[nums.length - 1] - nums[nums.length - 2] : 1;
-      const width = nm[0]![2].startsWith('0') ? nm[0]![2].length : 0;
-      return (k) => `${nm[0]![1]}${String(nums[nums.length - 1] + step * k).padStart(width, '0')}${nm[0]![3]}`;
-    }
-  }
-  return null;
-}
-
-/** Fill handle / ⌘D / ⌘R: extends `source` over `target` (which contains it). */
-export function fillEdits(calc: Calc, sheetId: string, source: Rect, target: Rect, mode: 'series' | 'copy'): CellEdit[] {
+/** Fill handle / ⌘D / ⌘R: extends `source` over `target` (which contains it). Rows a filter hides are neither read nor
+ *  written, and a series counts the rows that show (Rust `Workbook::fill`). */
+export function fillEdits(calc: Calc, sheetId: string, source: Rect, target: Rect, mode: 'series' | 'copy', hidden: Hidden = NONE_HIDDEN): CellEdit[] {
+  const vertical = target.c0 >= source.c0 && target.c1 <= source.c1 && (target.r1 > source.r1 || target.r0 < source.r0);
+  const shown = span(Math.min(source.r0, target.r0), Math.max(source.r1, target.r1)).filter((r) => !hidden(r));
+  const srcRows = span(source.r0, source.r1).filter((r) => !hidden(r));
+  if (!srcRows.length) return [];
+  const at = new Map(shown.map((r, i) => [r, i]));
+  const origin = at.get(srcRows[0])!;
+  const mod = (n: number, m: number) => ((n % m) + m) % m;
+  const width = source.c1 - source.c0 + 1;
+  const line = (cells: [number, number][]): SeriesAt | null => {
+    if (mode === 'copy') return null;
+    const [r, c] = cells[cells.length - 1];
+    return seriesOf(cells.map(([rr, cc]) => calc.input(sheetId, rr, cc)), monthsApart(calc.style(calc.styleAt(sheetId, r, c)).numFmt));
+  };
+  const lines = vertical ? span(source.c0, source.c1).map((c) => line(srcRows.map((r) => [r, c]))) : srcRows.map((r) => line(span(source.c0, source.c1).map((c) => [r, c])));
   const edits: CellEdit[] = [];
-  const down = target.r1 > source.r1;
-  const up = target.r0 < source.r0;
-  const right = target.c1 > source.c1;
-  const left = target.c0 < source.c0;
-  const vertical = down || up;
-  const style = (r: number, c: number) => calc.styleAt(sheetId, r, c);
-  const input = (r: number, c: number) => calc.input(sheetId, r, c);
-  if (vertical) {
-    const h = source.r1 - source.r0 + 1;
-    for (let c = source.c0; c <= source.c1; c++) {
-      const col = Array.from({ length: h }, (_, i) => input(source.r0 + i, c));
-      const dateLike = isDateFormat(calc.style(style(source.r1, c)).numFmt);
-      const gen = seriesFor(up ? [...col].reverse() : col, dateLike, mode);
-      const rows: number[] = [];
-      if (down) for (let r = source.r1 + 1; r <= target.r1; r++) rows.push(r);
-      if (up) for (let r = source.r0 - 1; r >= target.r0; r--) rows.push(r);
-      rows.forEach((r, i) => {
-        const k = i + 1;
-        const srcR = up ? source.r1 - ((k - 1) % h) : source.r0 + ((k - 1) % h);
-        const src = input(srcR, c);
-        const st = style(srcR, c);
-        const value = gen ? gen(k) : isFormula(src) ? shiftFormula(src, r - srcR, 0) : src;
-        edits.push({ r, c, input: value || null, style: st });
-      });
-    }
-  } else if (right || left) {
-    const w = source.c1 - source.c0 + 1;
-    for (let r = source.r0; r <= source.r1; r++) {
-      const row = Array.from({ length: w }, (_, i) => input(r, source.c0 + i));
-      const dateLike = isDateFormat(calc.style(style(r, source.c1)).numFmt);
-      const gen = seriesFor(left ? [...row].reverse() : row, dateLike, mode);
-      const cols: number[] = [];
-      if (right) for (let c = source.c1 + 1; c <= target.c1; c++) cols.push(c);
-      if (left) for (let c = source.c0 - 1; c >= target.c0; c--) cols.push(c);
-      cols.forEach((c, i) => {
-        const k = i + 1;
-        const srcC = left ? source.c1 - ((k - 1) % w) : source.c0 + ((k - 1) % w);
-        const src = input(r, srcC);
-        const st = style(r, srcC);
-        const value = gen ? gen(k) : isFormula(src) ? shiftFormula(src, 0, c - srcC) : src;
-        edits.push({ r, c, input: value || null, style: st });
-      });
+  for (const r of shown) {
+    if (r < target.r0 || r > target.r1) continue;
+    const down = at.get(r)! - origin;
+    const rowAt = mod(down, srcRows.length);
+    const sr = srcRows[rowAt];
+    for (let c = target.c0; c <= target.c1; c++) {
+      if (rectContains(source, r, c)) continue;
+      const right = c - source.c0;
+      const sc = source.c0 + mod(right, width);
+      const src = calc.input(sheetId, sr, sc);
+      const next = src === '' ? null : (vertical ? lines[sc - source.c0] : lines[rowAt])?.(vertical ? down : right);
+      const input = next ?? (isFormula(src) ? shiftFormula(src, r - sr, c - sc) : src);
+      edits.push({ r, c, input: input || null, style: calc.styleAt(sheetId, sr, sc) });
     }
   }
   return edits;
@@ -272,13 +214,14 @@ export interface ClipPayload {
   workbookId: string;
   sheetId: string;
   rect: Rect;
-  cells: { r: number; c: number; i: string; s: number; d: string }[];
+  /** `r` counts from `rect.r0` past the rows a filter hid; `from` is the cell's own row. */
+  cells: { r: number; c: number; i: string; s: number; d: string; from?: number }[];
   merges: Rect[];
+  lists?: SheetList[];
 }
 
 /** Paste edits for an internal clip (formulas shift relative to the destination). */
 export function pasteClipEdits(clip: ClipPayload, at: { row: number; col: number }, mode: 'all' | 'values' | 'formats' | 'formulas', calc: Calc, sheetId: string): CellEdit[] {
-  const dr = at.row - clip.rect.r0;
   const dc = at.col - clip.rect.c0;
   const h = clip.rect.r1 - clip.rect.r0 + 1;
   const w = clip.rect.c1 - clip.rect.c0 + 1;
@@ -296,7 +239,7 @@ export function pasteClipEdits(clip: ClipPayload, at: { row: number; col: number
         continue;
       }
       let input = src?.i ?? '';
-      if (isFormula(input)) input = mode === 'values' ? valueInput(src!.d) : shiftFormula(input, dr, dc);
+      if (isFormula(input)) input = mode === 'values' ? valueInput(src!.d) : shiftFormula(input, tr - (src!.from ?? src!.r), dc);
       edits.push({ r: tr, c: tc, input: input || null, style: mode === 'all' ? src?.s ?? 0 : curStyle });
     }
   return edits;
@@ -320,6 +263,53 @@ export function pasteTextEdits(rows: string[][], at: { row: number; col: number 
     }),
   );
   return edits;
+}
+
+/** Cut and paste: the cells move with their formulas as they are, the source is left empty, and every formula, name,
+ *  merge and chart that read them follows (Rust `Workbook::move_range`). Returns each sheet's edits. */
+export function moveEdits(calc: Calc, wb: WorkbookData, from: SheetData, to: SheetData, mv: CellMove): Map<SheetData, CellEdit[]> {
+  const out = new Map<SheetData, CellEdit[]>();
+  const push = (s: SheetData, e: CellEdit) => {
+    const list = out.get(s);
+    if (list) list.push(e);
+    else out.set(s, [e]);
+  };
+  const src: CellEdit[] = [];
+  const landed: CellEdit[] = [];
+  const written = new Set<number>();
+  for (const v of calc.inputs(from.id)) {
+    const p = movedCell(mv, v.r, v.c);
+    if (!p) continue;
+    if (p.r >= MAX_ROWS || p.c >= MAX_COLS) throw new RangeError('the cells don’t fit there');
+    src.push({ r: v.r, c: v.c, input: null, style: 0 });
+    landed.push({ r: p.r, c: p.c, input: moveFormula(v.input, from.name, to.name, mv) || null, style: v.style });
+    written.add(cellKey(p.r, p.c));
+  }
+  const ext = calc.extent(from.id);
+  const last = { r: Math.max(mv.src.r0, Math.min(mv.src.r1, ext.r)), c: Math.max(mv.src.c0, Math.min(mv.src.c1, ext.c)) };
+  let height = 0;
+  for (let r = mv.src.r0; r <= last.r; r++) if (!inRuns(mv.hidden, r)) height++;
+  if (!height) return out;
+  const land: Rect = { r0: mv.at.row, c0: mv.at.col, r1: mv.at.row + height - 1, c1: mv.at.col + last.c - mv.src.c0 };
+  const leaves = (s: SheetData, r: number, c: number) => s === from && movedCell(mv, r, c) !== null;
+  for (const e of src) push(from, e);
+  for (const v of [...calc.inputs(to.id)]) if (rectContains(land, v.r, v.c) && !leaves(to, v.r, v.c) && !written.has(cellKey(v.r, v.c))) push(to, { r: v.r, c: v.c, input: null, style: 0 });
+  // Formulas elsewhere that read the moved cells.
+  for (const s of calc.sheetList()) {
+    for (const v of [...calc.inputs(s.id)]) {
+      if (!isFormula(v.input) || leaves(s, v.r, v.c) || (s === to && rectContains(land, v.r, v.c))) continue;
+      const next = moveFormula(v.input, s.name, s.name, mv);
+      if (next !== v.input) push(s, { r: v.r, c: v.c, input: next, style: v.style });
+    }
+  }
+  for (const e of landed) push(to, e);
+  wb.namedRanges = wb.namedRanges.map((n) => ({ ...n, ref: moveFormula(`=${n.ref.replace(/^=/, '')}`, from.name, from.name, mv).slice(1) }));
+  const goes = from.merges.filter((m) => movedRect(mv, m));
+  const moved = goes.map((m) => movedRect(mv, m)!);
+  if (from !== to) from.merges = from.merges.filter((m) => !goes.includes(m));
+  if (from.lists?.length || to.lists?.length) moveLists(from, to, mv, land);
+  to.merges = [...to.merges.filter((m) => !(from === to && goes.includes(m)) && !rectsIntersect(m, land)), ...moved];
+  return out;
 }
 
 // ───────────────────────────────────────────────────────────────────────────── sort

@@ -14,6 +14,9 @@
 //!   `WM_WTSSESSION_CHANGE` with `WTS_SESSION_LOCK` / `WTS_CONSOLE_DISCONNECT` / `WTS_REMOTE_DISCONNECT`, on a
 //!   message-only window with its own thread.
 //!
+//! * **iPhone**: none of these. [`crate::lifecycle`] hears that the phone was locked and reports it here; there is no
+//!   "sleep" (iOS freezes the app whenever it leaves the screen).
+//!
 //! The FFI lives in [`crate::platform`]; this module only sees safe callbacks. On macOS and Windows the callbacks
 //! hand the signal to one worker thread (the lock sequence never runs on the main thread). A sleep signal delivered
 //! on a dedicated OS thread ([`Delivery::MayBlock`](crate::platform::Delivery)) waits for the lock, bounded by

@@ -6,7 +6,7 @@ use url::Url;
 
 use super::provider::{MarketProvider, ProviderMeta};
 use super::symbols::stooq_symbol;
-use super::{Bar, Capability, Freshness, MarketState, Quote, Symbol, date_to_millis, pct};
+use super::{Bar, Capability, Freshness, MarketState, Quote, Symbol, pct, session};
 use crate::error::{IntegrationError, Result};
 use crate::netguard::{BodyCap, ConnectorId, Expect, NetGuard, NetRequest};
 
@@ -132,7 +132,12 @@ pub fn quote_from_bars(symbol: &Symbol, bars: &[Bar], currency: &str) -> Result<
         volume: Some(last.volume),
         currency: currency.to_string(),
         market_state: MarketState::Closed,
-        as_of: date_to_millis(last.date),
+        // The price is from that day's close, not from midnight before it opened.
+        as_of: if symbol.is_us() {
+            session::us_close_millis(last.date)
+        } else {
+            session::noon_millis(last.date)
+        },
         source: "stooq".into(),
         freshness: Freshness::Eod,
         delayed_min: 0,
@@ -243,6 +248,10 @@ mod tests {
         assert!((q.change - 2.9).abs() < 1e-9);
         assert_eq!(q.freshness, Freshness::Eod);
         assert_eq!(q.prev_close, Some(228.0));
+        // 16:00 in New York on the 23rd; a London listing reads as the 23rd wherever it is read.
+        assert_eq!(q.as_of, 1_795_467_600_000);
+        let lse = quote_from_bars(&Symbol::parse("VOD:XLON").unwrap(), &bars, "GBX").unwrap();
+        assert_eq!(lse.as_of, 1_795_435_200_000);
     }
 
     #[test]

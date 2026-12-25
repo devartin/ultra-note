@@ -121,7 +121,7 @@ pub fn resolve_snippet(snippet: &str, mut title: impl FnMut(&str) -> String) -> 
     out
 }
 
-fn snippet_around(text: &str, char_pos: usize, char_len: usize) -> String {
+pub(crate) fn snippet_around(text: &str, char_pos: usize, char_len: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     let start = char_pos.saturating_sub(SNIPPET_CONTEXT);
     let end = (char_pos + char_len + SNIPPET_CONTEXT).min(chars.len());
@@ -150,6 +150,12 @@ fn inline_with_links(
     for c in node.children() {
         let pos = text.chars().count();
         match c.kind.as_str() {
+            "mention" if c.attr_str("kind") == Some("row") => {
+                super::walk::push_inline_text(c, text);
+                if let Some(id) = c.attr_str("rowId") {
+                    links.push((id.to_owned(), pos, text.chars().count() - pos));
+                }
+            }
             "mention" if c.attr_str("kind") == Some("page") || c.attr_str("pageId").is_some() => {
                 let before = text.chars().count();
                 match (c.attr_str("label"), c.attr_str("pageId")) {

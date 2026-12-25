@@ -19,16 +19,21 @@ pub struct ExpectedDoc {
 }
 
 /// Builds the checklist. `answers` are tags such as `income:employment`, `event:bought_home`, `hsa`.
-/// A rule's `when` may list alternatives separated by `|`. Documents appear once, in pack order.
+/// A rule's `when` may list alternatives separated by `|`; `unless`, written the same way, switches it off. Documents
+/// appear once, in pack order.
 pub fn expected_documents(pack: &TaxPack, answers: &[String]) -> Vec<ExpectedDoc> {
     let mut out: Vec<ExpectedDoc> = Vec::new();
-    for rule in &pack.documents {
-        let Some(hit) = rule
-            .when
-            .split('|')
+    let hit = |tags: &str| {
+        tags.split('|')
             .map(str::trim)
             .find(|alt| answers.iter().any(|a| a == alt))
-        else {
+            .map(str::to_owned)
+    };
+    for rule in &pack.documents {
+        if rule.unless.as_deref().and_then(hit).is_some() {
+            continue;
+        }
+        let Some(because) = hit(&rule.when) else {
             continue;
         };
         for doc in &rule.docs {
@@ -40,7 +45,7 @@ pub fn expected_documents(pack: &TaxPack, answers: &[String]) -> Vec<ExpectedDoc
             });
             out.push(ExpectedDoc {
                 doc: doc.clone(),
-                because: hit.to_string(),
+                because: because.clone(),
                 expected_by,
             });
         }
@@ -72,21 +77,33 @@ mod tests {
         .collect();
         let docs = expected_documents(&us, &answers);
         let names: Vec<&str> = docs.iter().map(|d| d.doc.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "W-2",
-                "1099-B",
-                "Consolidated 1099",
-                "1098",
-                "1099-SA",
-                "5498-SA"
-            ]
-        );
+        assert_eq!(names, ["W-2", "1099-B", "1098", "1099-SA", "5498-SA"]);
         assert_eq!(docs[0].expected_by.unwrap().to_string(), "2027-01-31");
         assert_eq!(docs[1].because, "income:crypto");
         assert!(is_late(&docs[0], false, "2027-02-15".parse().unwrap()));
         assert!(!is_late(&docs[0], false, "2027-02-14".parse().unwrap()));
         assert!(!is_late(&docs[0], true, "2027-06-01".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_broker_sends_one_form() {
+        let us = builtin("us-federal-2026").unwrap();
+        let names = |tags: &[&str]| -> Vec<String> {
+            let answers: Vec<String> = tags.iter().map(|s| (*s).to_owned()).collect();
+            expected_documents(&us, &answers)
+                .into_iter()
+                .map(|d| d.doc)
+                .collect()
+        };
+        assert_eq!(
+            names(&["income:brokerage", "income:dividends"]),
+            ["Consolidated 1099"]
+        );
+        // Dividends without a broker; an exchange's form beside the broker's.
+        assert_eq!(names(&["income:dividends"]), ["1099-DIV"]);
+        assert_eq!(
+            names(&["income:brokerage", "income:crypto", "income:dividends"]),
+            ["Consolidated 1099", "1099-B"]
+        );
     }
 }

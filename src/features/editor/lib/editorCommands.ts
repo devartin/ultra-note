@@ -4,7 +4,7 @@
  */
 import type { Editor } from '@tiptap/core';
 import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
-import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
 import { api } from '@/backend';
 import type { DateValue, Id, Layout, TipTapDoc, TipTapNode } from '@/backend/types';
 import { navigate } from '@/app/router';
@@ -22,8 +22,11 @@ import {
   targetAttrs,
   turnInto,
   type BlockInfo,
+  placeAsset,
 } from './blocks';
+import { moveDateReminders } from './dateReminders';
 import { editorContext } from './context';
+import { starterProperties, starterView } from './databaseStarters';
 import { rememberPage } from './pageInfo';
 import { normaliseDocJson } from './normalize';
 import { openSheetRange } from './sheetRangeOverlay';
@@ -51,6 +54,22 @@ export function insertAtom(editor: Editor, name: string, attrs: Record<string, u
   const pos = insertBlock(editor.state, dispatchOf(editor), type.create(attrs), { replaceEmpty: true, focus });
   editor.view.focus();
   return pos;
+}
+
+/**
+ * A photo or file was chosen for the empty block at `pos`: show it and go on writing under it. The file window takes
+ * the focus with it, so without this the next words went nowhere. Someone who is writing elsewhere by then stays there.
+ */
+export function fillAsset(editor: Editor, pos: number, attrs: Record<string, unknown>): void {
+  const { state, view } = editor;
+  const sel = state.selection;
+  const at = document.activeElement;
+  const block = view.nodeDOM(pos);
+  const elsewhere = view.hasFocus() ? !(sel instanceof NodeSelection && sel.from === pos) : !!at && at !== document.body && !(block instanceof HTMLElement && block.contains(at));
+  const tr = placeAsset(state, pos, attrs, !elsewhere);
+  if (!tr) return;
+  view.dispatch(tr);
+  if (!elsewhere) view.focus();
 }
 
 export function insertTable(editor: Editor, rows = 3, cols = 3): void {
@@ -100,9 +119,36 @@ export async function createSubPage(editor: Editor, opts: { title?: string; open
   }
 }
 
-export function insertPageMention(editor: Editor, pageId: Id): void {
-  const node = editor.schema.nodes.mention.create({ kind: 'page', pageId, date: null, reminderId: null });
+export function insertRowMention(editor: Editor, rowId: Id, title: string): void {
+  const node = editor.schema.nodes.mention.create({ kind: 'row', rowId, label: title || 'Untitled' });
   editor.chain().focus().insertContent([node.toJSON(), { type: 'text', text: ' ' }]).run();
+}
+
+/** `at`: one heading of the page. */
+export function insertPageMention(editor: Editor, pageId: Id, at?: { blockId: string; text: string }): void {
+  const node = editor.schema.nodes.mention.create({ kind: 'page', pageId, date: null, reminderId: null, ...(at ? { blockId: at.blockId, heading: at.text } : {}) });
+  editor.chain().focus().insertContent([node.toJSON(), { type: 'text', text: ' ' }]).run();
+}
+
+/** A template's blocks at the caret, as one step: in place of an empty line, else under the block the caret is in. */
+export async function insertTemplate(editor: Editor, templateId: string): Promise<void> {
+  try {
+    const { doc } = await api.template.get({ templateId });
+    if (editor.isDestroyed || !editor.isEditable) return;
+    const blocks = (doc.content[0]?.content ?? []).map((n) => editor.schema.nodeFromJSON(n));
+    if (!blocks.length) return void notify.info('That template is empty');
+    const { state } = editor;
+    const info = currentBlock(state);
+    const tr = state.tr;
+    const at = !info ? 1 : isEmptyParagraph(info) && !info.group ? info.pos : info.end;
+    if (info && at === info.pos) tr.replaceWith(info.pos, info.end, blocks);
+    else tr.insert(at, blocks);
+    tr.setSelection(Selection.near(tr.doc.resolve(at + 1)));
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.view.focus();
+  } catch (e) {
+    notify.fromError(e, 'Couldn’t insert the template');
+  }
 }
 
 export function insertDateMention(editor: Editor, date: DateValue): void {
@@ -129,7 +175,7 @@ export async function insertDatabase(editor: Editor, layout: Layout, opts: { ful
     // An inline database is named after its layout ("Board", "Board 2" …) so pickers and search can tell this page's
     // databases apart (ED-N07); a full-page database starts untitled with its title focused.
     const title = opts.fullPage ? '' : uniqueChildTitle(ctx.parentPageId, LAYOUT_TITLES[layout]);
-    const res = await api.db.create({ workspaceId: ctx.workspaceId, parentId: ctx.parentPageId, title, inline: !opts.fullPage });
+    const res = await api.db.create({ workspaceId: ctx.workspaceId, parentId: ctx.parentPageId, title, inline: !opts.fullPage, properties: starterProperties(layout) });
     useTree.getState().upsert([res.page]);
     rememberPage(res.page);
     if (opts.fullPage) {
@@ -141,7 +187,7 @@ export async function insertDatabase(editor: Editor, layout: Layout, opts: { ful
     if (layout !== 'table') {
       const name = LAYOUT_TITLES[layout];
       if (viewId) {
-        const v = await api.db.viewUpdate({ id: viewId, patch: { layout, name } }).catch(() => null);
+        const v = await api.db.viewUpdate({ id: viewId, patch: { layout, name, ...starterView(layout, res.schema) } }).catch(() => null);
         viewId = v?.id ?? viewId;
       } else {
         const v = await api.db.viewCreate({ databaseId: res.schema.database.id, name, layout });
@@ -185,7 +231,8 @@ export function insertExistingSpreadsheet(editor: Editor, workbookId: Id): void 
 /** Move blocks to the end of another page (block menu "Move to…"). */
 export async function moveBlocksToPage(editor: Editor, blocks: BlockInfo[], targetId: Id): Promise<void> {
   if (!blocks.length) return;
-  const json = blocks.map((b) => cloneWithNewIds(b.node).toJSON() as TipTapNode);
+  const copies = blocks.map((b) => cloneWithNewIds(b.node));
+  const json = copies.map((n) => n.toJSON() as TipTapNode);
   try {
     const target = await api.page.get({ id: targetId });
     const doc = normaliseDocJson(target.doc);
@@ -211,6 +258,7 @@ export async function moveBlocksToPage(editor: Editor, blocks: BlockInfo[], targ
         if (moved) tree.upsert([moved]);
       }
     }
+    await moveDateReminders(editor, copies, targetId);
     deleteBlocks(editor.state, dispatchOf(editor), blocks);
     const title = target.meta.title || 'Untitled';
     notify.success(`Moved to ${title}`, { action: { label: 'Open', onClick: () => navigate({ t: 'page', id: targetId }) } });

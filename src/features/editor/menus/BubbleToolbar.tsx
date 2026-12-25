@@ -1,6 +1,6 @@
 /**
- * Bubble toolbar (§5.11): 36px tall, padding 4, radius 10, elev-2, 8px above the selection, shown once the selection
- * has rested for 150ms. Order: Turn into ▾, B, I, U, S, code, link, colour ▾, ⋯. State comes from `useEditorState`
+ * Selection bar (§5.11, calm plan C9): 8px above the selection, shown once the selection has rested for 150ms. Seven keys:
+ * text type, bold, italic, underline, link, colour, and "…" with the rest (lit while one of them is on). State comes from `useEditorState`
  * with a narrow selector so typing doesn't re-render it.
  */
 import type { Editor } from '@tiptap/core';
@@ -112,8 +112,10 @@ export function BubbleToolbar({ editor }: { editor: Editor }) {
       const a = editor.view.coordsAtPos(from);
       const b = editor.view.coordsAtPos(to, -1);
       const top = Math.min(a.top, b.top);
-      const left = a.top === b.top ? Math.min(a.left, b.left) : editor.view.dom.getBoundingClientRect().left + 24;
-      const right = a.top === b.top ? Math.max(a.right, b.right) : Math.max(a.right, b.right);
+      // Over several lines it stands in the middle of the text column, never half over the sidebar.
+      const column = a.top === b.top ? null : editor.view.dom.getBoundingClientRect();
+      const left = column ? column.left : Math.min(a.left, b.left);
+      const right = column ? column.right : Math.max(a.right, b.right);
       return { x: left, y: top, width: Math.max(1, right - left), height: Math.max(a.bottom, b.bottom) - top };
     } catch {
       return null;
@@ -163,12 +165,6 @@ export function BubbleToolbar({ editor }: { editor: Editor }) {
       <Btn label="Underline" shortcut="mod+u" active={s?.underline} onClick={() => chain().toggleUnderline().run()}>
         <Underline size={15} />
       </Btn>
-      <Btn label="Strikethrough" shortcut="mod+shift+s" active={s?.strike} onClick={() => chain().toggleStrike().run()}>
-        <Strikethrough size={15} />
-      </Btn>
-      <Btn label="Code" shortcut="mod+e" active={s?.code} onClick={() => chain().toggleCode().run()}>
-        <Code size={15} />
-      </Btn>
       <Btn label={s?.link ? 'Edit link' : 'Link'} shortcut="mod+k" active={s?.link} onClick={() => openLinkPopover(editor)}>
         <Link2 size={15} />
       </Btn>
@@ -196,11 +192,17 @@ export function BubbleToolbar({ editor }: { editor: Editor }) {
       <span className="emp-bubble-sep" />
       <Menu onOpenChange={setMenuOpen} modal={false}>
         <MenuTrigger asChild>
-          <button type="button" className="emp-bubble-btn slab slab-ghost" aria-label="More" onMouseDown={(e) => e.preventDefault()}>
+          <button type="button" className="emp-bubble-btn slab slab-ghost" aria-label="More" data-active={s?.strike || s?.code ? '' : undefined} onMouseDown={(e) => e.preventDefault()}>
             <MoreHorizontal size={15} />
           </button>
         </MenuTrigger>
         <MenuContent side="bottom" align="end" width={230} noReturnFocus>
+          <MenuItem icon={Strikethrough} shortcut="mod+shift+s" trailing={s?.strike ? <span className="emp-menu-check">✓</span> : undefined} onSelect={() => chain().toggleStrike().run()}>
+            Strikethrough
+          </MenuItem>
+          <MenuItem icon={Code} shortcut="mod+e" trailing={s?.code ? <span className="emp-menu-check">✓</span> : undefined} onSelect={() => chain().toggleCode().run()}>
+            Code
+          </MenuItem>
           <MenuItem
             icon={Sigma}
             shortcut="mod+shift+e"

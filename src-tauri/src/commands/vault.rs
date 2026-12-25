@@ -82,7 +82,68 @@ fn standard_kdf(state: &AppState) -> KdfParams {
         .calibration()
         .map(|c| c.params)
         .filter(|p| p.validate().is_ok())
-        .unwrap_or(KdfParams::STANDARD)
+        .unwrap_or_else(uncalibrated_kdf)
+}
+
+#[cfg(desktop)]
+fn uncalibrated_kdf() -> KdfParams {
+    KdfParams::STANDARD
+}
+
+#[cfg(mobile)]
+fn uncalibrated_kdf() -> KdfParams {
+    phone_kdf(crate::platform::physical_memory())
+}
+
+/// The Standard profile on a phone that was not calibrated: the preset, or on a phone with less than 4 GB of memory
+/// the largest calibration step within a sixteenth of it (§9.3), with more passes so that a guess costs as much
+/// work. Phones report a little less than their advertised memory, hence the rounding up. A workspace made elsewhere
+/// always opens with its own parameters, whatever this says ([`check_memory`]).
+#[must_use]
+pub fn phone_kdf(physical_memory: Option<u64>) -> KdfParams {
+    const GIB: u64 = 1 << 30;
+    let standard = KdfParams::STANDARD;
+    let cap_kib = match physical_memory.map(|b| b.div_ceil(GIB)) {
+        Some(gib) if gib < 4 => gib * GIB / 16 / 1024,
+        _ => return standard,
+    };
+    let m_kib = emp_crypto::kdf::CALIBRATION_STEPS_KIB
+        .into_iter()
+        .find(|m| u64::from(*m) <= cap_kib)
+        .unwrap_or(KdfParams::FLOOR.m_kib);
+    KdfParams {
+        m_kib,
+        t: (standard.m_kib * standard.t).div_ceil(m_kib),
+        p: standard.p,
+    }
+}
+
+/// Memory to leave for the rest of the app while a key is derived.
+pub const KDF_HEADROOM: u64 = 96 * 1024 * 1024;
+
+/// Whether `params` fit in `available` bytes (`None`: the system does not say, so try).
+#[must_use]
+pub fn kdf_fits(params: &KdfParams, available: Option<u64>) -> bool {
+    available.is_none_or(|a| params.memory_bytes().saturating_add(KDF_HEADROOM) <= a)
+}
+
+/// Fails before the password of `store` is checked with more memory than iOS allows the app, which would end the app
+/// without a word. Workspaces made on a computer with the High setting need 1 GB.
+#[cfg(mobile)]
+pub fn check_memory(state: &AppState, store: &Store) -> ApiResult<()> {
+    check_kdf_memory(&current_kdf(state, store))
+}
+
+#[cfg(mobile)]
+fn check_kdf_memory(params: &KdfParams) -> ApiResult<()> {
+    if kdf_fits(params, crate::platform::ios::available_memory()) {
+        return Ok(());
+    }
+    Err(ApiError::unsupported(format!(
+        "This password needs {} MB of memory to check, more than this iPhone can spare right now. Close other apps \
+         and try again",
+        params.memory_bytes() / (1024 * 1024)
+    )))
 }
 
 /// The parameters of the current password keyslot (kept on password changes), or the Standard profile.
@@ -102,8 +163,7 @@ fn current_kdf(state: &AppState, store: &Store) -> KdfParams {
 
 /// The app-level fields of a status the store made: `keychainAvailable` and `lockTriggers` (as [`AppState::status`]).
 fn with_keychain(state: &AppState, mut s: VaultStatus) -> VaultStatus {
-    s.keychain_available = state.device_keys.keychain_available();
-    s.lock_triggers = Some(crate::system_events::lock_triggers());
+    state.fill_status(&mut s);
     s
 }
 
@@ -114,6 +174,27 @@ pub async fn vault_status(app: AppHandle, req: Empty) -> ApiResult<VaultStatus> 
     blocking(move || app.state::<AppState>().status()).await
 }
 
+/// `vault_open_retry` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenRetryReq {
+    /// Replace a key the system does not hand out: pages stay, saved API keys and sign-ins go.
+    #[serde(default)]
+    reset_key: bool,
+}
+
+/// `vault_open_retry({ resetKey? }) → VaultStatus`: tries again to open the workspace whose state is `unavailable`.
+#[tauri::command]
+pub async fn vault_open_retry(app: AppHandle, req: OpenRetryReq) -> ApiResult<VaultStatus> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let _guard = state.begin_unlock()?;
+        state.retry_open(req.reset_key);
+        state.status()
+    })
+    .await
+}
+
 /// `vault_create` request.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -122,6 +203,9 @@ pub struct VaultCreateReq {
     password: Option<SecretString>,
     profile: VaultProfile,
     auto_lock: AutoLock,
+    /// Make a new workspace although the one on this computer could not be opened (it stays where it is).
+    #[serde(default)]
+    start_new: bool,
 }
 
 /// `vault_create` result.
@@ -143,14 +227,28 @@ pub async fn vault_create(app: AppHandle, req: VaultCreateReq) -> ApiResult<Vaul
     }
     blocking(move || {
         let state = app.state::<AppState>();
-        if state.store_opt().is_some() {
-            return Err(ApiError::invalid("password", "Ultranote is already set up"));
+        match state.open_failure() {
+            // Never a second workspace over one that only failed to open, unless that is what the person chose.
+            Some(_) if req.start_new => {}
+            Some(_) => {
+                return Err(ApiError::unsupported(
+                    "There is already a workspace on this computer, but it couldn’t be opened",
+                ));
+            }
+            None if state.store_opt().is_some() => {
+                return Err(ApiError::invalid("password", "Ultranote is already set up"));
+            }
+            None => {}
         }
         let _guard = state.begin_unlock()?;
         let kdf = match req.profile {
             VaultProfile::Standard => standard_kdf(&state),
             VaultProfile::High => KdfParams::HIGH,
         };
+        #[cfg(mobile)]
+        if password.is_some() {
+            check_kdf_memory(&kdf)?;
+        }
         let created = Store::create(
             &state.paths.data_dir,
             CreateOptions {
@@ -202,6 +300,10 @@ pub async fn vault_unlock(app: AppHandle, req: PasswordReq) -> ApiResult<VaultSt
         }
         let at = std::time::Instant::now();
         let encrypted = store.is_encrypted()?;
+        #[cfg(mobile)]
+        if encrypted {
+            check_memory(&state, &store)?;
+        }
         let status = if encrypted {
             store.unlock(&req.password)?
         } else {
@@ -259,7 +361,11 @@ pub async fn vault_unlock_recovery(
         let _guard = state.begin_unlock()?;
         let was_unlocked = store.is_unlocked();
         let kdf = current_kdf(&state, &store);
+        #[cfg(mobile)]
+        check_kdf_memory(&kdf)?;
         let status = store.unlock_recovery(&words, &new_password, kdf)?;
+        #[cfg(mobile)]
+        super::phone::password_changed(&store, Some(&new_password));
         if !was_unlocked {
             state.after_unlock(&store);
         }
@@ -401,7 +507,8 @@ fn check_recovery_words(words: &[String]) -> ApiResult<emp_crypto::recovery::Rec
 
 /// `vault_recovery_save_file({ words }) → { saved, fileName? }`: asks where to save the recovery key with the
 /// native save dialog and writes it there as a text file (owner-only permissions on Unix). The webview cannot
-/// download files (downloads are denied, §9.13), so this is the only way the key reaches a file.
+/// download files (downloads are denied, §9.13), so this is the only way the key reaches a file. On a phone the file
+/// goes to the share sheet instead; `saved` is `false` when it was closed without choosing anything.
 #[tauri::command]
 pub async fn vault_recovery_save_file(
     app: AppHandle,
@@ -411,6 +518,38 @@ pub async fn vault_recovery_save_file(
     let words = check_recovery_words(&typed)?;
     drop(typed);
     app.state::<AppState>().session()?;
+    save_recovery_file(app, words).await
+}
+
+fn recovery_text(words: &[String]) -> zeroize::Zeroizing<String> {
+    let created = chrono::Local::now().format("%B %-d, %Y").to_string();
+    zeroize::Zeroizing::new(recovery_file_text(words, &created))
+}
+
+#[cfg(mobile)]
+async fn save_recovery_file(
+    app: AppHandle,
+    words: emp_crypto::recovery::RecoveryWords,
+) -> ApiResult<RecoverySaved> {
+    use crate::share;
+    let path = blocking(move || {
+        let path = share::Outbox::prepare(&share::temp_root(), RECOVERY_FILE_NAME)?;
+        write_private(&path, recovery_text(&words).as_bytes())?;
+        Ok(path)
+    })
+    .await?;
+    let saved = share::offer(&app, vec![path], true).await?;
+    Ok(RecoverySaved {
+        saved,
+        file_name: saved.then(|| RECOVERY_FILE_NAME.to_owned()),
+    })
+}
+
+#[cfg(desktop)]
+async fn save_recovery_file(
+    app: AppHandle,
+    words: emp_crypto::recovery::RecoveryWords,
+) -> ApiResult<RecoverySaved> {
     let handle = app.clone();
     blocking(move || {
         use tauri_plugin_dialog::DialogExt;
@@ -433,9 +572,7 @@ pub async fn vault_recovery_save_file(
             .into_path()
             .map_err(|_| ApiError::invalid("path", "unsupported location"))?;
         let path = crate::grants::canonicalize_for(&path, crate::grants::GrantMode::Write)?;
-        let created = chrono::Local::now().format("%B %-d, %Y").to_string();
-        let text = zeroize::Zeroizing::new(recovery_file_text(&words, &created));
-        write_private(&path, text.as_bytes())?;
+        write_private(&path, recovery_text(&words).as_bytes())?;
         tracing::info!("recovery key saved to a file");
         Ok(RecoverySaved {
             saved: true,
@@ -488,6 +625,10 @@ pub async fn vault_reauth(app: AppHandle, req: PasswordReq) -> ApiResult<Reauth>
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
+        #[cfg(mobile)]
+        if store.is_encrypted()? {
+            check_memory(&state, &store)?;
+        }
         let valid_until = store.reauth(&req.password)?;
         Ok(Reauth { valid_until })
     })
@@ -526,7 +667,12 @@ pub struct KdfBenchmark {
 pub async fn vault_benchmark_kdf(app: AppHandle, req: Empty) -> ApiResult<KdfBenchmark> {
     let _ = req;
     blocking(move || {
-        let c = emp_crypto::kdf::calibrate(None)?;
+        // On a phone the installed memory bounds the result (§9.3), rounded up as in `phone_kdf`.
+        #[cfg(mobile)]
+        let memory = crate::platform::physical_memory().map(|b| b.next_multiple_of(1 << 30));
+        #[cfg(desktop)]
+        let memory = None;
+        let c = emp_crypto::kdf::calibrate(memory)?;
         app.state::<AppState>().set_calibration(c);
         Ok(KdfBenchmark {
             m_kib: c.params.m_kib,
@@ -552,6 +698,8 @@ pub async fn vault_strengthen_kdf(app: AppHandle, req: PasswordReq) -> ApiResult
         } else {
             current
         };
+        #[cfg(mobile)]
+        check_kdf_memory(&kdf)?;
         let status = store.strengthen_kdf(&req.password, kdf)?;
         Ok(with_keychain(&state, status))
     })
@@ -578,7 +726,11 @@ pub async fn vault_change_password(
         let state = app.state::<AppState>();
         let store = state.session()?;
         let kdf = current_kdf(&state, &store);
+        #[cfg(mobile)]
+        check_kdf_memory(&kdf)?;
         let status = store.change_password(&req.old_password, &req.new_password, kdf)?;
+        #[cfg(mobile)]
+        super::phone::password_changed(&store, Some(&req.new_password));
         Ok(with_keychain(&state, status))
     })
     .await
@@ -612,6 +764,8 @@ pub async fn vault_enable_encryption(
         return Err(ApiError::invalid("password", "Encryption is already on"));
     }
     let kdf = standard_kdf(&state);
+    #[cfg(mobile)]
+    check_kdf_memory(&kdf)?;
     let sink = job_sink(&webview, &req.on_event);
     let password = req.password;
     let now = store.now();
@@ -654,6 +808,8 @@ pub async fn vault_disable_encryption(
         .jobs
         .spawn("vault_disable_encryption", false, now, sink, move |ctx| {
             store.disable_encryption(&password, ctx)?;
+            #[cfg(mobile)]
+            super::phone::password_changed(&store, None);
             Ok(())
         }))
 }
@@ -838,6 +994,36 @@ pub async fn password_generate(req: Empty) -> ApiResult<Generated> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_gets_the_standard_work_factor_within_its_memory() {
+        const GIB: u64 = 1 << 30;
+        let standard = KdfParams::STANDARD;
+        // 4 GB and up (an iPhone reports a little less than it is sold with), or unknown: the preset itself.
+        for memory in [None, Some(8 * GIB), Some(4 * GIB), Some(3_900_000_000)] {
+            assert_eq!(phone_kdf(memory), standard, "{memory:?}");
+        }
+        // Less memory, more passes: never less work than Standard, always accepted on every device.
+        for (gib, m_kib, t) in [(3, 196_608, 4), (2, 131_072, 6), (1, 65_536, 12)] {
+            let p = phone_kdf(Some(gib * GIB - GIB / 8));
+            assert_eq!((p.m_kib, p.t, p.p), (m_kib, t, 4), "{gib} GB");
+            assert!(p.validate().is_ok());
+            assert!(p.memory_bytes() <= gib * GIB / 16);
+            assert!(u64::from(p.m_kib) * u64::from(p.t) >= 262_144 * 3);
+        }
+    }
+
+    #[test]
+    fn a_key_derivation_that_would_end_the_app_is_refused() {
+        const MIB: u64 = 1 << 20;
+        // A workspace made with High on a computer, on a phone that lets the app use 1 GB, 1.4 GB.
+        assert!(!kdf_fits(&KdfParams::HIGH, Some(1024 * MIB)));
+        assert!(kdf_fits(&KdfParams::HIGH, Some(1400 * MIB)));
+        assert!(kdf_fits(&KdfParams::STANDARD, Some(400 * MIB)));
+        assert!(!kdf_fits(&KdfParams::STANDARD, Some(300 * MIB)));
+        // The simulator (and any system that does not say) just tries.
+        assert!(kdf_fits(&KdfParams::HIGH, None));
+    }
 
     #[test]
     fn a_second_manual_lock_during_the_grace_is_absorbed() {

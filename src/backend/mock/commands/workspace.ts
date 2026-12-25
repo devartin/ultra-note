@@ -1,6 +1,6 @@
 /** workspace_* — v1 has a single "Personal" workspace, but the commands are general. */
 import { BackendError } from '../../errors';
-import type { LifeAppInstance, Route, Workspace } from '../../types';
+import type { Id, LifeAppInstance, Route, Workspace } from '../../types';
 import type { KnownServices, MockCtx, MockHandlers, WorkspaceRecord } from '../ctx';
 import { kvRead } from './kv';
 import { pushRecent } from './page';
@@ -12,6 +12,7 @@ const MAX_FAVORITES = 500;
 export function toWorkspace(r: WorkspaceRecord): Workspace {
   const ws: Workspace = { id: r.id, name: r.name, favorites: [...r.favorites], defaults: { ...r.defaults } };
   if (r.icon) ws.icon = r.icon;
+  if (r.dailyTemplateId) ws.dailyTemplateId = r.dailyTemplateId;
   return ws;
 }
 
@@ -65,6 +66,8 @@ export const handlers: MockHandlers = {
         const live = new Set(ctx.pages.table().filter((pg) => !pg.deletedAt && pg.workspaceId === w.id).map((pg) => pg.id));
         w.favorites = Array.from(new Set(p.favorites)).filter((id) => live.has(id));
       }
+      if (p.dailyTemplateId) w.dailyTemplateId = p.dailyTemplateId;
+      else if (p.dailyTemplateId === null) delete w.dailyTemplateId;
       if (p.defaults) w.defaults = { ...w.defaults, ...p.defaults };
       w.updatedAt = ctx.clock.now();
     });
@@ -102,6 +105,17 @@ export const handlers: MockHandlers = {
     };
     if (lastRoute) (out as { lastRoute?: Route }).lastRoute = lastRoute;
     return out;
+  },
+
+  // As Rust: everything in it goes for good (pages in Trash too), and with the pages their databases, reminders and apps.
+  workspace_delete: (req, ctx) => {
+    const rec = table(ctx).require(req.id, 'Workspace');
+    if (table(ctx).all().length <= 1) throw new BackendError('INVALID', 'This is your only workspace, so it can’t be deleted.');
+    const apps = ctx.db.table<{ id: Id; workspaceId: Id }>('lifeapp_instances');
+    for (const i of apps.filter((x) => x.workspaceId === rec.id)) apps.delete(i.id);
+    const pages = ctx.pages.table().filter((p) => p.workspaceId === rec.id);
+    ctx.pages.purge(pages.filter((p) => !p.parentId || ctx.pages.get(p.parentId)?.workspaceId !== rec.id).map((p) => p.id));
+    table(ctx).delete(rec.id);
   },
 
   // As Rust: a visit to a page, spreadsheet or database; pages in Trash and templates are not recorded.

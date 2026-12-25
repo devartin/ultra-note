@@ -202,7 +202,38 @@ pub fn parse_time_text(s: &str) -> Option<f64> {
     Some((h * 3600.0 + m * 60.0 + sec) / 86_400.0)
 }
 
-fn parse_date_only(s: &str, date1904: bool) -> Option<f64> {
+/// How typed dates are read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DateRules {
+    /// The 1904 date system.
+    pub date1904: bool,
+    /// `3/4/2026` is 3 April (the person's date setting); otherwise March 4.
+    pub day_first: bool,
+    /// This year, for text a person types: `Jan 5` is a date in it, `Nov 2026` is the first of that month, and
+    /// `26/11/2026` is read in the only order that makes a date. Left out for formulas and imports, which stay strict.
+    pub this_year: Option<i32>,
+}
+
+/// For `a/b/yyyy` dates that read only one way: day first (`true`) or month first. `None` for everything else.
+pub(crate) fn day_order(s: &str) -> Option<bool> {
+    let mut parts = s.trim().splitn(3, '/');
+    let (a, b, rest) = (parts.next()?, parts.next()?, parts.next()?);
+    let year = rest.split([' ', 'T']).next().unwrap_or(rest);
+    let num = |p: &str| p.parse::<u32>().ok().filter(|_| p.len() <= 2);
+    if !matches!(year.len(), 2 | 4) || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match (num(a)?, num(b)?) {
+        (13..=31, 1..=12) => Some(true),
+        (1..=12, 13..=31) => Some(false),
+        _ => None,
+    }
+}
+
+/// A date and the number format of the way it was written.
+fn parse_date_only(s: &str, rules: DateRules) -> Option<(f64, &'static str)> {
+    const ISO: &str = "yyyy-mm-dd";
+    let date1904 = rules.date1904;
     let t = s.trim();
     let num = |p: &str| -> Option<i64> {
         if p.is_empty() || p.len() > 4 || !p.bytes().all(|b| b.is_ascii_digit()) {
@@ -229,23 +260,33 @@ fn parse_date_only(s: &str, date1904: bool) -> Option<f64> {
         if parts.len() == 3 {
             if let (Some(a), Some(b), Some(c)) = (num(parts[0]), num(parts[1]), num(parts[2])) {
                 if parts[0].len() == 4 {
-                    return mk(a, b, c); // ISO y-m-d
+                    return Some((mk(a, b, c)?, ISO)); // ISO y-m-d
                 }
                 if sep == '.' {
-                    return mk(c, b, a); // d.m.y
+                    // d.m.y; "1.2.3" is a version, not a date.
+                    return Some((mk(c, b, a).filter(|_| parts[2].len() >= 2)?, ISO));
                 }
-                return mk(c, a, b); // US m/d/y
+                let read = |day_first: bool| {
+                    let (serial, code) = if day_first {
+                        (mk(c, b, a)?, "d/m/yyyy")
+                    } else {
+                        (mk(c, a, b)?, "m/d/yyyy")
+                    };
+                    Some((serial, if sep == '/' { code } else { ISO }))
+                };
+                return read(rules.day_first)
+                    .or_else(|| rules.this_year.and_then(|_| read(!rules.day_first)));
             }
             // 15-Jan-2024 / Jan-15-2024
             if let (Some(d), Some(m), Some(y)) =
                 (num(parts[0]), month_from_name(parts[1]), num(parts[2]))
             {
-                return mk(y, m as i64, d);
+                return Some((mk(y, m as i64, d)?, ISO));
             }
             if let (Some(m), Some(d), Some(y)) =
                 (month_from_name(parts[0]), num(parts[1]), num(parts[2]))
             {
-                return mk(y, m as i64, d);
+                return Some((mk(y, m as i64, d)?, ISO));
             }
         }
     }
@@ -255,12 +296,26 @@ fn parse_date_only(s: &str, date1904: bool) -> Option<f64> {
         if let (Some(m), Some(d), Some(y)) =
             (month_from_name(words[0]), num(words[1]), num(words[2]))
         {
-            return mk(y, m as i64, d);
+            return Some((mk(y, m as i64, d)?, "mmm d, yyyy"));
         }
         if let (Some(d), Some(m), Some(y)) =
             (num(words[0]), month_from_name(words[1]), num(words[2]))
         {
-            return mk(y, m as i64, d);
+            return Some((mk(y, m as i64, d)?, "d mmm yyyy"));
+        }
+    }
+    // "Jan 5", "5 Jan" (this year) and "Nov 2026" (the first of the month), as typed by a person.
+    if let (Some(year), [a, b]) = (rules.this_year, words.as_slice()) {
+        let year = i64::from(year);
+        if let (Some(m), Some(n)) = (month_from_name(a), num(b)) {
+            return match b.len() {
+                4 => Some((mk(n, m as i64, 1)?, "mmm yyyy")),
+                1 | 2 => Some((mk(year, m as i64, n)?, "mmm d")),
+                _ => None,
+            };
+        }
+        if let (Some(d), Some(m)) = (num(a).filter(|_| a.len() <= 2), month_from_name(b)) {
+            return Some((mk(year, m as i64, d)?, "d mmm"));
         }
     }
     None
@@ -268,29 +323,55 @@ fn parse_date_only(s: &str, date1904: bool) -> Option<f64> {
 
 /// Parse date, time or date-time text into a serial (`"2024-01-15"`, `"1/15/2024 13:45"`, `"2024-01-15T08:00:00"`, `"9:30 AM"`).
 pub fn parse_datetime_text(s: &str, date1904: bool) -> Option<f64> {
+    let rules = DateRules {
+        date1904,
+        ..DateRules::default()
+    };
+    parse_datetime_with(s, rules).map(|x| x.0)
+}
+
+/// [`parse_datetime_text`] by the given rules, with the number format of the way it was written (`3/4/2026` shows as
+/// `3/4/2026`, `Jan 5` as `Jan 5`).
+pub fn parse_datetime_with(s: &str, rules: DateRules) -> Option<(f64, &'static str)> {
     let t = s.trim();
     if t.is_empty() || t.len() > 64 {
         return None;
     }
-    if let Some(d) = parse_date_only(t, date1904) {
+    if let Some(d) = parse_date_only(t, rules) {
         return Some(d);
     }
+    let clock = |text: &str| {
+        if text.matches(':').count() >= 2 {
+            "h:mm:ss"
+        } else {
+            "h:mm"
+        }
+    };
     if let Some(tm) = parse_time_text(t) {
-        return Some(tm);
+        return Some((tm, clock(t)));
     }
+    // With a time of day: the date's own look, then the time.
+    let both = |(d, code): (f64, &'static str), tm: f64| {
+        let code = match code {
+            "m/d/yyyy" => "m/d/yyyy h:mm",
+            "d/m/yyyy" => "d/m/yyyy h:mm",
+            _ => "yyyy-mm-dd h:mm",
+        };
+        Some((d + tm, code))
+    };
     // date + time separated by 'T' or space
     let t2 = t.trim_end_matches('Z');
     if let Some(idx) = t2.find('T').filter(|i| *i >= 8) {
         let (d, tm) = (&t2[..idx], &t2[idx + 1..]);
         let tm = tm.split(['+']).next().unwrap_or(tm);
-        return Some(parse_date_only(d, date1904)? + parse_time_text(tm)?);
+        return both(parse_date_only(d, rules)?, parse_time_text(tm)?);
     }
     // try splitting at each space from the right
     let bytes: Vec<usize> = t.match_indices(' ').map(|(i, _)| i).collect();
     for &i in bytes.iter().rev() {
         let (d, tm) = (&t[..i], &t[i + 1..]);
-        if let (Some(dv), Some(tv)) = (parse_date_only(d, date1904), parse_time_text(tm)) {
-            return Some(dv + tv);
+        if let (Some(dv), Some(tv)) = (parse_date_only(d, rules), parse_time_text(tm)) {
+            return both(dv, tv);
         }
     }
     None
@@ -384,6 +465,67 @@ mod tests {
         assert_eq!(parse_datetime_text("2024-02-30", false), None);
         assert_eq!(parse_datetime_text("hello", false), None);
         assert_eq!(parse_datetime_text("12", false), None);
+    }
+
+    #[test]
+    fn day_and_month_order() {
+        let read = |s: &str, day_first: bool, this_year: Option<i32>| {
+            let rules = DateRules {
+                date1904: false,
+                day_first,
+                this_year,
+            };
+            parse_datetime_with(s, rules)
+                .and_then(|(n, code)| Some((serial_to_iso(n, false)?, code)))
+        };
+        let typed = Some(2026);
+        let is = |iso: &str, code: &'static str| Some((iso.to_string(), code));
+        assert_eq!(read("3/4/2026", false, typed), is("2026-03-04", "m/d/yyyy"));
+        assert_eq!(read("3/4/2026", true, typed), is("2026-04-03", "d/m/yyyy"));
+        assert_eq!(
+            read("3-4-2026", true, typed),
+            is("2026-04-03", "yyyy-mm-dd")
+        );
+        // Only one order makes a date.
+        assert_eq!(
+            read("26/11/2026", false, typed),
+            is("2026-11-26", "d/m/yyyy")
+        );
+        assert_eq!(
+            read("11/26/2026", true, typed),
+            is("2026-11-26", "m/d/yyyy")
+        );
+        assert_eq!(read("26/11/2026", false, None), None);
+        // The other forms don't depend on the setting.
+        for day_first in [false, true] {
+            assert_eq!(
+                read("2026-03-04", day_first, typed),
+                is("2026-03-04", "yyyy-mm-dd")
+            );
+            assert_eq!(
+                read("Mar 4, 2026", day_first, typed),
+                is("2026-03-04", "mmm d, yyyy")
+            );
+            assert_eq!(read("Jan 5", day_first, typed), is("2026-01-05", "mmm d"));
+            assert_eq!(read("5 jan", day_first, typed), is("2026-01-05", "d mmm"));
+            assert_eq!(
+                read("Nov 2026", day_first, typed),
+                is("2026-11-01", "mmm yyyy")
+            );
+        }
+        // Words that only look like dates.
+        for t in ["Jan 45", "3/4", "May", "Feb 30", "1.2.3", "Room 5"] {
+            assert_eq!(read(t, false, typed), None, "{t}");
+        }
+        assert_eq!(read("Jan 5", false, None), None);
+        assert_eq!(
+            read("3/4/2026 9:30", true, typed),
+            is("2026-04-03T09:30:00", "d/m/yyyy h:mm")
+        );
+        assert_eq!(day_order("26/11/2026"), Some(true));
+        assert_eq!(day_order("11/26/2026 10:00"), Some(false));
+        assert_eq!(day_order("3/4/2026"), None);
+        assert_eq!(day_order("1/2"), None);
     }
 
     #[test]

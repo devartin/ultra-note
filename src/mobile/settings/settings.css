@@ -1,0 +1,295 @@
+/* Settings and moving data on the iPhone. Rows, fields and keys are the kit's; these are the few things only Settings has. */
+
+.ph-settings-say,
+.ph-settings-quiet {
+  margin: 0;
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(23 / 16);
+  letter-spacing: -0.006em;
+  text-wrap: pretty;
+}
+.ph-settings-quiet {
+  color: var(--text-tertiary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(21 / 15);
+}
+:is(.ph-settings-say, .ph-settings-quiet, .ph-settings-steps) + .ph-settings-quiet {
+  margin-top: 12px;
+}
+/* The last line of a screen: what is somewhere else. */
+.ph-settings-foot {
+  margin: 24px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+  text-wrap: pretty;
+}
+
+/* ─────────────────────────────────────────── moving data ─────────────────────────────────────────── */
+
+.ph-settings-steps {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  counter-reset: ph-step;
+  list-style: none;
+}
+.ph-settings-steps > li {
+  position: relative;
+  padding-inline-start: 26px;
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(23 / 16);
+  letter-spacing: -0.006em;
+  text-wrap: pretty;
+}
+.ph-settings-steps > li::before {
+  content: counter(ph-step);
+  counter-increment: ph-step;
+  position: absolute;
+  inset-inline-start: 0;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ph-settings-file {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0 0 12px;
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(23 / 16);
+}
+.ph-settings-file > b {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ph-settings-file > span {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+}
+.ph-settings-keys {
+  display: grid;
+  gap: 10px;
+  margin-top: 24px;
+}
+.ph-settings-job {
+  padding: 8px 0 12px;
+}
+.ph-settings-job > p {
+  margin: 0;
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+  line-height: calc(22 / 16);
+}
+.ph-settings-job > p:last-child {
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  font-weight: 400;
+}
+.ph-settings-groove {
+  height: 6px;
+  margin: 12px 0 10px;
+  overflow: hidden;
+  border-radius: var(--radius-bar);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+}
+.ph-settings-groove > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-solid);
+  transform-origin: 0 50%;
+  transition: transform var(--dur-row) var(--ease-out);
+}
+
+/* ─────────────────────────────────────────── appearance ─────────────────────────────────────────── */
+
+.ph-settings-themes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.ph-settings-theme {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: calc(13px * min(var(--type-scale), 1.2));
+  line-height: calc(17 / 13);
+  touch-action: manipulation;
+}
+.ph-settings-theme[aria-checked="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+/* A phone at rest, drawn in the theme's own colours: the sheet, a title, three rows and the bar with its key. */
+.ph-settings-mini {
+  position: relative;
+  display: flex;
+  width: 100%;
+  max-width: 88px;
+  height: 118px;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  outline: 1px solid var(--border-field);
+  outline-offset: 0;
+}
+.ph-settings-theme[aria-checked="true"] > .ph-settings-mini {
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 2px;
+}
+.ph-settings-mini > span {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 16px 0 0 10px;
+  background: var(--bg-canvas);
+}
+.ph-settings-mini > span + span {
+  padding-inline-start: 0;
+}
+.ph-settings-mini i {
+  flex: none;
+  width: 60%;
+  height: 4px;
+  border-radius: var(--radius-bar);
+  background: var(--state-active);
+}
+.ph-settings-mini i:first-child {
+  height: 6px;
+  margin-bottom: 4px;
+  background: var(--text-primary);
+}
+.ph-settings-mini > span + span > i {
+  width: 34%;
+}
+.ph-settings-mini i:nth-child(3) {
+  width: 76%;
+}
+.ph-settings-mini > span + span > i:nth-child(3) {
+  width: 52%;
+}
+.ph-settings-mini i:last-child {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  height: 26px;
+  border-radius: 0;
+  background: var(--bg-window);
+}
+.ph-settings-mini::after {
+  content: "";
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  width: 16px;
+  height: 14px;
+  margin-left: -8px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-solid);
+}
+
+.ph-settings-accents {
+  display: flex;
+  justify-content: space-between;
+  margin: 2px -6px 0;
+}
+.ph-settings-accent {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  touch-action: manipulation;
+}
+.ph-settings-accent > i {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+}
+.ph-settings-accent > i {
+  background: var(--on-light);
+}
+:root:is([data-theme="dark"], [data-theme="midnight"]) .ph-settings-accent > i {
+  background: var(--on-dark);
+}
+.ph-settings-accent[aria-checked="true"] > i {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 3px;
+}
+
+/* ─────────────────────────────────────────── choosing one of many ─────────────────────────────────────────── */
+
+.ph-settings-key {
+  position: relative;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  font-size: calc(15px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+}
+.ph-settings-key::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.ph-settings-key:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+}
+
+/* ─────────────────────────────────────────── about ─────────────────────────────────────────── */
+
+.ph-settings-about {
+  display: grid;
+  justify-items: center;
+  padding: 24px 0 8px;
+  text-align: center;
+}
+.ph-settings-about > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(21 / 15);
+}
+.ph-settings-about > p:nth-of-type(1) {
+  margin-top: 10px;
+  color: var(--text-primary);
+  font-size: calc(20px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(28 / 20);
+  letter-spacing: -0.014em;
+}
+.ph-settings-lead {
+  margin-bottom: 18px;
+}
+.ph-settings-licence {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+}
+.ph-settings-licence > span {
+  display: block;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(19 / 14);
+}

@@ -9,10 +9,11 @@
  * `drift` and `maxDrift` are percentage points (§15.7 "drift … in percentage points").
  */
 import type { CellValue, CostBasisMethod, Id, MarketSearchResult, PlanDiff, SymbolKey } from '../../types';
+import type { Req } from '../../contract';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
 import { liveRows, type DbApi, type DbRecord, type PropRecord, type RowRecord } from './db';
 import { quoteNow } from './market';
-import { closeOn, instrument, priceNow } from '../market';
+import { closeOn, fxRate, instrument, priceNow } from '../market';
 import { centsToStr, pfSets, strToCents, type PfSet } from '../seed/finance';
 import { vaultSettings } from '../lib/settings';
 
@@ -80,6 +81,10 @@ interface PfLedger {
   accounts: PfAccount[];
   securities: PfSecurity[];
   txns: PfTxn[];
+  /** Prices set by hand (Rust `PortfolioData::own_prices`), oldest first; `price` in units of the currency. */
+  prices: { id: Id; date: string; secId: Id; price: number }[];
+  /** Each entry's place in the order they were recorded (Rust compares the row ids, which carry the time). */
+  order: Map<Id, number>;
   targets: PfTarget[];
   acctById: Map<Id, PfAccount>;
   secById: Map<Id, PfSecurity>;
@@ -116,6 +121,17 @@ function setupBasis(ctx: MockCtx, set: PfSet): CostBasisMethod {
   return basisOf(inst?.answers?.basis) ?? 'fifo';
 }
 
+/**
+ * The asset class a target row is for. Rust reads the row's class option; here the title says it, and the setup's
+ * three-fund targets title theirs in everyday words ("International" is the class "Intl developed").
+ */
+function targetClass(title: string): string {
+  const k = title.trim().toLowerCase();
+  if (/^international( stocks| developed)?$/.test(k)) return 'Intl developed';
+  if (/^(us|u\.s\.) stocks$/.test(k)) return 'US equity';
+  return title;
+}
+
 const cache = new WeakMap<object, Map<Id, { v: number; l: PfLedger }>>();
 
 export function readPortfolio(ctx: MockCtx, set: PfSet): PfLedger {
@@ -146,7 +162,23 @@ export function readPortfolio(ctx: MockCtx, set: PfSet): PfLedger {
     const key = tv && tv.t === 'ticker' && tv.v ? tv.v : text(r.values[S.primaryPropId]);
     return { id: r.id, name: text(r.values[S.primaryPropId]) || key, key, cls: optName(ctx, S.roles['sec.class'], sel(r.values[S.roles['sec.class']])) || instrument(key)?.assetClass || 'Other', er: num(r.values[S.roles['sec.expense_ratio']]) ?? 0 };
   });
-  const txns: PfTxn[] = liveRows(ctx, X.id)
+  const isPrice = (r: RowRecord) => {
+    const id = sel(r.values[X.roles['inv.type']]);
+    return id === 'price' || (!!id && /^price( set)?$/i.test(optName(ctx, X.roles['inv.type'], id)));
+  };
+  const entries = liveRows(ctx, X.id);
+  const prices = entries
+    .filter(isPrice)
+    .flatMap((r) => {
+      const v = r.values[X.roles['inv.price']];
+      const day = date(r.values[X.roles['inv.date']]);
+      const secId = rel(r.values[X.roles['inv.security']]);
+      const price = v && v.t === 'money' && v.v !== null ? Number(v.v) : 0;
+      return day && secId && price > 0 ? [{ id: r.id, date: day, secId, price }] : [];
+    })
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1));
+  const txns: PfTxn[] = entries
+    .filter((r) => !isPrice(r))
     .map((r) => ({
       id: r.id,
       date: date(r.values[X.roles['inv.date']]) ?? '1970-01-01',
@@ -160,18 +192,19 @@ export function readPortfolio(ctx: MockCtx, set: PfSet): PfLedger {
     }))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : typeRank(a.type) - typeRank(b.type)));
   const targets: PfTarget[] = liveRows(ctx, T.id).map((r) => ({
-    cls: text(r.values[T.primaryPropId]),
+    cls: targetClass(text(r.values[T.primaryPropId])),
     target: num(r.values[T.roles['alloc.target']]) ?? 0,
     bandAbs: num(r.values[T.roles['alloc.band_abs']]) ?? 5,
     bandRel: num(r.values[T.roles['alloc.band_rel']]) ?? 0.25,
   }));
-  const l: PfLedger = { set, basisDefault, accounts, securities, txns, targets, acctById: new Map(accounts.map((a) => [a.id, a])), secById: new Map(securities.map((s) => [s.id, s])) };
+  const l: PfLedger = { set, basisDefault, accounts, securities, txns, prices, order: new Map(entries.map((r, i) => [r.id, i])), targets, acctById: new Map(accounts.map((a) => [a.id, a])), secById: new Map(securities.map((s) => [s.id, s])) };
   m.set(set.id, { v: ctx.db.version, l });
   return l;
 }
 
+/** Order within a day; a split comes first, the market opens with the new shares (Rust `lots::rebuild`). */
 function typeRank(t: string): number {
-  return ['transfer_in', 'dividend', 'interest', 'buy', 'reinvest', 'split', 'return_of_capital', 'sell', 'fee', 'transfer_out'].indexOf(t);
+  return ['split', 'transfer_in', 'dividend', 'interest', 'buy', 'reinvest', 'return_of_capital', 'sell', 'fee', 'transfer_out'].indexOf(t);
 }
 
 export function resolvePf(ctx: MockCtx, instanceId: Id | undefined | null): PfSet {
@@ -206,6 +239,33 @@ export function ownedSecurities(ctx: MockCtx, q: string, limit: number): MarketS
     .map((h) => h.r);
 }
 
+// ───────────────────────────────────────────────────────────────────────────── splits and own prices
+
+/** Rust `lots::split_shares`: a ratio kept as a decimal is read back as the fraction it was (0.33333333 is 1 for 3). */
+export function splitShares(qty: number, ratio: number): number {
+  for (let old = 1; old <= 1000; old++) {
+    const neu = Math.round(ratio * old);
+    if (neu > 0 && Math.abs(neu / old - ratio) <= 1e-8) return Math.round(((qty * neu) / old) * 1e8) / 1e8;
+  }
+  return Math.round(qty * ratio * 1e8) / 1e8;
+}
+
+/** A split without an account is the company's: it counts in every account (Rust `lots::split_applies`). */
+export const splitApplies = (t: PfTxn, accountId: Id | null, secId: Id | null) => t.type === 'split' && t.qty > 0 && t.secId === secId && (!t.accountId || t.accountId === accountId);
+
+/** Shares held at the end of `on`, counted in today's shares: closes come adjusted for splits (Rust `in_todays_shares`). */
+const inTodaysShares = (l: PfLedger, accountId: Id | null, secId: Id | null, on: string, qty: number) => l.txns.filter((t) => t.date > on && splitApplies(t, accountId, secId)).reduce((q, t) => splitShares(q, t.qty), qty);
+
+/** The price set by hand that counts on `day`, per share of today, and the day it is from. */
+function ownPrice(l: PfLedger, secId: Id, day: string): { price: number; on: string } | null {
+  const p = l.prices.filter((x) => x.secId === secId && x.date <= day).at(-1);
+  if (!p) return null;
+  const seen = new Set<string>();
+  // Of a price and a split of the same day, the one recorded first came first.
+  const later = l.txns.filter((t) => t.type === 'split' && t.qty > 0 && t.secId === secId && (t.date > p.date || (t.date === p.date && (l.order.get(t.id) ?? 0) > (l.order.get(p.id) ?? 0))) && !seen.has(t.date) && !!seen.add(t.date));
+  return { price: later.reduce((x, t) => x / t.qty, p.price), on: p.date };
+}
+
 // ───────────────────────────────────────────────────────────────────────────── lots
 
 interface Book {
@@ -215,7 +275,8 @@ interface Book {
   cash: Map<Id, number>;
   /** inferred external contributions (date, cents) */
   contributions: { date: string; amount: number }[];
-  dividends: { date: string; secId: Id | null; accountId: Id | null; amount: number }[];
+  /** Dividends (reinvested ones too) and interest; `held`: the account's shares on the day (Rust `IncomeEvent`). */
+  dividends: { date: string; secId: Id | null; accountId: Id | null; amount: number; kind: 'dividend' | 'interest'; held: number }[];
 }
 
 /** Replay transactions up to and including `through` (default: all). */
@@ -225,6 +286,7 @@ export function rebuild(l: PfLedger, through?: string): Book {
   const cash = new Map<Id, number>();
   const contributions: Book['contributions'] = [];
   const dividends: Book['dividends'] = [];
+  const heldBy = (a: Id | null, secId: Id | null) => lots.reduce((n, x) => (x.accountId === a && x.secId === secId ? n + x.qty : n), 0);
   const addCash = (a: Id | null, v: number, d: string) => {
     if (!a) return;
     let c = (cash.get(a) ?? 0) + v;
@@ -241,16 +303,24 @@ export function rebuild(l: PfLedger, through?: string): Book {
     const acct = l.acctById.get(a);
     switch (t.type) {
       case 'buy':
-      case 'reinvest':
       case 'transfer_in': {
         if (t.secId && t.qty > 0) {
           const costTotal = Math.abs(t.amount) || Math.round(t.qty * t.price) + t.fees;
           lots.push({ accountId: a, secId: t.secId, acquired: t.date, qty: t.qty, cost: costTotal / t.qty });
-          if (t.type !== 'transfer_in') addCash(a, -costTotal, t.date);
+          if (t.type === 'buy') addCash(a, -costTotal, t.date);
+          // Shares coming in from outside are money put in, at what they cost (Rust `cash::replay`); no cash moves.
+          else if (costTotal) contributions.push({ date: t.date, amount: costTotal });
         } else if (!t.secId && t.type === 'transfer_in') {
           addCash(a, Math.abs(t.amount), t.date);
           contributions.push({ date: t.date, amount: Math.abs(t.amount) });
         }
+        break;
+      }
+      case 'reinvest': {
+        // One row is both the dividend and the shares it bought: no cash moves and no new money comes in.
+        const paid = Math.abs(t.amount) || Math.round(t.qty * t.price);
+        dividends.push({ date: t.date, secId: t.secId, accountId: t.accountId, amount: paid, kind: 'dividend', held: heldBy(t.accountId, t.secId) });
+        if (t.secId && t.qty > 0) lots.push({ accountId: a, secId: t.secId, acquired: t.date, qty: t.qty, cost: paid / t.qty });
         break;
       }
       case 'sell':
@@ -280,15 +350,19 @@ export function rebuild(l: PfLedger, through?: string): Book {
             realized.push({ accountId: a, secId: t.secId, acquired: lot.acquired, sold: t.date, qty: take, proceeds, basis, gain: proceeds - basis, term: held > 365 ? 'long' : 'short' });
           }
         }
-        if (t.type === 'sell') addCash(a, Math.abs(t.amount), t.date);
+        // What reaches the account is net of the sale's fees (Rust `cash_effect`).
+        if (t.type === 'sell') addCash(a, Math.abs(t.amount) - t.fees, t.date);
+        else if (t.amount) contributions.push({ date: t.date, amount: -Math.abs(t.amount) });
         break;
       }
       case 'split': {
-        const ratio = t.qty > 0 ? t.qty : 1;
-        for (const x of lots) if (x.secId === t.secId && x.accountId === a) {
-          x.qty *= ratio;
-          x.cost /= ratio;
+        for (const x of lots) {
+          if (!splitApplies(t, x.accountId, x.secId) || x.qty <= 0) continue;
+          const cost = x.qty * x.cost;
+          x.qty = splitShares(x.qty, t.qty);
+          x.cost = cost / x.qty;
         }
+        for (const d of dividends) if (splitApplies(t, d.accountId, d.secId)) d.held = splitShares(d.held, t.qty);
         break;
       }
       case 'return_of_capital': {
@@ -300,7 +374,7 @@ export function rebuild(l: PfLedger, through?: string): Book {
       }
       case 'dividend':
       case 'interest':
-        dividends.push({ date: t.date, secId: t.secId, accountId: t.accountId, amount: Math.abs(t.amount) });
+        dividends.push({ date: t.date, secId: t.secId, accountId: t.accountId, amount: Math.abs(t.amount), kind: t.type, held: heldBy(t.accountId, t.secId) });
         addCash(a, Math.abs(t.amount), t.date);
         break;
       case 'fee':
@@ -513,13 +587,30 @@ function priceFor(ctx: MockCtx, key: SymbolKey, day: string, today: string): num
   return closeOn(key, new Date(`${day}T12:00:00Z`).getTime());
 }
 
+/**
+ * Units of the portfolio's currency per unit a security is quoted in, at today's rate for every day (Rust `quotes_in`);
+ * null without one: the price is then unknown, never taken one to one.
+ */
+function toBase(ctx: MockCtx, key: SymbolKey): number | null {
+  const from = instrument(key)?.currency;
+  return from ? fxRate(from, baseCurrency(ctx)) : null;
+}
+
+/** A security's price in the portfolio's currency. */
+function basePrice(ctx: MockCtx, key: SymbolKey, day: string, today: string): number | null {
+  const p = priceFor(ctx, key, day, today);
+  const rate = toBase(ctx, key);
+  return p === null || rate === null ? null : p * rate;
+}
+
 function valueOfBook(ctx: MockCtx, l: PfLedger, book: Book, day: string, today: string): number {
   let v = 0;
   for (const lot of book.lots) {
     const s = l.secById.get(lot.secId);
     if (!s) continue;
-    const p = priceFor(ctx, s.key, day, today);
-    if (p !== null) v += lot.qty * p * 100;
+    const p = basePrice(ctx, s.key, day, today) ?? ownPrice(l, lot.secId, day)?.price ?? null;
+    // Without a price the shares are worth what they cost, as in the summary (Rust `values_by_day`).
+    v += p === null ? lot.qty * lot.cost : inTodaysShares(l, lot.accountId, lot.secId, day, lot.qty) * p * 100;
   }
   for (const c of book.cash.values()) v += c;
   return Math.round(v);
@@ -565,6 +656,8 @@ function sweep(ctx: MockCtx, l: PfLedger, from: string, today: string, step: num
 
 export function xirr(flows: { date: string; amount: number }[]): number | undefined {
   if (flows.length < 2 || !flows.some((f) => f.amount < 0) || !flows.some((f) => f.amount > 0)) return undefined;
+  // All on one day: there is no time for a yearly rate to run over (it used to fall through to the upper bound, 1000%).
+  if (flows.every((f) => f.date === flows[0].date)) return undefined;
   const t0 = new Date(`${flows[0].date}T12:00:00`).getTime();
   const yrs = flows.map((f) => (new Date(`${f.date}T12:00:00`).getTime() - t0) / (365 * DAY));
   const npv = (r: number) => flows.reduce((s, f, i) => s + f.amount / (1 + r) ** yrs[i], 0);
@@ -582,6 +675,8 @@ export function xirr(flows: { date: string; amount: number }[]): number | undefi
   let lo = -0.9999;
   let hi = 10;
   let flo = npv(lo);
+  // No rate in range explains the flows (Rust `xirr`).
+  if (Math.sign(flo) === Math.sign(npv(hi))) return undefined;
   for (let i = 0; i < 200; i++) {
     const mid = (lo + hi) / 2;
     const fm = npv(mid);
@@ -599,6 +694,13 @@ function addDays(day: string, n: number): string {
   const d = new Date(`${day}T12:00:00`);
   d.setDate(d.getDate() + n);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** `n` months later, held to the month's last day (Rust `add_months`). */
+function addMonths(day: string, n: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + n, Math.min(d, last))).toISOString().slice(0, 10);
 }
 
 interface HoldingAgg {
@@ -622,7 +724,64 @@ function holdingsOf(l: PfLedger, book: Book): HoldingAgg[] {
   return [...m.values()];
 }
 
+const daysApart = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / DAY);
+
+interface Outlook {
+  /** Paid in the last 365 days, cents. */
+  ttm: number;
+  /** Expected over the next 12 months, cents. */
+  forward: number;
+  bySecurity: { secId: Id; frequency: number; forward: number; last: string }[];
+}
+
+/**
+ * Rust `dividends::summary`: what each holding paid last, how often it pays, and so what the next twelve months bring.
+ * Rows within five days are one payment (a fund in two accounts, or a dividend and its reinvestment), a payment over
+ * three times the median per share is a special one, and a payer that has missed its turn has stopped.
+ */
+export function dividendOutlook(book: Pick<Book, 'dividends'>, heldNow: ReadonlyMap<Id, number>, today: string): Outlook {
+  const divs = book.dividends.filter((d) => d.kind === 'dividend').sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const ttm = divs.filter((d) => d.date <= today && daysApart(d.date, today) < 365).reduce((s, d) => s + d.amount, 0);
+  const median = (v: number[]) => {
+    const x = v.slice().sort((a, b) => a - b);
+    return x.length ? (x[(x.length - 1) >> 1] + x[x.length >> 1]) / 2 : 0;
+  };
+  const bySec = new Map<Id, Book['dividends']>();
+  for (const d of divs) if (d.secId) bySec.set(d.secId, [...(bySec.get(d.secId) ?? []), d]);
+  const bySecurity: Outlook['bySecurity'] = [];
+  for (const [secId, rows] of bySec) {
+    const groups: Book['dividends'][] = [];
+    for (const d of rows) {
+      const g = groups.at(-1);
+      if (g && daysApart(g[0].date, d.date) <= 5) g.push(d);
+      else groups.push([d]);
+    }
+    const payments = groups.map((g) => {
+      // An account's shares count once however many rows it has for the payment.
+      const shares = new Map<Id | null, number>();
+      for (const d of g) shares.set(d.accountId, Math.max(shares.get(d.accountId) ?? 0, d.held));
+      const held = [...shares.values()].reduce((a, x) => a + x, 0);
+      const amount = g.reduce((a, d) => a + d.amount, 0);
+      const known = g.filter((d) => shares.get(d.accountId)! > 0).reduce((a, d) => a + d.amount, 0);
+      return { date: g[0].date, amount, perShare: held > 0 ? known / held : amount, known: held > 0 };
+    });
+    const med = median(payments.map((p) => p.perShare));
+    const regular = payments.filter((p) => med === 0 || p.perShare <= med * 3);
+    const last = regular.at(-1);
+    if (!last) continue;
+    const recent = regular.filter((p) => daysApart(p.date, last.date) <= 730).map((p) => p.date);
+    const gaps = recent.slice(1).map((d, i) => daysApart(recent[i], d)).sort((a, b) => a - b);
+    const gap = gaps[gaps.length >> 1];
+    const frequency = gap === undefined ? 1 : gap <= 45 ? 12 : gap <= 135 ? 4 : gap <= 270 ? 2 : 1;
+    if (daysApart(last.date, today) > (Math.floor(365 / frequency) * 3) / 2 + 15) continue;
+    bySecurity.push({ secId, frequency, forward: last.known ? last.perShare * frequency * (heldNow.get(secId) ?? 0) : last.amount * frequency, last: last.date });
+  }
+  return { ttm, forward: bySecurity.reduce((a, x) => a + x.forward, 0), bySecurity };
+}
+
 function summary(ctx: MockCtx, l: PfLedger) {
+  const cur = baseCurrency(ctx);
+  const m$ = (c: number) => ({ amount: centsToStr(c), currency: cur });
   const today = ctx.clock.today();
   const now = ctx.clock.now();
   const book = rebuild(l);
@@ -634,15 +793,20 @@ function summary(ctx: MockCtx, l: PfLedger) {
   let costTotal = 0;
   const rows = hs.map((h) => {
     const q = quoteNow(ctx, h.sec.key);
-    const price = q?.price ?? priceNow(h.sec.key, now);
-    const value = price !== null ? Math.round(h.qty * price * 100) : 0;
+    const rate = toBase(ctx, h.sec.key);
+    const live = q?.price ?? priceNow(h.sec.key, now);
+    // The market's price, else the person's, else what the shares cost.
+    const mine = live === null || rate === null ? ownPrice(l, h.sec.id, today) : null;
+    const price = live === null || rate === null ? (mine?.price ?? null) : live * rate;
+    // Without a price a holding is worth what it cost: its gain is unknown, never a loss of everything.
+    const value = price !== null ? Math.round(h.qty * price * 100) : Math.round(h.cost);
     const gain = value - Math.round(h.cost);
     total += value;
     unrealized += gain;
     costTotal += h.cost;
-    if (q) dayChange += h.qty * q.change * 100;
+    if (q && rate !== null) dayChange += h.qty * q.change * rate * 100;
     const stale = !!q && q.marketState === 'closed' && now - q.asOf > 3 * DAY;
-    return { h, price, value, gain, q, stale };
+    return { h, price, value, gain, q, stale, ownPriceOn: mine?.on };
   });
   const byClass = new Map<string, number>();
   for (const r of rows) byClass.set(r.h.sec.cls, (byClass.get(r.h.sec.cls) ?? 0) + r.value);
@@ -670,14 +834,7 @@ function summary(ctx: MockCtx, l: PfLedger) {
   // Report YTD as the period return (de-annualised) — what people expect to read next to "YTD".
   const xirrYtd = xYtdAnnual !== undefined ? (1 + xYtdAnnual) ** ytdYears - 1 : undefined;
   const yearAgo = addDays(today, -365);
-  const divTtm = book.dividends.filter((d) => d.date > yearAgo).reduce((s, d) => s + d.amount, 0);
-  let divFwd = 0;
-  for (const h of hs) {
-    const last = book.dividends.filter((d) => d.secId === h.sec.id).at(-1);
-    if (!last) continue;
-    const qtyThen = rebuild(l, last.date).lots.filter((x) => x.secId === h.sec.id).reduce((s, x) => s + x.qty, 0);
-    if (qtyThen > 0) divFwd += (book.dividends.filter((d) => d.secId === h.sec.id && d.date === last.date).reduce((s, d) => s + d.amount, 0) / qtyThen) * h.qty * 4;
-  }
+  const div = dividendOutlook(book, new Map(hs.map((h) => [h.sec.id, h.qty])), today);
   const fees = rows.reduce((s, r) => s + r.value * (r.h.sec.er || 0), 0) + l.txns.filter((t) => t.type === 'fee' && t.date > yearAgo).reduce((s, t) => s + Math.abs(t.amount), 0);
   const prevTotal = total - dayChange;
   return {
@@ -688,11 +845,12 @@ function summary(ctx: MockCtx, l: PfLedger) {
     unrealizedPct: costTotal > 0 ? unrealized / costTotal : 0,
     xirrYtd,
     xirrAll: xirr(flowsAll),
-    divTtm: m$(divTtm),
-    divFwd12m: m$(Math.round(divFwd)),
+    divTtm: m$(div.ttm),
+    divFwd12m: m$(Math.round(div.forward)),
     maxDrift: round2(Math.max(0, ...allocation.map((a) => Math.abs(a.drift)))),
     feesPerYear: m$(Math.round(fees)),
     cash: m$(cashTotal),
+    since: book.contributions.filter((c) => c.amount > 0).map((c) => c.date).sort()[0],
     contributed: m$(book.contributions.reduce((a, c) => a + c.amount, 0)),
     totalCost: m$(rows.reduce((a, r) => a + Math.round(r.h.cost), 0)),
     holdings: rows
@@ -710,16 +868,21 @@ function summary(ctx: MockCtx, l: PfLedger) {
         dayPct: r.q?.changePct,
         stale: r.stale,
         assetClass: r.h.sec.cls,
+        ...(r.ownPriceOn ? { ownPriceOn: r.ownPriceOn } : {}),
       })),
     allocation,
-    asOf: now,
+    // The oldest price among the holdings, so an old one is never called current (Rust `oldest_quote`).
+    asOf: rows.reduce((t, r) => (r.q ? Math.min(t, r.q.asOf) : t), now),
   };
 }
 
-const m$ = (c: number) => ({ amount: centsToStr(c), currency: 'USD' });
+const baseCurrency = (ctx: MockCtx) => vaultSettings(ctx).baseCurrency || 'USD';
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 // ───────────────────────────────────────────────────────────────────────────── rebalance
+
+/** Rust `fixed_menu_label`: accounts that can only buy what they already hold, and what to call them. */
+const FIXED_MENU: Record<string, string> = { '401k': '401(k)', '403b': '403(b)', '529': '529 plan', pension: 'pension', crypto: 'crypto account' };
 
 function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxableSells: boolean; minTrade: string; fractional: boolean; cashAccountId?: Id }) {
   const s = summary(ctx, l);
@@ -730,12 +893,26 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
   const classValue = new Map<string, number>(s.allocation.map((a) => [a.assetClass, (a.current / 100) * strToCents(s.totalValue.amount)]));
   const target = new Map<string, number>(s.allocation.map((a) => [a.assetClass, (a.target / 100) * total]));
   const band = new Map(l.targets.map((t) => [t.cls, t] as const));
-  const price = (key: SymbolKey) => priceNow(key, ctx.clock.now()) ?? 0;
-  // Representative security per class: the cheapest held fund in the class (or the first held).
-  const rep = new Map<string, PfSecurity>();
-  for (const h of holdingsOf(l, book).sort((a, b) => a.sec.er - b.sec.er || b.qty * price(b.sec.key) - a.qty * price(a.sec.key))) {
-    if (!rep.has(h.sec.cls) && (instrument(h.sec.key)?.type !== 'equity' || !rep.has(h.sec.cls))) rep.set(h.sec.cls, h.sec);
-  }
+  const price = (key: SymbolKey) => basePrice(ctx, key, ctx.clock.today(), ctx.clock.today()) ?? 0;
+  // Rust `State::proxy`: an account buys what it holds for a class, else what another account holds for it. A workplace
+  // plan or an exchange buys only what it holds (`fixed_menu_label`), and a retirement account does not start on crypto.
+  const largest = (cls: string, accountId?: Id) =>
+    holdingsOf(l, accountId ? { ...book, lots: book.lots.filter((x) => x.accountId === accountId) } : book)
+      .filter((h) => h.sec.cls === cls)
+      .sort((a, b) => b.qty * price(b.sec.key) - a.qty * price(a.sec.key))[0]?.sec;
+  const isCrypto = (cls: string) => cls.toLowerCase() === 'crypto';
+  const repFor = (acct: PfAccount, cls: string): PfSecurity | undefined => largest(cls, acct.id) ?? (FIXED_MENU[acct.type] || (isCrypto(cls) && acct.tax !== 'taxable') ? undefined : largest(cls));
+  const notes: string[] = [];
+  const noteMissing = (acct: PfAccount, cls: string) => {
+    if (cls === 'Cash') return;
+    const menu = FIXED_MENU[acct.type];
+    const note = menu
+      ? `Your ${menu} has no fund for ${cls}, so that part is left for your other accounts`
+      : isCrypto(cls) && acct.tax !== 'taxable' && largest(cls)
+        ? `Retirement accounts can’t buy ${cls} directly, so that part is left for your other accounts`
+        : `Nothing held in ${cls} yet: use Add trade to buy your first ${cls} holding`;
+    if (!notes.includes(note)) notes.push(note);
+  };
   const trades: { accountId: Id; symbol: SymbolKey; side: 'buy' | 'sell'; qty: string; amount: string; estRealizedGain?: string }[] = [];
   // The account that receives new cash: the one asked for (Rust `cashAccountId`), else the taxable brokerage.
   const taxable = (req.cashAccountId ? l.accounts.find((a) => a.id === req.cashAccountId) : undefined) ?? l.accounts.find((a) => a.tax === 'taxable' && a.type === 'taxable') ?? l.accounts[0];
@@ -781,59 +958,53 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
     const alloc = totalDef >= investable ? defs.map(([c, d]) => [c, (investable * d) / totalDef] as const) : classes.map((c) => [c, Math.max(0, deficit(c)) + ((investable - totalDef) * (target.get(c) ?? 0)) / total] as const);
     let left = investable;
     for (const [c, amt] of [...alloc].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
-      if (rep.has(c)) left -= pushTrade(taxable.id, rep.get(c)!, 'buy', Math.min(left, Math.round(amt)));
+      if (amt <= 0) continue;
+      const sec = repFor(taxable, c);
+      if (sec) left -= pushTrade(taxable.id, sec, 'buy', Math.min(left, Math.round(amt)));
+      else noteMissing(taxable, c);
     }
     // The share meant for a class with nothing to buy tops up the other underweight classes, never past their targets;
     // the rest stays as cash (`cashLeft`).
-    for (const c of classes.filter((x) => rep.has(x) && deficit(x) > 0).sort((a, b) => deficit(b) - deficit(a) || a.localeCompare(b))) {
+    for (const c of classes.filter((x) => repFor(taxable, x) && deficit(x) > 0).sort((a, b) => deficit(b) - deficit(a) || a.localeCompare(b))) {
       if (left < minTrade || left <= 0) break;
-      left -= pushTrade(taxable.id, rep.get(c)!, 'buy', Math.min(left, Math.round(deficit(c))));
+      left -= pushTrade(taxable.id, repFor(taxable, c)!, 'buy', Math.min(left, Math.round(deficit(c))));
     }
   }
-  // 2. Still out of band → trade inside tax-advantaged accounts (sell over, buy under, same account).
-  for (const acct of sheltered) {
-    const over = [...target.keys()].filter((c) => deficit(c) < 0 && outOfBand(c));
-    for (const c of over) {
-      const lotsHere = book.lots.filter((x) => x.accountId === acct.id && l.secById.get(x.secId)?.cls === c);
-      for (const lot of lotsHere) {
-        const sec = l.secById.get(lot.secId)!;
-        const avail = lot.qty * price(sec.key) * 100;
-        const need = -deficit(c);
-        if (need <= minTrade) break;
-        const sold = pushTrade(acct.id, sec, 'sell', Math.min(avail, need));
-        if (!sold) continue;
-        // buy the most underweight class with the proceeds, in the same account
-        let left = sold;
-        for (const u of [...target.keys()].filter((x) => deficit(x) > 0 && rep.has(x) && x !== 'Cash').sort((a, b) => deficit(b) - deficit(a))) {
-          if (left < minTrade) break;
-          left -= pushTrade(acct.id, rep.get(u)!, 'buy', Math.min(left, deficit(u)));
-        }
-      }
-    }
-  }
-  // 3. Taxable sells only if allowed: losses first, then highest basis.
+  // 2. Still out of band → swap inside one account: what is over for what is under and can be bought there. The buys
+  //    are worked out first, so nothing is sold with nothing to buy.
   let estGain = 0;
-  if (req.allowTaxableSells) {
-    const over = [...target.keys()].filter((c) => deficit(c) < 0 && outOfBand(c));
-    for (const c of over) {
-      const lots = book.lots
-        .filter((x) => l.acctById.get(x.accountId)?.tax === 'taxable' && l.secById.get(x.secId)?.cls === c)
-        .map((x) => ({ x, sec: l.secById.get(x.secId)!, gainPer: price(l.secById.get(x.secId)!.key) * 100 - x.cost }))
-        .sort((a, b) => (a.gainPer < 0 ? -1 : 0) - (b.gainPer < 0 ? -1 : 0) || a.gainPer - b.gainPer || b.x.cost - a.x.cost);
-      for (const { x, sec, gainPer } of lots) {
-        const need = -deficit(c);
-        if (need <= minTrade) break;
-        const dollars = Math.min(x.qty * price(sec.key) * 100, need);
-        const qty = dollars / (price(sec.key) * 100);
-        const sold = pushTrade(x.accountId, sec, 'sell', dollars, gainPer * qty);
+  const under = () => [...target.keys()].filter((x) => x !== 'Cash' && deficit(x) > 0).sort((a, b) => deficit(b) - deficit(a) || a.localeCompare(b));
+  const swapWithin = (acct: PfAccount, sellLots: (cls: string) => { sec: PfSecurity; qty: number; gainPer?: number }[]) => {
+    for (const over of [...target.keys()].filter((c) => c !== 'Cash' && deficit(c) < 0 && outOfBand(c))) {
+      if (!sellLots(over).length) continue;
+      const missing = under().filter((c) => !repFor(acct, c));
+      for (const c of missing) if (outOfBand(c)) noteMissing(acct, c);
+      let want = Math.min(-deficit(over), under().filter((c) => repFor(acct, c)).reduce((a, c) => a + deficit(c), 0));
+      for (const { sec, qty, gainPer } of sellLots(over)) {
+        if (want < Math.max(1, minTrade)) break;
+        const p = price(sec.key) * 100;
+        const sold = pushTrade(acct.id, sec, 'sell', Math.min(qty * p, want), gainPer === undefined ? undefined : (gainPer * Math.min(qty * p, want)) / p);
         if (!sold) continue;
-        estGain += gainPer * qty;
+        if (gainPer !== undefined) estGain += (gainPer * sold) / p;
+        want -= sold;
         let left = sold;
-        for (const u of [...target.keys()].filter((y) => deficit(y) > 0 && rep.has(y) && y !== 'Cash').sort((a, b) => deficit(b) - deficit(a))) {
-          if (left < minTrade) break;
-          left -= pushTrade(x.accountId, rep.get(u)!, 'buy', Math.min(left, deficit(u)));
+        for (const u of under().filter((c) => repFor(acct, c))) {
+          if (left < minTrade || left <= 0) break;
+          left -= pushTrade(acct.id, repFor(acct, u)!, 'buy', Math.min(left, deficit(u)));
         }
       }
+    }
+  };
+  const lotsIn = (acct: PfAccount, cls: string) => book.lots.filter((x) => x.accountId === acct.id && l.secById.get(x.secId)?.cls === cls).map((x) => ({ x, sec: l.secById.get(x.secId)! }));
+  for (const acct of sheltered) swapWithin(acct, (cls) => lotsIn(acct, cls).map(({ x, sec }) => ({ sec, qty: x.qty })));
+  // 3. Taxable sells only if allowed: losses first, then the highest cost (the smallest gain).
+  if (req.allowTaxableSells) {
+    for (const acct of l.accounts.filter((a) => a.tax === 'taxable')) {
+      swapWithin(acct, (cls) =>
+        lotsIn(acct, cls)
+          .map(({ x, sec }) => ({ sec, qty: x.qty, gainPer: price(sec.key) * 100 - x.cost, cost: x.cost }))
+          .sort((a, b) => Number(b.gainPer < 0) - Number(a.gainPer < 0) || a.gainPer - b.gainPer || b.cost - a.cost),
+      );
     }
   }
   // After: the whole portfolio as the summary counts it, with a Cash class for what stays uninvested.
@@ -855,7 +1026,6 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
     }
   }
   const spent = trades.filter((t) => t.side === 'buy').reduce((a, t) => a + strToCents(t.amount), 0) - trades.filter((t) => t.side === 'sell').reduce((a, t) => a + strToCents(t.amount), 0);
-  const notes = [...target.keys()].filter((c) => c !== 'Cash' && deficit(c) > 0 && !rep.has(c) && outOfBand(c)).map((c) => `Nothing held in ${c} yet: use Add trade to buy your first ${c} holding`);
   if (idle > 0) notes.unshift(`Includes the cash already in ${taxable.name}`);
   return {
     trades: [...merged.values()].sort((a, b) => (a.side === b.side ? strToCents(b.amount) - strToCents(a.amount) : a.side === 'sell' ? -1 : 1)),
@@ -870,28 +1040,35 @@ function rebalance(ctx: MockCtx, l: PfLedger, req: { newCash: string; allowTaxab
 // ───────────────────────────────────────────────────────────────────────────── trade checks (Rust `book_problems`)
 
 /** Rows the book cannot honour: a sale of more shares than the account held on its date, a withdrawal of more cash. */
-export function bookProblems(l: PfLedger, txns: PfTxn[]): { id: Id; msg: string }[] {
+export function bookProblems(l: PfLedger, txns: PfTxn[], leaveOut = false): { id: Id; msg: string }[] {
   const out: { id: Id; msg: string }[] = [];
   const acct = (id: Id | null) => (id ? (l.acctById.get(id)?.name ?? 'this account') : 'this account');
   const sym = (id: Id | null) => (id ? (l.secById.get(id)?.key.split(':')[0] ?? 'shares') : 'shares');
   const outOf = (t: PfTxn) => (t.type === 'sell' || t.type === 'transfer_out') && !!t.secId;
-  const sorted = txns.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : Number(outOf(a)) - Number(outOf(b)) || (a.id < b.id ? -1 : 1)));
+  const turn = (t: PfTxn) => (t.type === 'split' ? 0 : outOf(t) ? 2 : 1);
+  const sorted = txns.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : turn(a) - turn(b) || (a.id < b.id ? -1 : 1)));
   const held = new Map<string, number>();
   for (const t of sorted) {
     if (!t.secId) continue;
+    if (t.type === 'split') {
+      for (const [k, h] of held) {
+        const [a, sec] = k.split('|');
+        if (splitApplies(t, a, sec)) held.set(k, splitShares(h, t.qty));
+      }
+      continue;
+    }
     const k = `${t.accountId}|${t.secId}`;
     const h = held.get(k) ?? 0;
     if (t.type === 'buy' || t.type === 'reinvest' || t.type === 'transfer_in') held.set(k, h + t.qty);
-    else if (t.type === 'split') held.set(k, h * (t.qty > 0 ? t.qty : 1));
     else if (outOf(t)) {
       if (t.qty > h + 1e-9) {
         out.push({ id: t.id, msg: `on ${t.date} ${acct(t.accountId)} held ${Math.round(h * 1e4) / 1e4} ${sym(t.secId)}: ${t.type === 'sell' ? 'a sale' : 'a transfer'} of ${t.qty} is more than that` });
-        held.set(k, 0);
+        if (!leaveOut) held.set(k, 0);
       } else held.set(k, h - t.qty);
     }
   }
   // Cash: money in settles before money out within a day; buys beyond the cash are new money, withdrawals are not.
-  const effect = (t: PfTxn) => (t.type === 'buy' ? -Math.abs(t.amount) : t.type === 'sell' || t.type === 'dividend' || t.type === 'interest' || t.type === 'return_of_capital' ? Math.abs(t.amount) : t.type === 'fee' ? -Math.abs(t.amount) : !t.secId && t.type === 'transfer_in' ? Math.abs(t.amount) : !t.secId && t.type === 'transfer_out' ? -Math.abs(t.amount) : 0);
+  const effect = (t: PfTxn) => (t.type === 'buy' ? -Math.abs(t.amount) : t.type === 'sell' ? Math.abs(t.amount) - t.fees : t.type === 'dividend' || t.type === 'interest' || t.type === 'return_of_capital' ? Math.abs(t.amount) : t.type === 'fee' ? -Math.abs(t.amount) : !t.secId && t.type === 'transfer_in' ? Math.abs(t.amount) : !t.secId && t.type === 'transfer_out' ? -Math.abs(t.amount) : 0);
   const byCash = txns.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : Number(effect(a) < 0) - Number(effect(b) < 0) || (a.id < b.id ? -1 : 1)));
   const cash = new Map<string, number>();
   for (const t of byCash) {
@@ -905,14 +1082,14 @@ export function bookProblems(l: PfLedger, txns: PfTxn[]): { id: Id; msg: string 
   return out;
 }
 
-function checkBook(ctx: MockCtx, l: PfLedger, after: PfTxn[], field: string): void {
+export function checkBook(ctx: MockCtx, l: PfLedger, after: PfTxn[], field: string): void {
   const before = new Set(bookProblems(l, l.txns).map((p) => p.id));
   const fresh = bookProblems(l, after).find((p) => !before.has(p.id));
   if (fresh) ctx.fail('INVALID', fresh.msg.charAt(0).toUpperCase() + fresh.msg.slice(1), { field });
 }
 
 /** An investment account row (`type` key; the tax treatment follows from it). */
-function createAccount(ctx: MockCtx, set: PfSet, name: string, type: string): Id {
+export function createAccount(ctx: MockCtx, set: PfSet, name: string, type: string): Id {
   const A = dbs(ctx).require(set.dbs.accounts);
   const tax = ['401k', '403b', 'ira', 'pension'].includes(type) ? 'deferred' : ['roth_ira', 'hsa', '529'].includes(type) ? 'free' : 'taxable';
   const optId = (propId: Id | undefined, k: string): string | null => {
@@ -929,6 +1106,116 @@ function createAccount(ctx: MockCtx, set: PfSet, name: string, type: string): Id
   return ctx.services.get<DbApi>('db.api')!.createRow(ctx, A.id, { values }).id;
 }
 
+// ───────────────────────────────────────────────────────────────────────────── writing entries
+
+/** The option of `propId` for `key`. */
+function optionFor(ctx: MockCtx, propId: Id | undefined, key: string): string | null {
+  if (!propId) return null;
+  const p = ctx.db.table<PropRecord>('db_properties').get(propId);
+  const opts = (p?.config.options as { id: string; name: string }[] | undefined) ?? [];
+  const n = (x: string) => x.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return opts.find((o) => o.id === key)?.id ?? opts.find((o) => n(o.id) === key || n(o.name) === key)?.id ?? null;
+}
+
+/** Rust `type_option`: the Type option for `key`, added to a workspace made before that kind existed. */
+function typeOption(ctx: MockCtx, propId: Id | undefined, key: string): string {
+  const have = optionFor(ctx, propId, key);
+  if (have || !propId) return have ?? key;
+  const name = key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
+  ctx.db.table<PropRecord>('db_properties').update(propId, (p) => void (p.config = { ...p.config, options: [...((p.config.options as unknown[] | undefined) ?? []), { id: key, name, color: 'gray' }] }));
+  return key;
+}
+
+/** Rust `add_security`: the row of a ticker not seen before. */
+export function addSecurity(ctx: MockCtx, set: PfSet, ticker: string, name: string, cls: string | undefined): Id {
+  const S = dbs(ctx).require(set.dbs.securities);
+  const values: Record<Id, CellValue> = { [S.primaryPropId]: { t: 'text', v: [{ text: name.trim() || ticker }] }, [S.roles['sec.ticker']]: { t: 'ticker', v: ticker } };
+  const c = optionFor(ctx, S.roles['sec.class'], cls ?? 'us_equity');
+  if (c) values[S.roles['sec.class']] = { t: 'select', v: c };
+  return ctx.services.get<DbApi>('db.api')!.createRow(ctx, S.id, { values }).id;
+}
+
+/** Rust `entry_title`. */
+export function entryTitle(kind: string, label: string): string {
+  return ({ buy: `Buy ${label}`, sell: `Sell ${label}`, dividend: `Dividend ${label}`, interest: `Interest ${label}`, reinvest: `Reinvest ${label}`, fee: `Fee ${label}`, deposit: 'Cash deposit', withdraw: 'Cash withdrawal', opening: `Already owned ${label}`, split: `Split ${label}`, price: `Price of ${label}` } as Record<string, string>)[kind];
+}
+
+export interface PfEntry {
+  title: string;
+  date: string;
+  type: string;
+  secId: Id | null;
+  accountId: Id | null;
+  qty: number | null;
+  /** In units of the currency. */
+  price: number | null;
+  /** In cents; `null` for a split or a price. */
+  amount: number | null;
+  fees: number;
+}
+
+/** Rust `entry_cells` and `put_entry`: writes an entry, or over the row `id`. */
+export function putEntry(ctx: MockCtx, set: PfSet, e: PfEntry, id?: Id): Id {
+  const X = dbs(ctx).require(set.dbs.txns);
+  const api = ctx.services.get<DbApi>('db.api')!;
+  const cur = baseCurrency(ctx);
+  const values: Record<Id, CellValue | null> = {
+    [X.primaryPropId]: { t: 'text', v: [{ text: e.title }] },
+    [X.roles['inv.date']]: { t: 'date', v: { start: e.date, time: false } },
+    [X.roles['inv.type']]: { t: 'select', v: typeOption(ctx, X.roles['inv.type'], e.type) },
+    [X.roles['inv.account']]: { t: 'relation', v: e.accountId ? [e.accountId] : [] },
+    [X.roles['inv.security']]: { t: 'relation', v: e.secId ? [e.secId] : [] },
+    [X.roles['inv.qty']]: e.qty !== null ? { t: 'number', v: e.qty } : null,
+    [X.roles['inv.price']]: e.price !== null ? { t: 'money', v: e.type === 'price' ? String(Math.round(e.price * 10_000) / 10_000) : centsToStr(Math.round(e.price * 100)), cur } : null,
+    [X.roles['inv.amount']]: e.amount !== null ? { t: 'money', v: centsToStr(e.amount), cur } : null,
+    [X.roles['inv.fees']]: { t: 'money', v: centsToStr(e.fees), cur },
+  };
+  if (id) {
+    api.updateRows(ctx, [{ id, values }]);
+    return id;
+  }
+  return api.createRow(ctx, X.id, { values: Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null)) as Record<Id, CellValue> }).id;
+}
+
+/** Rust `mark`: a stock split or a price set by hand, an entry about a security and not about an account's cash. */
+function mark(ctx: MockCtx, set: PfSet, l: PfLedger, req: PortfolioTradeReq): { id: Id; accountId: Id; securityId: Id } {
+  const positive = (field: string, v?: string): number | null => {
+    if (v === undefined || !v.trim()) return null;
+    const n = Number(v);
+    if (!Number.isFinite(n)) ctx.fail('INVALID', 'invalid amount', { field });
+    if (n <= 0) ctx.fail('INVALID', 'must be more than zero', { field });
+    return n;
+  };
+  const symbol = req.symbol?.trim().toUpperCase() ?? '';
+  if (!symbol) ctx.fail('INVALID', 'enter a ticker symbol', { field: 'symbol' });
+  if (req.date > ctx.clock.today()) ctx.fail('INVALID', 'choose today or a day before it', { field: 'date' });
+  const label = symbol.split(':')[0];
+  const sec = l.securities.find((s) => s.key.split(':')[0].toUpperCase() === label);
+  if (!sec) return ctx.fail('INVALID', `You don’t hold ${label} yet`, { field: 'symbol' });
+  const base: PfEntry = { title: entryTitle(req.type, label), date: req.date, type: req.type, secId: sec.id, accountId: null, qty: null, price: null, amount: null, fees: 0 };
+  if (req.type === 'price') {
+    const price = positive('price', req.price) ?? ctx.fail('INVALID', 'enter the price per share', { field: 'price' });
+    // One price a day: setting it again corrects it.
+    const same = l.prices.find((p) => p.secId === sec.id && p.date === req.date)?.id;
+    return { id: putEntry(ctx, set, { ...base, price }, req.id ?? same), accountId: '', securityId: sec.id };
+  }
+  const neu = positive('qty', req.qty) ?? ctx.fail('INVALID', 'enter how many new shares', { field: 'qty' });
+  const ratio = neu / (positive('oldShares', req.oldShares) ?? 1);
+  if (ratio > 1000 || ratio * 1000 < 1) ctx.fail('INVALID', 'check the numbers of the split', { field: 'qty' });
+  if (ratio === 1) ctx.fail('INVALID', 'the number of shares stays the same', { field: 'qty' });
+  if (req.accountId && !l.acctById.has(req.accountId)) ctx.fail('INVALID', 'unknown investment account', { field: 'accountId' });
+  const others = l.txns.filter((t) => t.id !== req.id);
+  const countsFor = (a: Id | null) => !req.accountId || req.accountId === a;
+  if (others.some((t) => t.type === 'split' && t.secId === sec.id && t.date === req.date && (!t.accountId || countsFor(t.accountId)))) ctx.fail('INVALID', `A split of ${label} on this day is already recorded`, { field: 'date' });
+  const held = rebuild({ ...l, txns: others.filter((t) => t.date < req.date) }).lots.some((x) => x.secId === sec.id && countsFor(x.accountId));
+  if (!held) ctx.fail('INVALID', `You held no ${label} before this day`, { field: 'date' });
+  checkBook(ctx, l, [...others, { id: req.id ?? '#new', date: req.date, type: 'split', secId: sec.id, qty: ratio, price: 0, amount: 0, fees: 0, accountId: req.accountId ?? null }], 'qty');
+  const id = putEntry(ctx, set, { ...base, qty: ratio, accountId: req.accountId ?? null }, req.id);
+  syncLots(ctx, set);
+  return { id, accountId: req.accountId ?? '', securityId: sec.id };
+}
+type PortfolioTradeReq = Req<'portfolio_trade'>;
+
 // ───────────────────────────────────────────────────────────────────────────── handlers
 
 export const handlers: MockHandlers = {
@@ -940,7 +1227,7 @@ export const handlers: MockHandlers = {
     const tax = (id: Id | null) => (id ? (l.acctById.get(id)?.tax ?? 'taxable') : 'taxable');
     const key = (secId: Id | null) => (secId ? (l.secById.get(secId)?.key ?? '') : '');
     return {
-      currency: 'USD',
+      currency: baseCurrency(ctx),
       dbs: { accounts: set.dbs.accounts, securities: set.dbs.securities, transactions: set.dbs.txns, targets: set.dbs.targets },
       accounts: l.accounts.map((a) => ({ id: a.id, name: a.name, type: a.type, tax: a.tax })),
       securities: l.securities.map((s) => ({ id: s.id, symbol: s.key, name: s.name, assetClass: s.cls })).sort((a, b) => (a.symbol < b.symbol ? -1 : 1)),
@@ -948,11 +1235,12 @@ export const handlers: MockHandlers = {
       income: l.txns
         .filter((t) => t.type === 'dividend' || t.type === 'interest' || t.type === 'reinvest')
         .map((t) => ({ id: t.id, date: t.date, symbol: key(t.secId), accountId: t.accountId ?? '', amount: centsToStr(Math.abs(t.amount) || Math.round(t.qty * t.price)), kind: t.type === 'interest' ? 'interest' : 'dividend', reinvested: t.type === 'reinvest', taxTreatment: tax(t.accountId) })),
-      txns: l.txns
-        .slice()
-        .reverse()
-        .slice(0, 500)
-        .map((t) => ({ id: t.id, date: t.date, type: t.type, symbol: key(t.secId), name: t.secId ? (l.secById.get(t.secId)?.name ?? '') : '', accountId: t.accountId ?? '', qty: t.qty ? String(t.qty) : null, price: t.price ? centsToStr(t.price) : null, amount: t.amount ? centsToStr(Math.abs(t.amount)) : null, fees: centsToStr(t.fees) })),
+      txns: [
+        ...l.txns.slice().reverse().slice(0, 500).map((t) => ({ id: t.id, date: t.date, type: t.type, symbol: key(t.secId), name: t.secId ? (l.secById.get(t.secId)?.name ?? '') : '', accountId: t.accountId ?? '', qty: t.qty ? String(t.qty) : null, price: t.price ? centsToStr(t.price) : null, amount: t.amount ? centsToStr(Math.abs(t.amount)) : null, fees: centsToStr(t.fees) })),
+        ...l.prices.slice().reverse().map((p) => ({ id: p.id, date: p.date, type: 'price', symbol: key(p.secId), name: l.secById.get(p.secId)?.name ?? '', accountId: '', qty: null, price: String(p.price), amount: null, fees: '0.00' })),
+      ]
+        .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+        .slice(0, 500),
       warnings: [],
       basisMethods: Object.fromEntries(l.accounts.map((a) => [a.id, a.basis])),
       basisDefault: l.basisDefault,
@@ -964,10 +1252,11 @@ export const handlers: MockHandlers = {
     const set = resolvePf(ctx, req.instanceId);
     const l = readPortfolio(ctx, set);
     const kind = req.type;
-    if (!['buy', 'sell', 'dividend', 'interest', 'reinvest', 'fee', 'deposit', 'withdraw'].includes(kind)) ctx.fail('INVALID', 'must be buy, sell, dividend, interest, reinvest, fee, deposit or withdraw', { field: 'type' });
-    if (req.id && !l.txns.some((t) => t.id === req.id)) ctx.fail('NOT_FOUND', 'investment transaction not found');
+    if (!['buy', 'sell', 'dividend', 'interest', 'reinvest', 'fee', 'deposit', 'withdraw', 'opening', 'split', 'price'].includes(kind)) ctx.fail('INVALID', 'must be buy, sell, dividend, interest, reinvest, fee, deposit, withdraw, opening, split or price', { field: 'type' });
+    if (req.id && !l.txns.some((t) => t.id === req.id) && !l.prices.some((p) => p.id === req.id)) ctx.fail('NOT_FOUND', 'investment transaction not found');
     const cashMove = kind === 'deposit' || kind === 'withdraw';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(req.date ?? '')) ctx.fail('INVALID', 'must be a date (YYYY-MM-DD)', { field: 'date' });
+    if (kind === 'split' || kind === 'price') return mark(ctx, set, l, req);
     const dec = (field: string, v?: string): number | null => {
       if (v === undefined || String(v).trim() === '') return null;
       const n = Number(v);
@@ -979,72 +1268,37 @@ export const handlers: MockHandlers = {
     const cash = dec('amount', req.amount);
     const fees = dec('fees', req.fees) ?? 0;
     if (fees < 0) ctx.fail('INVALID', 'must not be negative', { field: 'fees' });
-    const trades = kind === 'buy' || kind === 'sell' || kind === 'reinvest';
+    // `opening`: shares owned before they were recorded here, a transfer in at their cost (no cash pays for them).
+    const trades = kind === 'buy' || kind === 'sell' || kind === 'reinvest' || kind === 'opening';
     if (trades && !(qty !== null && qty > 0)) ctx.fail('INVALID', 'enter how many shares', { field: 'qty' });
     if (trades && !(price !== null && price >= 0)) ctx.fail('INVALID', 'enter the price per share', { field: 'price' });
     if (!trades && !(cash !== null && cash > 0)) ctx.fail('INVALID', 'enter the amount', { field: 'amount' });
     const symbol = cashMove ? '' : req.symbol?.trim().toUpperCase() || '';
     if (!symbol && kind !== 'interest' && kind !== 'fee' && !cashMove) ctx.fail('INVALID', 'enter a ticker symbol', { field: 'symbol' });
-    const db = (id: Id) => dbs(ctx).require(id);
-    const S = db(set.dbs.securities);
-    const X = db(set.dbs.txns);
-    const optId = (propId: Id | undefined, k: string): string | null => {
-      if (!propId) return null;
-      const p = ctx.db.table<PropRecord>('db_properties').get(propId);
-      const opts = (p?.config.options as { id: string; name: string }[] | undefined) ?? [];
-      const n = (x: string) => x.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-      return opts.find((o) => o.id === k)?.id ?? opts.find((o) => n(o.id) === k || n(o.name) === k)?.id ?? null;
-    };
-    const api = ctx.services.get<DbApi>('db.api')!;
     let accountId = req.accountId ?? l.accounts[0]?.id;
     if (req.accountId && !l.acctById.has(req.accountId)) ctx.fail('INVALID', 'unknown investment account', { field: 'accountId' });
     const sec = symbol ? l.securities.find((s) => s.key.split(':')[0].toUpperCase() === symbol.split(':')[0] || s.key.toUpperCase() === symbol) : undefined;
     const gross = trades ? (cash ?? (qty ?? 0) * (price ?? 0)) : (cash ?? 0);
-    const storedType = kind === 'deposit' ? 'transfer_in' : kind === 'withdraw' ? 'transfer_out' : kind;
+    const storedType = kind === 'deposit' || kind === 'opening' ? 'transfer_in' : kind === 'withdraw' ? 'transfer_out' : kind;
     // The mock's lot replay reads a buy's cost as |amount| (fees included), sells' proceeds as |amount| − fees.
     const amountCents = Math.round(gross * 100) + (kind === 'buy' || kind === 'reinvest' ? Math.round(fees * 100) : 0);
     // Rust `check_book`: every sale needs the shares on its date, every withdrawal the cash (new problems only).
     const candidate: PfTxn = { id: req.id ?? '#new', date: req.date, type: storedType, secId: sec?.id ?? (symbol ? '#new-sec' : null), qty: trades ? (qty ?? 0) : 0, price: trades ? Math.round((price ?? 0) * 100) : 0, amount: amountCents, fees: Math.round(fees * 100), accountId: accountId ?? '#new-account' };
     checkBook(ctx, l, [...l.txns.filter((t) => t.id !== req.id), candidate], trades ? 'qty' : 'amount');
     if (!accountId) accountId = createAccount(ctx, set, 'Brokerage', 'taxable');
-    let securityId: Id | null = sec?.id ?? null;
-    if (symbol && !sec) {
-      const values: Record<Id, CellValue> = { [S.primaryPropId]: { t: 'text', v: [{ text: req.name?.trim() || symbol }] }, [S.roles['sec.ticker']]: { t: 'ticker', v: symbol } };
-      const c = optId(S.roles['sec.class'], req.assetClass ?? 'us_equity');
-      if (c) values[S.roles['sec.class']] = { t: 'select', v: c };
-      securityId = api.createRow(ctx, S.id, { values }).id;
-    }
-    const label = symbol ? symbol.split(':')[0] : 'cash';
-    const title = ({ buy: `Buy ${label}`, sell: `Sell ${label}`, dividend: `Dividend ${label}`, interest: `Interest ${label}`, reinvest: `Reinvest ${label}`, fee: `Fee ${label}`, deposit: 'Cash deposit', withdraw: 'Cash withdrawal' } as Record<string, string>)[kind];
-    const typeId = optId(X.roles['inv.type'], storedType) ?? storedType;
-    const values: Record<Id, CellValue | null> = {
-      [X.primaryPropId]: { t: 'text', v: [{ text: title }] },
-      [X.roles['inv.date']]: { t: 'date', v: { start: req.date, time: false } },
-      [X.roles['inv.type']]: { t: 'select', v: typeId },
-      [X.roles['inv.account']]: { t: 'relation', v: [accountId] },
-      [X.roles['inv.security']]: { t: 'relation', v: securityId ? [securityId] : [] },
-      [X.roles['inv.qty']]: trades && qty !== null ? { t: 'number', v: qty } : null,
-      [X.roles['inv.price']]: trades && price !== null ? { t: 'money', v: centsToStr(Math.round(price * 100)), cur: 'USD' } : null,
-      [X.roles['inv.amount']]: { t: 'money', v: centsToStr(amountCents), cur: 'USD' },
-      [X.roles['inv.fees']]: { t: 'money', v: centsToStr(Math.round(fees * 100)), cur: 'USD' },
-    };
-    if (req.id) {
-      api.updateRows(ctx, [{ id: req.id, values }]);
-      syncLots(ctx, set);
-      return { id: req.id, accountId, securityId };
-    }
-    const fresh = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null)) as Record<Id, CellValue>;
-    const row = api.createRow(ctx, X.id, { values: fresh });
+    const securityId: Id | null = sec?.id ?? (symbol ? addSecurity(ctx, set, symbol, req.name ?? '', req.assetClass) : null);
+    const entry: PfEntry = { title: entryTitle(kind, symbol ? symbol.split(':')[0] : 'cash'), date: req.date, type: storedType, secId: securityId, accountId, qty: trades ? qty : null, price: trades ? price : null, amount: amountCents, fees: Math.round(fees * 100) };
+    const id = putEntry(ctx, set, entry, req.id);
     // Rust `refresh_lots`: the Lots database follows the trade at once.
     syncLots(ctx, set);
-    return { id: row.id, accountId, securityId };
+    return { id, accountId, securityId };
   },
 
   /** Rust `portfolio_trade_delete`: refused while a later sale or withdrawal depends on the transaction. */
   portfolio_trade_delete: (req, ctx) => {
     const set = resolvePf(ctx, req.instanceId);
     const l = readPortfolio(ctx, set);
-    if (!l.txns.some((t) => t.id === req.id)) ctx.fail('NOT_FOUND', 'investment transaction not found');
+    if (!l.txns.some((t) => t.id === req.id) && !l.prices.some((p) => p.id === req.id)) ctx.fail('NOT_FOUND', 'investment transaction not found');
     checkBook(ctx, l, l.txns.filter((t) => t.id !== req.id), 'id');
     ctx.db.table<RowRecord>('db_rows').update(req.id, (x) => void (x.deletedAt = ctx.clock.now()));
     ctx.services.get<DbApi>('db.api')!.emitChanged(ctx, set.dbs.txns);
@@ -1116,7 +1370,8 @@ export const handlers: MockHandlers = {
     }
     const flows = [{ date: pts[0].day, amount: -pts[0].value }, ...pts.slice(1).filter((p) => p.flow).map((p) => ({ date: p.day, amount: -p.flow })), { date: today, amount: pts[pts.length - 1].value }].filter((f) => f.amount !== 0);
     return {
-      t: pts.map((p) => new Date(`${p.day}T12:00:00`).getTime()),
+      // Midnight UTC of each day, as Rust `date_to_millis`.
+      t: pts.map((p) => Date.parse(`${p.day}T00:00:00Z`)),
       value: pts.map((p) => p.value / 100),
       contributions: pts.map((p) => p.contrib / 100),
       twr,
@@ -1132,25 +1387,21 @@ export const handlers: MockHandlers = {
     const book = rebuild(l);
     const today = ctx.clock.today();
     const year = Number(req.year) || Number(today.slice(0, 4));
-    const out: { month: string; paid: string; projected: string }[] = [];
-    for (let m = 1; m <= 12; m++) {
-      const key = `${year}-${String(m).padStart(2, '0')}`;
-      const paid = book.dividends.filter((d) => d.date.startsWith(key)).reduce((s, d) => s + d.amount, 0);
-      let projected = 0;
-      if (key >= today.slice(0, 7)) {
-        // Same month last year, scaled by today's position sizes.
-        const ly = `${year - 1}-${String(m).padStart(2, '0')}`;
-        const last = book.dividends.filter((d) => d.date.startsWith(ly));
-        for (const d of last) {
-          const qtyThen = rebuild(l, d.date).lots.filter((x) => x.secId === d.secId && x.accountId === d.accountId).reduce((s, x) => s + x.qty, 0);
-          const qtyNow = book.lots.filter((x) => x.secId === d.secId && x.accountId === d.accountId).reduce((s, x) => s + x.qty, 0);
-          projected += qtyThen > 0 ? (d.amount * qtyNow) / qtyThen : 0;
-        }
-        if (key === today.slice(0, 7)) projected = Math.max(0, projected - paid);
+    const held = new Map<Id, number>();
+    for (const x of book.lots) held.set(x.secId, (held.get(x.secId) ?? 0) + x.qty);
+    const paid = new Array<number>(12).fill(0);
+    const projected = new Array<number>(12).fill(0);
+    for (const d of book.dividends) if (d.kind === 'dividend' && d.date <= today && Number(d.date.slice(0, 4)) === year) paid[Number(d.date.slice(5, 7)) - 1] += d.amount;
+    // Rust `dividends::calendar`: each payer's last regular date, stepped by how often it pays.
+    for (const f of dividendOutlook(book, held, today).bySecurity) {
+      for (let k = 1; k <= 24; k++) {
+        const d = addMonths(f.last, (12 / f.frequency) * k);
+        const y = Number(d.slice(0, 4));
+        if (y > year) break;
+        if (d > today && y === year) projected[Number(d.slice(5, 7)) - 1] += f.forward / f.frequency;
       }
-      out.push({ month: key, paid: centsToStr(paid), projected: centsToStr(Math.round(projected)) });
     }
-    return out;
+    return paid.map((c, m) => ({ month: `${year}-${String(m + 1).padStart(2, '0')}`, paid: centsToStr(c), projected: centsToStr(Math.round(projected[m])) }));
   },
 
   portfolio_realized: (req, ctx) => {
@@ -1197,7 +1448,7 @@ export function setup(ctx: MockCtx): void {
     const y = String(year);
     const taxableIds = new Set(l.accounts.filter((a) => a.tax === 'taxable').map((a) => a.id));
     const ev = book.realized.filter((e) => e.sold.startsWith(y) && taxableIds.has(e.accountId));
-    const div = book.dividends.filter((d) => d.date.startsWith(y) && d.accountId && taxableIds.has(d.accountId)).reduce((s, d) => s + d.amount, 0);
+    const div = book.dividends.filter((d) => d.kind === 'dividend' && d.date.startsWith(y) && d.accountId && taxableIds.has(d.accountId)).reduce((s, d) => s + d.amount, 0);
     return { stcg: ev.filter((e) => e.term === 'short').reduce((s, e) => s + e.gain, 0), ltcg: ev.filter((e) => e.term === 'long').reduce((s, e) => s + e.gain, 0), dividends: div };
   });
 }

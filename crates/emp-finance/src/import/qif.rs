@@ -278,6 +278,7 @@ pub fn parse(
         sections: out_sections,
         warnings,
         date_ambiguity: ambiguity,
+        unread: Vec::new(),
     })
 }
 

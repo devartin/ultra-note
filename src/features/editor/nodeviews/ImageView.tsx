@@ -5,16 +5,18 @@
  */
 import type { NodeViewProps } from '@tiptap/react';
 import { NodeSelection } from '@tiptap/pm/state';
-import { AlignCenter, AlignLeft, AlignRight, ArrowUpRight, Globe, ImagePlus, Link2, Loader2, RefreshCw, Upload } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { AlignCenter, AlignLeft, AlignRight, ArrowUpRight, Globe, ImagePlus, Link2, Loader2, RefreshCw } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, hasCode } from '@/backend';
 import type { AssetDTO } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { isPhone } from '@/lib/phone';
 import { notify } from '@/stores/toasts';
 import { useSettings } from '@/stores/settings';
 import { Button } from '@/ui/Button';
 import { cachedAsset, dataUriToBlob, loadAsset, pickFiles, uploadBlob } from '../lib/assets';
 import { editorContext } from '../lib/context';
+import { fillAsset } from '../lib/editorCommands';
 
 type Align = 'left' | 'center' | 'right';
 
@@ -38,6 +40,31 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
     setCaptionDraft(v);
     updateAttributes({ caption: v.slice(0, 500) });
   };
+
+  // A long caption takes the lines it needs, also when the picture or the window gets narrower.
+  const captionRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = captionRef.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.height = '0px';
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    fit();
+    let width = el.clientWidth;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(fit);
+    });
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [captionDraft, asset]);
 
   useEffect(() => {
     let live = true;
@@ -82,16 +109,22 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
     if (typeof pos === 'number') editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)));
   };
 
+  // The empty block becomes the photo and the caret goes under it; a replaced photo leaves the caret alone.
+  const place = (a: AssetDTO) => {
+    const pos = getPos();
+    if (!assetId && typeof pos === 'number') fillAsset(editor, pos, { assetId: a.id, pendingUrl: null });
+    else updateAttributes({ assetId: a.id, pendingUrl: null });
+  };
+
   async function upload(files?: File[]) {
     const list = files ?? (await pickFiles('image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml'));
     const f = list[0];
     if (!f) return;
     setBusy(true);
     try {
-      const a = await uploadBlob(ctx.workspaceId, f, f.name);
-      updateAttributes({ assetId: a.id, pendingUrl: null });
+      place(await uploadBlob(ctx.workspaceId, f, f.name));
     } catch (e) {
-      notify.fromError(e, "Couldn’t upload that image");
+      notify.fromError(e, "Couldn’t add that photo");
     } finally {
       setBusy(false);
     }
@@ -101,12 +134,11 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
     if (!url) return;
     setBusy(true);
     try {
-      const a = await api.asset.importUrl({ workspaceId: ctx.workspaceId, url });
-      updateAttributes({ assetId: a.id, pendingUrl: null });
+      place(await api.asset.importUrl({ workspaceId: ctx.workspaceId, url }));
       setLinkMode(false);
     } catch (e) {
       // Network failures carry resolver text ("DNS lookup failed: …"); say what to do instead (ED-24).
-      if (hasCode(e, 'NETWORK')) notify.error("Couldn’t load that image", { description: "Ultranote couldn’t reach that address. Check the link and your connection, or upload the image instead." });
+      if (hasCode(e, 'NETWORK')) notify.error("Couldn’t load that image", { description: "Ultranote couldn’t reach that address. Check the link and your connection, or choose the photo from this computer." });
       else notify.fromError(e, "Couldn’t load that image");
     } finally {
       setBusy(false);
@@ -175,20 +207,18 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
           >
             <input autoFocus className="emp-img-link-input" placeholder="https://…/photo.jpg" value={link} onChange={(e) => setLink(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setLinkMode(false)} />
             <Button size="sm" variant="primary" type="submit" loading={busy} disabled={!link}>
-              Embed
+              Add
             </Button>
           </form>
         ) : (
           <>
-            <span className="emp-img-ph-title">Add an image</span>
-            <span className="emp-img-ph-sub">Drop a file, paste, or</span>
-            <span className="flex-1" />
-            <Button size="sm" variant="secondary" icon={Upload} onClick={() => void upload()}>
-              Upload
+            <Button size="sm" variant="secondary" onClick={() => void upload()}>
+              Choose a photo
             </Button>
             <Button size="sm" variant="ghost" icon={Link2} onClick={() => setLinkMode(true)}>
-              Embed link
+              Use a link
             </Button>
+            {isPhone ? null : <span className="emp-img-ph-sub">or drop or paste one here</span>}
           </>
         )}
       </div>
@@ -253,16 +283,20 @@ export default function ImageView({ node, updateAttributes, editor, getPos, sele
         ) : null}
       </div>
       {!readOnly || caption ? (
-        <input
+        <textarea
+          ref={captionRef}
           className="emp-img-caption"
+          rows={1}
           value={captionDraft}
           readOnly={readOnly}
+          maxLength={500}
+          aria-label="Caption"
           placeholder="Write a caption…"
-          onChange={(e) => setCaption(e.target.value)}
+          onChange={(e) => setCaption(e.target.value.replace(/\s*\n\s*/g, ' '))}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === 'Escape') {
               e.preventDefault();
-              (e.target as HTMLInputElement).blur();
+              (e.target as HTMLTextAreaElement).blur();
               editor.commands.focus();
             }
           }}

@@ -4,8 +4,10 @@
  * shift / ⌘ selection, drag-select with auto-scroll, header selection, column / row resize (double-click to fit),
  * the fill handle (⌥ to copy instead of extending a series), point mode while typing a formula, and the context menu.
  */
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { entry } from '@/app/entry';
 import { isMac } from '@/lib/platform';
+import { AlertDialog } from '@/ui/AlertDialog';
 import { ContextMenu, ContextMenuTrigger } from '@/ui/ContextMenu';
 import { CellEditor } from './CellEditor';
 import { MAX_COLS, MAX_ROWS, normRect, rectContains } from './engine/addr';
@@ -25,14 +27,14 @@ type Drag =
 
 export interface GridViewProps {
   ctrl: GridController;
-  ui: GridKeyUi & { openCondFormat(): void };
+  ui: GridKeyUi & { openCondFormat(at?: 'cell'): void; openList?(): void; openSummary?(): void };
   barRef: React.RefObject<HTMLTextAreaElement | null>;
 }
 
 const EDGE = 4;
 
 // Charts and filter keys load with the first sheet that has one (plain sheets don't pay for them).
-const SheetObjects = lazy(() => import('./objects/SheetObjects'));
+const SheetObjects = entry(() => import('./objects/SheetObjects'));
 
 export function GridView({ ctrl, ui, barRef }: GridViewProps) {
   useGridVersion(ctrl);
@@ -46,6 +48,10 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
   const autoRaf = useRef(0);
   const [menuZone, setMenuZone] = useState<'cell' | 'colhead' | 'rowhead'>('cell');
   const objectsShown = useRef(false);
+  // The last merge question, so its text stays while the dialog closes.
+  const asked = useRef(ctrl.mergeAsk);
+  if (ctrl.mergeAsk) asked.current = ctrl.mergeAsk;
+  const lost = asked.current?.lost ?? 0;
 
   // Canvas renderer lifecycle.
   useLayoutEffect(() => {
@@ -139,7 +145,12 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
       const bottom = ctrl.rowY(h.r, l) + ctrl.rows.size(h.r);
       const top = ctrl.rowY(h.r, l);
       if (Math.abs(y - bottom) <= EDGE) return { axis: 'rows', index: h.r };
-      if (Math.abs(y - top) <= EDGE && h.r > 0) return { axis: 'rows', index: h.r - 1 };
+      if (Math.abs(y - top) <= EDGE && h.r > 0) {
+        // Not a row the filter hides (its new height would not show); one that someone hid can be pulled open.
+        let i = h.r - 1;
+        while (i > 0 && ctrl.rows.isFiltered(i)) i--;
+        return ctrl.rows.isFiltered(i) ? null : { axis: 'rows', index: i };
+      }
     }
     return null;
   };
@@ -414,7 +425,7 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
   const spacerW = l.headerW + ctrl.cols.total();
   const spacerH = l.headerH + ctrl.rows.total();
   return (
-    <div ref={rootRef} className="emp-sheet-grid" data-undo-scope="" role="grid" aria-label={`${ctrl.sheet?.name ?? 'Sheet'} grid`} aria-rowcount={ctrl.rows.count} aria-colcount={ctrl.cols.count}>
+    <div ref={rootRef} className="emp-sheet-grid" data-undo-scope="" role="group" aria-label={ctrl.sheet?.name ?? 'Sheet'}>
       <canvas ref={baseRef} className="emp-sheet-canvas" aria-hidden />
       <canvas ref={overRef} className="emp-sheet-canvas" aria-hidden />
       <ContextMenu modal={false}>
@@ -437,14 +448,22 @@ export function GridView({ ctrl, ui, barRef }: GridViewProps) {
             <div style={{ width: spacerW, height: spacerH }} />
           </div>
         </ContextMenuTrigger>
-        <GridContextMenu ctrl={ctrl} zone={menuZone} onCondFormat={ui.openCondFormat} />
+        <GridContextMenu ctrl={ctrl} zone={menuZone} onCondFormat={() => ui.openCondFormat('cell')} onList={ui.openList} onSummary={ui.openSummary} />
       </ContextMenu>
       {objectsShown.current ? (
-        <Suspense fallback={null}>
-          <SheetObjects ctrl={ctrl} scrollRef={scrollRef} />
-        </Suspense>
+        <SheetObjects.C ctrl={ctrl} scrollRef={scrollRef} />
       ) : null}
       <CellEditor ctrl={ctrl} ui={keyUi} gridRef={rootRef} barRef={barRef} />
+      <AlertDialog
+        open={!!ctrl.mergeAsk}
+        onOpenChange={(o) => {
+          if (!o && ctrl.mergeAsk) void ctrl.answerMerge(false);
+        }}
+        title="Merge these cells?"
+        description={lost === 1 ? 'Only the top-left value is kept. The other value is removed.' : `Only the top-left value is kept. The other ${lost.toLocaleString()} values are removed.`}
+        confirmLabel="Merge"
+        onConfirm={() => ctrl.answerMerge(true)}
+      />
     </div>
   );
 }

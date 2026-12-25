@@ -1,43 +1,49 @@
-# Ultranote UI kit v3 "Paper, ink and keys": guide for feature teams
+# Ultranote UI kit: guide for feature teams
 
-The binding spec is `docs/DESIGN.md` (v3). This page is the short version: **which primitive or class to use for
-what**. Live reference: `ui-gallery.html` (add `?theme=dark|midnight`). Every v2 component API still compiles;
-retired props are accepted and ignored (marked `@deprecated`).
+> How everything looks is decided in `docs/design/LOOK.md` (binding). This page is the short version: **which component, class
+> or token to use for what**. Live reference: `ui-gallery.html` (add `?theme=dark|midnight`). Retired props are accepted and
+> ignored (marked `@deprecated`).
 
-## 1. Surfaces and depth (`src/styles/material.css`)
+## 0. Before anything: calm surface, full power (ALMANAC §0)
+
+At rest: one focal point, one accent key, at most three regions, one chart, seven rows, three header actions. The rest is one
+step away (hover, focus, selection, the "…" menu) and every feature is found by name in search. Never remove one.
+
+## 1. The frame
+
+The window is a dark chassis with the sidebar in it; the page is a raised sheet 8px inside it (`features/shell`). A screen draws
+no background, no outer border and no space above its header.
 
 | Need | Use | Notes |
 |---|---|---|
-| The primary action (≤ 1 per view) | `<Button variant="primary">` | the ink key |
-| Any other action | `<Button>` (paper key), `variant="ghost"` (ink wash), `<IconButton>` | no lifts, no glows; press is CSS |
-| A section | `<Text v="section">` or `<Card title>` | a 14/600 head over a hairline. Cards have **no frame** by default |
-| The one framed container in a view | `<Card framed>` or `.panel` | hairline, radius 10, no shadow. A frame inside a frame loses its border |
-| A field / bed | `<Input>` etc., or `.well` | flat; focus = 2px ink ring |
-| Something you summoned | `<Menu>`, `<Popover>`, `<Dialog>`, `<Sheet>`, `toast()` | opaque paper with E2 / E3; `.glass-1/2` resolve to the same |
-| A divider | a 1px `border-default` / `<Separator>` | `.groove-*` now renders a 1px hairline |
-| A selected row | `bg-selected` (`--state-selected`) | flat. Never a raised slab |
+| The header of an app or a list screen | `<PageBand title tabs actions menu sentence>` (`AppHeader`, `HubPage` render it) | one 60px line; at most three actions, the last one the accent key; the tabs fold under the title by themselves when there is no room |
+| The screen's "…" menu | `menu` of the band, or `useBarMenu(menu)` from `shell/barSlot` | it stands at the right end of the top bar; in a page open at the side it stays in place |
+| Code that loads later (a screen, a tab, a dialog) | `entry()` and `<Waiting.Provider>` from `@/app/entry`, `registerLatePreload` from `@/app/boot` | never `React.lazy`: React holds the skeleton for ~300 ms |
 
-Retired and inert: `.grain`, `.canvas-halo` (= canvas colour), `.emp-aurora`, `.stage-canvas` (= window colour),
-`data-light`, `<EdgeLight/>`, `data-tilt`, `<Tilt>`, `<Specular>`, `<Magnetic>`, `--glow-*`, the button sheen.
+## 2. Surfaces, colour, type
 
-## 2. Type and numbers
+| Need | Use | Notes |
+|---|---|---|
+| The one thing to press | `<Button variant="primary">` | the accent key, one per screen |
+| Any other action | `<Button>` (raised), `variant="ghost"`, `variant="link"`, `<IconButton>` | press is CSS |
+| Something to type into | `<Input>`, `<SearchField>`, … or `.well` | cut in; focus is `--edge-focus` |
+| Tabs, a choice of 2 to 5 | `<Tabs>`, `<Segmented>` | a groove with one raised key |
+| A section | `<Section title summary action>` | a 15/20 head; no rule, no frame; 34 to 36px between sections |
+| A list row | `.emp-row` (`data-interactive`, `data-current`), `.emp-reveal-actions` | 40px, no lines at rest; the wash reaches `--row-bleed` past the text; one raised current row |
+| A table | `.emp-data` | header 32, rows 36, hairlines |
+| Something summoned | `<Menu>`, `<Popover>`, `<Dialog>`, `<Sheet>`, `toast()` | the float: `--bg-overlay`, `--edge-float` |
+| An outline | `--edge-line`, `--edge-line-strong`, `--edge-ring`, `--edge-picked`, `--edge-error` | box shadows are tokens only |
+| Radii | `--radius-bar` 3 · `xs` 5 · `sm` 6 · `md` 8 · `lg` 10 · `xl` 12 · `2xl` 14 · `key` 15 | nothing else |
 
-- `<Text v="title|h1|h2|h3|section|body|doc|ui|small|micro|mono" tone weight as>` — the only type primitive.
-  Weights 400 / 500 / 600 / 700; no uppercase eyebrows; sentence case.
-- `<Amount value role="hero|lg|row|axis" total exact colored dimCents align />` — money set like a statement:
-  tabular, symbol at full size, U+2212, ≥ 1,000 drops cents on summaries, ledger cents in tertiary, `exact` hero
-  balances get superscript cents (the decimal stays in the DOM, visually hidden, so copy and screen readers get
-  "4,218.37"). One `hero` per view.
-- `<Delta money percent points text dir invert label digits arrow />` — "↗ $1,342 (4.6%) vs last month", text with a
-  drawn arrow; it copies as "Up $1,342 (4.6%) vs last month".
-  Use `points` for differences between rates. `<DeltaPill>` still works (it renders the same text) but new code
-  imports `Delta`; the ratchet counts DeltaPill imports.
-- `<KpiTile>` is a labelled figure now (20/26 500; `size="xl"` = the 32/38 600 hero).
-- `<RollingNumber value format />` — the final value is in the DOM at frame 1. It never rolls on its own: call
-  `markUserEdit()` (same module) in the edit handler right before committing a user-typed value and the next change
-  rolls (`roll="edit"`, default); `roll="always" | "never"` override. `countUp*` props are ignored.
-- Charts: one ink line, no gridlines, no gradient fill, dotted start reference, crosshair rewrites the header
-  (`HeroAreaChart`, `onScrub`). Colour only for multi-series. `Sparkline` is a line and a dot.
+- **Colour belongs to the person's own things.** `hue(name)` (`charts/hue`) for a stored colour name, `tintOf()` (`calendar/prefs`)
+  for an event, `habitHue(habit)` and `projectHue(page)` (`ui/habitHue`) for a habit and a project. As CSS: `--c-blue`,
+  `--c-blue-text`, `--c-blue-wash` and so on. The same thing has the same colour on every screen.
+- Coral text (`--late-text`) = late or over. Green text (`--gain-text`) = money in. Nothing else is red or green, not even "Delete"
+  in a menu: the confirmation has the red key.
+- Icons at rest are `--icon`, opaque. The current sidebar row has its glyph filled in (`Sidebar/FilledGlyph.tsx`).
+- `<Text v tone>` is the type component; classes `.t-app .t-section .t-figure .t-hero .t-lede`. One face, weights 400, 500, 600.
+- `<Amount value role total exact dimCents>`, `<Delta>`, `<KpiTile>`, `<RollingNumber>` (it rolls only after `markUserEdit()`).
+- Charts: `src/charts`, coloured through `hue()`; at most three gridlines; `WeekMarks`, `MonthStack`, `PaceChart`, `DayStrip` (`ui/day`).
 
 ## 3. Icons (no emoji)
 
@@ -45,8 +51,8 @@ Retired and inert: `.grain`, `.canvas-halo` (= canvas colour), `.emp-aurora`, `.
 import { Glyph, PageGlyph, glyphName } from "@/ui/icons/Icon";
 import { IconPicker } from "@/ui/IconPicker";
 
-<PageGlyph icon={page.icon} context="row" />        // 16px @1.25, secondary; file-text in tertiary when no icon
-<PageGlyph icon={page.icon} context="header" />     // 40px @1.75, ink; nothing when no icon
+<PageGlyph icon={page.icon} context="row" />        // 16px; file-text when there is no icon
+<PageGlyph icon={page.icon} context="header" />     // 40px, ink; nothing when no icon
 <Glyph name="plane" context="inline" />             // any registered glyph
 <IconPicker value={glyphName(icon)} onSelect={(v) => save({ t: "lucide", v })}><button>…</button></IconPicker>
 ```
@@ -63,40 +69,29 @@ import { IconPicker } from "@/ui/IconPicker";
 
 ## 4. Motion (`src/ui/motion/*`)
 
-The register (`motion/register.ts`) is the source of truth: **C0** instant (hover, selection, tabs, routes,
-keyboard-opened overlays), **C1** feedback ≤ 160ms (press, tick, switch, mouse-opened menus, toasts), **C2**
-continuity ≤ 220ms (dialog, sheet, peek, drag, reorder, chart morph, a roll after `markUserEdit()`), **C3** exactly three
-moments ≤ 600ms (vault unlock, life-app build, reconcile success). Add an entry before adding an animation.
+The register (`motion/register.ts`) is the source of truth: **C0** instant (hover in, selection, tabs, overlays opened from the
+keyboard), **C1** feedback up to 160ms (hover out, press 90ms, tick, menus 140ms), **C2** up to 240ms (sheet, sidebar, drag,
+reorder), **C3** exactly four moments up to 600ms (unlock, app build, reconcile, the day catching up). Add an entry before adding
+an animation, and take durations from it: `--dur-*`, `motionMs()`, `motionSeconds()`.
 
 | Want | Use |
 |---|---|
-| A dialog / sheet / menu animation | nothing: the kit components already follow the register |
-| A confirmation after an action | `celebrate(el)` (an ink check, C2) |
-| A shared element in one tree | `<Morph id>` or `m.* layoutId` (`spring.morph` = 220ms ease-out) |
-| Your own JS animation | `motionSeconds("dialog")`, and check `isReducedMotion()` |
+| A dialog, sheet or menu animation | nothing: the components follow the register |
+| Hover on your own element | base `transition: … var(--dur-hover-out)`, and `transition-duration: 0ms` in the `:hover` rule |
 | Press feedback on a non-button | `.emp-pressable` |
+| Your own JS animation | `motionSeconds("dialog")`, and check `isReducedMotion()` |
 
-Gone (no-ops kept for compatibility): `<Reveal>`, `<Stagger>`, `presets.rise/riseBlur/cardEnter/page`,
-`staggerItem`, `burst()`, `confetti()`, `<Confetti>`, `iconMotion`, `sheen`. Route transitions are 0ms; stagger is 0.
-Keyboard-invoked overlays open at once (`html[data-input="keyboard"]`, set by `MotionProvider`).
+Nothing loops, nothing counts up on arrival, nothing slides between routes. Reduced motion turns all of it off.
 
 ## 5. Rules that keep it honest
 
-- Depth only on keys; shadows only on floating layers. One container level. ≤ 1 ink key per view.
-- Ink is the only accent: links, focus, selection, chart lines. Gain / loss colour only on deltas and over-budget
-  amounts. Categorical colour only inside multi-series charts and 6px dots.
-- Radii 4 / 6 / 10 / 12 (+ full for avatars and switch tracks). Weights 400 / 500 / 600 / 700.
-- Nothing loops after settle (spinners and indeterminate progress only while loading). Nothing counts up on arrival.
-- Kbd hints are bound: a hint that goes down must be a shortcut that fires.
-- Money: `<Amount>` / `<Sensitive>`, U+2212, never parentheses, never "USD" literals.
-- Run `npm run guards` before handing off; the census and settle gates on your routes before closing a sweep.
+`npx vitest run src/test/guards src/ui/motion/register.test.ts` checks them; counts may only go down (`npm run guards:update`).
 
-## 5b. Requests to the shell team (`src/features/shell/**`)
-
-- Sidebar selection: a flat `--state-selected` wash (`<GlideHighlight tone="slab">` now renders exactly that); the
-  sidebar's own `.sb-slab*` key recipe should go.
-- `PageIcon` should delegate lucide and emoji icons to `PageGlyph` (asset icons stay as they are).
-- Command palette group labels: sentence case (no uppercase).
+- Contrast: text 4.5:1 on every surface it can sit on, marks 3:1. Radii, shadows and durations from tokens. No inline styles except
+  custom properties that carry the person's data. No gradients, no blur.
+- Sentence case, plain English, curly apostrophes, no em dashes, no emoji. The person's currency, never "USD".
+- Keys: a hint that is shown is a shortcut that works; list it in `search/shortcutList.ts`.
+- Money: `<Amount>` or `<Sensitive>`, U+2212, never parentheses.
 
 ## 6. Route-ready mark (`emp:route-ready`)
 
@@ -108,8 +103,8 @@ Tests, gates and visual baselines wait on it instead of sleeping.
   `route` is the route key, `at` the `performance.now()` timestamp of the first frame from which the route stayed idle,
   `ms` the time from the route's content mounting to `at`. The mark is backdated to `at`; the event itself fires at
   least 100 ms plus two frames later. Measure from `at` (or the mark's `startTime`), not from when the event arrives.
-- **When:** `src/app/routeReady.ts`, called once from `src/app/routes.tsx` (`RouteReadyMark`, inside the route's
-  Suspense boundary, so the lazy chunk has resolved). After two animation frames it looks for loading markers in the
+- **When:** `src/app/routeReady.ts`, called once from `src/app/routes.tsx` (`RouteReadyMark`; a route whose code is
+  still on its way shows its skeleton, which counts as loading). After two animation frames it looks for loading markers in the
   route pane. The first frame with none becomes `at`. The pane must then stay free of markers for a 100 ms hold
   (`QUIET_MS`; chained loads leave short gaps, and a marker that comes back resets `at`). After the hold and two more
   frames it emits. If a marker never clears, it emits after 8 s with `timedOut: true` (`at` is then the last idle

@@ -1,162 +1,382 @@
 /*
- * Ultranote design tokens — Design Language v3 "Paper, ink and keys" (docs/DESIGN.md §2). Pure CSS custom properties;
- * the Tailwind mapping lives in theme.css. Token NAMES are the SPEC §3 names (CLAUDE.md override 5); the VALUES are v3:
- *   warm paper surfaces, graphite ink as the only accent, hairlines at 7–11% ink, four weights, radii {4, 6, 10, 12},
- *   flat by default — shadows only on things that float (menus, dialogs) and on keys.
- * Variant attributes on <html>: data-theme (light|dark|midnight), data-accent (graphite default + 6 accents that
- * re-derive only focus / selection / the primary key), data-density, data-motion, data-contrast, data-effects,
- * data-numbers, data-privacy, data-text-size.
+ * Ultranote design tokens: docs/design/LOOK.md §2 to §5 (binding). Pure CSS custom properties; the Tailwind mapping lives in
+ * theme.css, component recipes in material.css and components.css. Token names are the SPEC §3 names plus the ones LOOK.md adds.
+ *
+ * Two rules:
+ *   1. Light comes from above. What you type into is cut in (a well), what you press stands proud (raised), what is done goes
+ *      back down. The page is a raised sheet in a slightly darker chassis. No other depth, no gradient, no glow, no blur.
+ *   2. Colour belongs to the person's own things. The interface is one ink at fixed strengths on neutral greys plus one
+ *      accent for "press this", focus and ticks. The seven content colours (--c-*) are only for content: a calendar, a
+ *      category, a habit, a project icon, a tag. Coral text = late or over. Green text = money in. Nothing else.
+ *
+ * Variant attributes on <html>: data-theme (light|dark|midnight), data-accent (graphite, shown as "Steel", plus 6 accents),
+ * data-density, data-motion, data-contrast, data-effects, data-numbers, data-privacy, data-text-size.
  */
 
-/* ─── Neutrals · light (default): warm paper ─────────────────────────────────── */
+/* ─── Light (default) ────────────────────────────────────────────────────────── */
 /* [data-theme-preview] scopes a theme's neutrals to one element: Settings › Appearance draws each theme card from the
    real tokens (VIS-11) whatever theme the app is in. */
 :root,
 [data-theme-preview="light"] {
   color-scheme: light;
-  --bg-window: #f7f6f4;
-  --bg-canvas: #fdfdfc;
-  --bg-surface-1: #fdfdfc;
-  --bg-surface-2: #f1f0ed;
-  --bg-surface-3: #e8e7e3;
-  --bg-overlay: #ffffff;
-  --bg-inverse: #262624;
-  --text-primary: #262624;
-  --text-secondary: #67645e;
-  --text-tertiary: #87847e;
-  --text-disabled: #b3b0aa;
-  --text-on-inverse: #fdfdfc;
-  /* hairlines: 1px at 6–9% warm ink; --border-strong is the control boundary (checkbox, focused field) at ≥ 3:1 */
-  --border-subtle: rgba(40, 30, 10, 0.07);
-  --border: rgba(40, 30, 10, 0.09);
-  --border-strong: rgba(40, 34, 24, 0.5);
-  --border-field: rgba(40, 30, 10, 0.14);
-  --border-field-hover: rgba(40, 30, 10, 0.24);
-  --state-hover: rgba(40, 34, 24, 0.05);
-  --state-active: rgba(40, 34, 24, 0.08);
-  --state-selected: rgba(40, 34, 24, 0.06);
-  --text-selection: rgba(40, 34, 24, 0.14);
-  --scrim: rgba(15, 15, 15, 0.4);
-  /* rgb triplet of primary text, for rgba(text, a) recipes (skeleton, gridlines, scrollbars) */
-  --text-rgb: 38, 38, 36;
-  --ink: 25, 25, 25;
 
-  /* control skins that differ per theme */
-  --control-bg: var(--bg-canvas);
-  --control-bg-readonly: var(--bg-surface-2);
-  --btn-primary-border: transparent;
-  --btn-secondary-bg: var(--bg-overlay);
-  --btn-secondary-shadow: var(--key-paper-shadow);
-  --btn-destructive: #b8382f;
-  --switch-off: var(--bg-surface-3);
-  --segmented-indicator: var(--bg-overlay);
-  --tooltip-bg: #262624;
-  --tooltip-fg: #fdfdfc;
-  --tooltip-border: transparent;
-  --kbd-bg: var(--bg-canvas);
+  /* planes, from the back to the front */
+  --bg-floor: #e9e9e9; /* welcome only */
+  --bg-window: #f0f0f0; /* chassis: window, sidebar */
+  --bg-canvas: #fcfcfc; /* sheet: the page */
+  --bg-well: #f2f2f2; /* grooves, slots, beds */
+  --bg-window-well: #e9e9e9; /* a well cut into the chassis (the sidebar's search) */
+  --bg-current: #e1e1e1; /* the sidebar's current row */
+  --bg-field: #ffffff; /* text fields */
+  --bg-raised: #ffffff; /* what you press, the current item */
+  --bg-raised-hover: #f7f7f7;
+  --bg-raised-press: #efefef;
+  --bg-overlay: #ffffff; /* float: menus, dialogs, palette */
+  --bg-inverse: #1c1c1c;
 
-  /* ─── Semantic & finance: colour only on deltas and over-budget amounts ─── */
-  --gain: #1d7a45;
-  --gain-text: #1d7a45;
-  --gain-soft: rgba(29, 122, 69, 0.09);
-  --loss: #b8382f;
-  --loss-text: #b8382f;
-  --loss-soft: rgba(184, 56, 47, 0.08);
-  --warning: #b87a1e;
-  --warning-text: #8f5800;
-  --warning-soft: rgba(184, 122, 30, 0.1);
-  --info: #4f6f92;
-  --info-text: #3d5f84;
-  --info-soft: rgba(79, 111, 146, 0.09);
+  /* one ink at fixed strengths. Quiet (tertiary) is the lowest strength for anything people must read. */
+  --ink: 20, 20, 20;
+  --text-rgb: 20, 20, 20; /* the same triplet, for rgba(var(--text-rgb), a) recipes */
+  --text-primary: #141414;
+  --text-secondary: rgba(20, 20, 20, 0.77);
+  --text-tertiary: rgba(20, 20, 20, 0.63);
+  --text-disabled: rgba(20, 20, 20, 0.38);
+  --text-on-inverse: #fcfcfc;
+  --icon: #6b6b6b; /* icons at rest: opaque, because crossings of a translucent stroke show knots */
+  --icon-strong: #454545;
 
-  /* ─── Block / tag colours (user content; Notion-style tint ladder) ─── */
-  --block-default-text: var(--text-primary);
-  --block-default-bg: transparent;
-  --block-gray-text: #5f5d58;
-  --block-gray-bg: rgba(40, 30, 10, 0.07);
-  --block-brown-text: #7a5236;
-  --block-brown-bg: #f3ece6;
-  --block-orange-text: #9a5418;
-  --block-orange-bg: #f8eadc;
-  --block-yellow-text: #866114;
-  --block-yellow-bg: #f6efd8;
-  --block-green-text: #2f6b47;
-  --block-green-bg: #e6f0e8;
-  --block-blue-text: #2f5878;
-  --block-blue-bg: #e4eef5;
-  --block-purple-text: #674a86;
-  --block-purple-bg: #efe9f4;
-  --block-pink-text: #8f3c65;
-  --block-pink-bg: #f7e8ef;
-  --block-red-text: #9e3a33;
-  --block-red-bg: #f9e7e5;
+  /* lines: hairline · strong · table column. --border-strong is a control's own boundary (≥ 3:1). */
+  --line: rgba(20, 20, 20, 0.075);
+  --line-strong: rgba(20, 20, 20, 0.14);
+  --line-column: rgba(20, 20, 20, 0.05);
+  --border-field-hover: rgba(20, 20, 20, 0.24);
+  --border-strong: rgba(20, 20, 20, 0.5);
+  --state-hover: rgba(20, 20, 20, 0.04);
+  --state-selected: rgba(20, 20, 20, 0.07);
+  --state-active: rgba(20, 20, 20, 0.1);
+  --scrim: rgba(20, 20, 20, 0.18);
 
-  /* ─── Data-vis: six muted hues, used only inside multi-series charts and as 6px category dots ─── */
-  --cat-1: #5b7fa8;
-  --cat-2: #5d8c6a;
-  --cat-3: #b08a3e;
-  --cat-4: #b0574e;
-  --cat-5: #8a6b9e;
-  --cat-6: #4f8a8b;
-  --cat-7: #7d8a96;
-  --cat-8: #9a948a;
-  --cat-other: #b3b0aa;
-  --chart-grid: rgba(var(--text-rgb), 0.06);
-  --chart-area-top: 0;
+  /* accent: "press this", focus, ticks, links */
+  --accent-solid: #2f6ea7;
+  --accent-solid-hover: #2a649a;
+  --accent-solid-press: #25598a;
+  --accent-contrast: #ffffff;
+  --accent-text: #235f95;
+  --accent-soft: rgba(47, 110, 167, 0.1);
+  --accent-soft-hover: rgba(47, 110, 167, 0.15);
+  --accent-soft-press: rgba(47, 110, 167, 0.2);
+  --accent-border: rgba(47, 110, 167, 0.4);
+  --accent-ring: #2f6ea7;
+  --text-selection: rgba(47, 110, 167, 0.2);
+
+  /* content colours: mark and text. The wash (tags, tinted beds) is derived below at --tint-tag. */
+  --c-blue: #5d95c4; --c-blue-text: #255c87;
+  --c-teal: #579d9f; --c-teal-text: #1c6466;
+  --c-green: #619f78; --c-green-text: #296642;
+  --c-amber: #ac8947; --c-amber-text: #725204;
+  --c-coral: #ca7270; --c-coral-text: #953034;
+  --c-rose: #b97897; --c-rose-text: #7c425f;
+  --c-slate: #8e9296; --c-slate-text: #4f5356;
+  --tint-tag: 13%;
+  --tint-later: 52%; /* an event still to come */
+  --tint-past: 30%; /* an event that is over */
+
+  /* edges (LOOK.md §3): the light on a sheet, a key, a well, the accent key and what floats */
+  --edge-sheet: 0 0 0 0.5px rgba(20, 20, 20, 0.13), 0 1px 0 rgba(20, 20, 20, 0.05), 0 1px 3px rgba(20, 20, 20, 0.05);
+  --edge-raised: 0 0 0 0.5px rgba(20, 20, 20, 0.2), 0 1px 0 rgba(20, 20, 20, 0.1), 0 1px 2px rgba(20, 20, 20, 0.07);
+  --edge-pressed: inset 0 1px 1.5px rgba(20, 20, 20, 0.12), 0 0 0 0.5px rgba(20, 20, 20, 0.2);
+  --edge-well: inset 0 1px 1.5px rgba(20, 20, 20, 0.09), inset 0 0 0 0.5px rgba(20, 20, 20, 0.13), 0 1px 0 #ffffff;
+  --edge-current: none;
+  --edge-field: inset 0 1px 2px rgba(20, 20, 20, 0.09), inset 0 0 0 1px rgba(20, 20, 20, 0.13);
+  --edge-check: inset 0 1px 1.5px rgba(20, 20, 20, 0.1), inset 0 0 0 1px rgba(20, 20, 20, 0.5);
+  --edge-accent: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 1px 1.5px rgba(20, 20, 20, 0.14);
+  --edge-accent-press: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+  --edge-block: inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 -1px 0 rgba(0, 0, 0, 0.1), 0 1px 1.5px rgba(20, 20, 20, 0.22);
+  --edge-float: 0 0 0 0.5px rgba(20, 20, 20, 0.16), 0 1px 0 rgba(20, 20, 20, 0.05), 0 4px 10px -2px rgba(20, 20, 20, 0.08), 0 20px 44px -8px rgba(20, 20, 20, 0.18);
+  --thumb-shadow: 0 0 0 0.5px rgba(20, 20, 20, 0.18), 0 1px 2px rgba(20, 20, 20, 0.22);
+
+  --btn-destructive: #a93a3c;
+  --btn-destructive-hover: #9a3336;
+  --btn-destructive-press: #8a2d30;
+  --btn-destructive-fg: #ffffff;
+  --switch-off: #d4d4d4;
+  --thumb: #ffffff;
   /* Label ink on filled chart marks (treemap tiles), every theme: the one that reads better on the fill is used. */
   --chart-ink-light: #ffffff;
-  --chart-ink-dark: #09090b;
+  --chart-ink-dark: #141414;
+}
 
-  /* ─── Elevation: E0 flat · E1 warm ring · E2 menus · E3 dialogs/palette/toasts · E4 full sheets ─── */
-  --ring-warm: rgba(42, 28, 0, 0.07);
-  --elev-1: 0 0 0 1px var(--ring-warm);
-  --elev-2: 0 8px 12px rgba(25, 25, 25, 0.03), 0 2px 6px rgba(25, 25, 25, 0.03), 0 0 0 1px var(--ring-warm);
-  --elev-3: 0 20px 24px rgba(25, 25, 25, 0.05), 0 5px 8px rgba(25, 25, 25, 0.03), 0 0 0 1px var(--ring-warm);
-  --elev-4: 0 24px 48px rgba(25, 25, 25, 0.16), 0 4px 12px rgba(25, 25, 25, 0.08), 0 0 0 1px var(--ring-warm);
-  /* keys: the only raised objects. Ink key (primary) and paper key (secondary, Kbd, thumbs) */
-  --key-ink-a: #3b3b38;
-  --key-ink-b: #262624;
-  --key-ink-fg: #fdfdfc;
-  --key-ink-edge: rgba(0, 0, 0, 0.38);
-  --key-ink-drop: rgba(30, 25, 10, 0.22);
-  --key-paper: #ffffff;
-  --key-paper-ring: rgba(40, 30, 10, 0.13);
-  --key-paper-edge: rgba(40, 30, 10, 0.13);
-  --key-paper-drop: rgba(30, 25, 10, 0.06);
-  --key-paper-shadow: inset 0 0 0 1px var(--key-paper-ring), inset 0 -1px 0 var(--key-paper-edge), 0 1px 1px var(--key-paper-drop);
-  --key-ink-shadow: inset 0 -1.5px 0 var(--key-ink-edge), 0 1px 1.5px var(--key-ink-drop);
-  --elev-primary-btn: var(--key-ink-shadow);
+/* ─── Dark: the hero ─── */
+/* Dark values stay out of print: paper always gets the light tokens (print.css). */
+@media not print {
+:root[data-theme="dark"],
+:root[data-theme="midnight"],
+[data-theme-preview="dark"],
+[data-theme-preview="midnight"] {
+  color-scheme: dark;
+  --bg-floor: #0d0d0d;
+  --bg-window: #121212;
+  --bg-canvas: #181818;
+  --bg-well: #111111;
+  --bg-window-well: #111111;
+  --bg-current: #242424;
+  --bg-field: var(--bg-well);
+  --bg-raised: #212121;
+  --bg-raised-hover: #282828;
+  --bg-raised-press: #1b1b1b;
+  --bg-overlay: #222222;
+  --bg-inverse: #f0f0f0;
 
-  /* ─── Typography: IBM Plex Sans (tabular figures by default), JetBrains Mono for code ─── */
-  --font-ui: "IBM Plex Sans Variable", "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ink: 240, 240, 240;
+  --text-rgb: 240, 240, 240;
+  --text-primary: #f0f0f0;
+  --text-secondary: rgba(240, 240, 240, 0.74);
+  --text-tertiary: rgba(240, 240, 240, 0.58);
+  --text-disabled: rgba(240, 240, 240, 0.34);
+  --text-on-inverse: #181818;
+  --icon: #979797;
+  --icon-strong: #b9b9b9;
+
+  --line: rgba(240, 240, 240, 0.06);
+  --line-strong: rgba(240, 240, 240, 0.11);
+  --line-column: rgba(240, 240, 240, 0.035);
+  --border-field-hover: rgba(240, 240, 240, 0.18);
+  --border-strong: rgba(240, 240, 240, 0.42);
+  --state-hover: rgba(240, 240, 240, 0.045);
+  --state-selected: rgba(240, 240, 240, 0.085);
+  --state-active: rgba(240, 240, 240, 0.12);
+  --scrim: rgba(0, 0, 0, 0.5);
+
+  --accent-solid: #87aed6;
+  --accent-solid-hover: #98bade;
+  --accent-solid-press: #799ec4;
+  --accent-contrast: #0c141c;
+  --accent-text: #9abcdf;
+  --accent-soft: rgba(135, 174, 214, 0.14);
+  --accent-soft-hover: rgba(135, 174, 214, 0.2);
+  --accent-soft-press: rgba(135, 174, 214, 0.26);
+  --accent-border: rgba(135, 174, 214, 0.45);
+  --accent-ring: #87aed6;
+  --text-selection: rgba(135, 174, 214, 0.3);
+
+  --c-blue: #7eaacf; --c-blue-text: #9cc3e4;
+  --c-teal: #75b1b3; --c-teal-text: #95c9ca;
+  --c-green: #7db38f; --c-green-text: #9bcbab;
+  --c-amber: #c09f63; --c-amber-text: #d7b984;
+  --c-coral: #dc8b88; --c-coral-text: #f1a7a4;
+  --c-rose: #c992ab; --c-rose-text: #e0adc4;
+  --c-slate: #8e9296; --c-slate-text: #bdbfc1;
+  --tint-tag: 16%;
+  --tint-later: 58%;
+  --tint-past: 26%;
+
+  --edge-sheet: inset 0 1px 0 rgba(255, 255, 255, 0.045), inset 0 0 0 1px rgba(255, 255, 255, 0.05), 0 0 0 0.5px rgba(0, 0, 0, 0.7), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --edge-raised: inset 0 1px 0 rgba(255, 255, 255, 0.075), inset 0 0 0 1px rgba(255, 255, 255, 0.055), 0 0 0 0.5px rgba(0, 0, 0, 0.65), 0 1px 1.5px rgba(0, 0, 0, 0.4);
+  --edge-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.045), 0 0 0 0.5px rgba(0, 0, 0, 0.5);
+  --edge-well: inset 0 1px 2px rgba(0, 0, 0, 0.55), inset 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05), 0 1.5px 0 rgba(255, 255, 255, 0.035);
+  --edge-field: var(--edge-well);
+  --edge-current: inset 0 0.5px 0 rgba(255, 255, 255, 0.07);
+  --edge-check: inset 0 1px 2px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(240, 240, 240, 0.42);
+  --edge-accent: inset 0 1px 0 rgba(255, 255, 255, 0.32), inset 0 -1px 0 rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.45);
+  --edge-accent-press: inset 0 1px 2px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.6);
+  --edge-block: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.14), 0 1px 2px rgba(0, 0, 0, 0.5);
+  --edge-float: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.8), 0 2px 4px rgba(0, 0, 0, 0.25), 0 8px 16px -4px rgba(0, 0, 0, 0.35), 0 24px 48px -8px rgba(0, 0, 0, 0.5);
+  --thumb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.45);
+
+  --btn-destructive: #dc8b88;
+  --btn-destructive-hover: #e49b98;
+  --btn-destructive-press: #cc7c79;
+  --btn-destructive-fg: #1c0f0f;
+  --switch-off: #333333;
+  --thumb: #d6d6d6;
+}
+}
+
+/* ─── Midnight: the same, on black. The well stays darker than the sheet. ─── */
+@media not print {
+:root[data-theme="midnight"],
+[data-theme-preview="midnight"] {
+  --bg-floor: #000000;
+  --bg-window: #000000;
+  --bg-canvas: #0a0a0a;
+  --bg-well: #040404;
+  --bg-window-well: #0a0a0a;
+  --bg-current: #1a1a1a;
+  --text-on-inverse: #0a0a0a;
+}
+}
+
+/* ─── Roles derived from the values above. They stand on every element that can set a theme, so var() resolves there. ─── */
+:root,
+[data-theme-preview] {
+  /* older names for the planes and lines */
+  --bg-surface-1: var(--bg-canvas);
+  --bg-surface-2: var(--bg-well);
+  --bg-surface-3: var(--bg-raised);
+  --border-subtle: var(--line);
+  --border: var(--line);
+  --border-field: var(--line-strong);
+
+  /* tags and tinted beds: opaque, so a tag reads the same on a hovered row and an event hides the lines behind it */
+  --c-blue-wash: color-mix(in srgb, var(--c-blue) var(--tint-tag), var(--bg-canvas));
+  --c-teal-wash: color-mix(in srgb, var(--c-teal) var(--tint-tag), var(--bg-canvas));
+  --c-green-wash: color-mix(in srgb, var(--c-green) var(--tint-tag), var(--bg-canvas));
+  --c-amber-wash: color-mix(in srgb, var(--c-amber) var(--tint-tag), var(--bg-canvas));
+  --c-coral-wash: color-mix(in srgb, var(--c-coral) var(--tint-tag), var(--bg-canvas));
+  --c-rose-wash: color-mix(in srgb, var(--c-rose) var(--tint-tag), var(--bg-canvas));
+  --c-slate-wash: color-mix(in srgb, var(--c-slate) var(--tint-tag), var(--bg-canvas));
+  /* events: 100% now, --tint-later still to come, --tint-past over: background: color-mix(in srgb, var(--c-blue) var(--tint-later), var(--bg-well)) */
+
+  /* meaning. Coral text = late or over; green text = money in. */
+  --late: var(--c-coral);
+  --late-text: var(--c-coral-text);
+  --late-wash: var(--c-coral-wash);
+  --gain: var(--c-green);
+  --gain-text: var(--c-green-text);
+  --gain-soft: var(--c-green-wash);
+  --loss: var(--c-coral);
+  --loss-text: var(--c-coral-text);
+  --loss-soft: var(--c-coral-wash);
+  --warning: var(--c-amber);
+  --warning-text: var(--c-amber-text);
+  --warning-soft: var(--c-amber-wash);
+  --info: var(--c-blue);
+  --info-text: var(--c-blue-text);
+  --info-soft: var(--c-blue-wash);
+
+  /* the present moment: the current item is a raised row, the now line is full ink, today is the accent. The text and the
+     wash are for late and over (older name; new code says --late-text). */
+  --now: var(--accent-solid);
+  --on-now: var(--accent-contrast);
+  --now-text: var(--late-text);
+  --now-wash: var(--late-wash);
+
+  /* control skins */
+  --control-bg: var(--bg-field);
+  --control-bg-readonly: transparent;
+  --btn-primary-border: transparent;
+  --btn-secondary-bg: var(--bg-raised);
+  --btn-secondary-shadow: var(--edge-raised);
+  --segmented-indicator: var(--bg-raised);
+  --tooltip-bg: var(--bg-overlay);
+  --tooltip-fg: var(--text-primary);
+  --tooltip-border: transparent;
+  --kbd-bg: transparent;
+
+  /* stored colour names (tags, highlights, calendars) on the seven content colours. Pickers offer each colour once, under
+     its own name (ui/ColorPicker.tsx COLOR_CHOICES). */
+  --block-default-text: var(--text-primary);
+  --block-default-bg: transparent;
+  --block-gray-text: var(--c-slate-text);
+  --block-gray-bg: var(--c-slate-wash);
+  --block-brown-text: var(--c-amber-text);
+  --block-brown-bg: var(--c-amber-wash);
+  --block-orange-text: var(--c-amber-text);
+  --block-orange-bg: var(--c-amber-wash);
+  --block-yellow-text: var(--c-amber-text);
+  --block-yellow-bg: var(--c-amber-wash);
+  --block-green-text: var(--c-green-text);
+  --block-green-bg: var(--c-green-wash);
+  --block-blue-text: var(--c-blue-text);
+  --block-blue-bg: var(--c-blue-wash);
+  --block-purple-text: var(--c-teal-text);
+  --block-purple-bg: var(--c-teal-wash);
+  --block-pink-text: var(--c-rose-text);
+  --block-pink-bg: var(--c-rose-wash);
+  --block-red-text: var(--c-coral-text);
+  --block-red-bg: var(--c-coral-wash);
+  /* charts and category dots: the seven, in the order that keeps neighbours apart */
+  --cat-1: var(--c-blue);
+  --cat-2: var(--c-green);
+  --cat-3: var(--c-amber);
+  --cat-4: var(--c-coral);
+  --cat-5: var(--c-rose);
+  --cat-6: var(--c-teal);
+  --cat-7: var(--c-slate);
+  --cat-8: color-mix(in srgb, var(--c-slate) 58%, var(--bg-canvas));
+  --cat-other: color-mix(in srgb, var(--c-slate) 36%, var(--bg-canvas));
+  --chart-grid: var(--line);
+  --chart-area-top: 0.09; /* the flat fill under a line */
+
+  /* elevation names from before: only what floats has a shadow */
+  --ring-warm: var(--line-strong);
+  --elev-1: 0 0 0 1px var(--line-strong);
+  --elev-2: var(--edge-float);
+  --elev-3: var(--edge-float);
+  --elev-4: var(--edge-float);
+  /* keys: the accent key (one per screen) and the raised neutral key */
+  --key-ink-a: var(--accent-solid-hover);
+  --key-ink-b: var(--accent-solid);
+  --key-ink-fg: var(--accent-contrast);
+  --key-ink-edge: transparent;
+  --key-ink-drop: transparent;
+  --key-ink-shadow: var(--edge-accent);
+  --key-paper: var(--bg-raised);
+  --key-paper-ring: var(--line-strong);
+  --key-paper-edge: transparent;
+  --key-paper-drop: transparent;
+  --key-paper-shadow: var(--edge-raised);
+  --elev-primary-btn: var(--edge-accent);
+  --edge-chosen: var(--edge-raised);
+  --edge-focus: 0 0 0 1.5px var(--accent-solid), 0 0 0 4px var(--accent-soft);
+  /* plain outlines: a hairline box, an open circle, what is picked, what is wrong */
+  --edge-line: inset 0 0 0 1px var(--line);
+  --edge-line-strong: inset 0 0 0 1px var(--line-strong);
+  --mask-more: linear-gradient(to left, transparent, black 32px); /* a mask, never a paint: a wide table goes on past the edge of an iPhone */
+  --edge-ring: inset 0 0 0 1.5px var(--border-strong);
+  --edge-ring-hover: inset 0 0 0 1.5px var(--text-secondary);
+  --edge-picked: inset 0 0 0 1.5px var(--accent-solid);
+  --edge-ring-error: inset 0 0 0 1.5px var(--loss);
+  --edge-error: 0 0 0 1.5px var(--loss);
+  --edge-error-focus: 0 0 0 1.5px var(--loss), 0 0 0 4px var(--loss-soft);
+  /* a page-coloured gap round a mark that sits on a line or a band (a chart's end point) */
+  --halo-canvas: 0 0 0 2px var(--bg-canvas);
+
+  /* areas are neutral: a place has no colour. --area is the accent (chart line, checked fills), its text is ink. */
+  --area: var(--accent-solid);
+  --area-text: var(--text-primary);
+  --area-wash: var(--state-selected);
+  --on-area: var(--accent-contrast);
+}
+
+/* ─── Type, sizes, radii, layers, motion: the same in every theme ─── */
+:root {
+  /* The system face on macOS, iOS and Windows 11; Plex is downloaded only where neither exists (fonts.css). The serif is
+     only for a person's own document that asks for it (page font "Serif"). JetBrains Mono for code. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI Variable", "IBM Plex Sans Variable", "IBM Plex Sans", sans-serif;
   --font-serif-page: "Newsreader Variable", "Newsreader", ui-serif, Georgia, serif;
+  --font-display: var(--font-ui);
   --font-mono-code: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-readable: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", var(--font-ui);
   --ui-base: 14px;
   --editor-body: 16px;
-  --weight-regular: 400;
-  --weight-medium: 500;
-  --weight-semibold: 600;
+  --weight-regular: 400; /* text */
+  --weight-medium: 500; /* controls, row titles */
+  --weight-semibold: 600; /* headings, figures, the current item */
   --weight-bold: 700;
 
-  /* ─── Sizes ─── */
+  /* ─── Sizes (LOOK.md §5) ─── */
   --control-xs: 24px;
   --control-sm: 28px;
   --control-md: 32px;
   --control-lg: 36px;
-  --control-xl: 40px;
+  --control-xl: 44px;
   --row-sidebar: 28px;
+  --row-head: 32px; /* a table's header */
   --row-table: 36px;
-  --row-menu: 28px;
-  --row-list: 36px;
+  --row-menu: 32px;
+  --row-list: 40px;
   --card-pad: 16px;
-  /* radii: 4 (pills, inline code, kbd) · 6 (controls, rows) · 10 (callouts, cards, menus) · 12 (dialogs) · full */
-  --radius-xs: 4px;
+  /* radii: progress 3 · tag, event 5 · small button, sidebar row 6 · button, field, list row 8 · sheet, callout 10 · menu,
+     capture, grouped list, habit key 12 · palette, dialog 14 · phone key 15 · full only for ticks and people */
+  --radius-bar: 3px;
+  --radius-xs: 5px;
   --radius-sm: 6px;
-  --radius-md: 6px;
+  --radius-md: 8px;
   --radius-lg: 10px;
   --radius-xl: 12px;
-  --radius-2xl: 12px;
+  --radius-2xl: 14px;
+  --radius-key: 15px;
   --radius-full: 9999px;
   --z-base: 0;
   --z-sticky: 10;
@@ -178,25 +398,25 @@
   --dur-base: 140ms;
   --dur-moderate: 200ms;
   --dur-slow: 240ms;
-  --dur-press: 100ms; /* press .98 on keys and cards (brief §4 micro: 100–160ms) */
-  --dur-hover: 100ms; /* hover fade-in; :hover rules only, never selection or keyboard highlight */
-  --dur-hover-out: 120ms;
+  --dur-press: 90ms; /* the light goes, scale .985 */
+  --dur-hover: 0ms; /* hover appears at once; :hover rules only */
+  --dur-hover-out: 160ms; /* and leaves in 160 */
   --dur-deliberate: 220ms;
   --dur-chart: 220ms;
   --dur-draw: 220ms;
   --dur-cinematic: 600ms;
   /* Brief §4 numbers, one token each */
-  --press-scale: 0.98; /* keys and cards */
-  --dur-menu: 120ms; /* menus, popovers, tooltips: .98 → 1 + fade */
-  --dur-tab: 140ms; /* tab underline slide */
+  --press-scale: 0.985; /* keys and cards */
+  --dur-menu: 140ms; /* menus, popovers, palette: opacity, 3px, .985 */
+  --dur-tab: 140ms; /* a switch thumb on the phone */
   --dur-caret: 120ms; /* disclosure caret rotation */
   --dur-expand: 160ms; /* expand / collapse: grid rows + opacity */
-  --dur-tick: 160ms; /* checkbox tick draw */
+  --dur-tick: 150ms; /* the tick is drawn, over a 100ms fill */
   --dur-strike: 160ms; /* task strike-through */
   --dur-row: 160ms; /* list row insert / remove: fade + 4px */
   --dur-route: 120ms; /* route change: content crossfade */
   --dur-skeleton: 120ms; /* skeleton → content */
-  --dur-dialog: 180ms; /* dialogs and the pointer-opened palette */
+  --dur-dialog: 140ms; /* dialogs and the pointer-opened palette */
   --dur-toast: 200ms; /* toast slide-up */
   --dur-sidebar: 200ms; /* sidebar hide / show */
   --dur-reduced: 80ms; /* the longest fade under reduced motion */
@@ -208,150 +428,18 @@
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --ease-spring-ui: var(--ease-out);
 
-  /* focus: 2px ink at ~50%, 1px offset */
+  /* focus: 2px accent, 2px offset, always visible */
   --focus-width: 2px;
-  --focus-offset: 1px;
-  --focus-ring: 0 0 0 2px var(--ring);
+  --focus-offset: 2px;
+  --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent-ring);
 }
 
-/* ─── Dark: warm graphite ─── */
-:root[data-theme="dark"],
-:root[data-theme="midnight"],
-[data-theme-preview="dark"],
-[data-theme-preview="midnight"] {
-  color-scheme: dark;
-  --bg-window: #1f1f1e;
-  --bg-canvas: #1a1a19;
-  --bg-surface-1: #1a1a19;
-  --bg-surface-2: #252524;
-  --bg-surface-3: #2e2e2c;
-  --bg-overlay: #252524;
-  --bg-inverse: #ecebe8;
-  --text-primary: #ecebe8;
-  --text-secondary: #a8a59f;
-  --text-tertiary: #8a8781;
-  --text-disabled: #5f5d59;
-  --text-on-inverse: #1a1a19;
-  --border-subtle: rgba(255, 255, 240, 0.07);
-  --border: rgba(255, 255, 240, 0.09);
-  --border-strong: rgba(255, 255, 240, 0.36);
-  --border-field: rgba(255, 255, 240, 0.14);
-  --border-field-hover: rgba(255, 255, 240, 0.24);
-  --state-hover: rgba(255, 255, 240, 0.055);
-  --state-active: rgba(255, 255, 240, 0.09);
-  --state-selected: rgba(255, 255, 240, 0.08);
-  --text-selection: rgba(255, 255, 240, 0.2);
-  --scrim: rgba(0, 0, 0, 0.56);
-  --text-rgb: 236, 235, 232;
-
-  --control-bg: var(--bg-canvas);
-  --btn-secondary-bg: var(--bg-surface-2);
-  --btn-destructive: #f0776c;
-  --switch-off: var(--bg-surface-3);
-  --segmented-indicator: var(--bg-surface-3);
-  --tooltip-bg: #ecebe8;
-  --tooltip-fg: #1a1a19;
-  --tooltip-border: transparent;
-  --kbd-bg: var(--bg-surface-2);
-
-  --gain: #4cc38a;
-  --gain-text: #5ccb94;
-  --gain-soft: rgba(76, 195, 138, 0.12);
-  --loss: #f0776c;
-  --loss-text: #f2837a;
-  --loss-soft: rgba(240, 119, 108, 0.12);
-  --warning: #e0a84a;
-  --warning-text: #e3b05a;
-  --warning-soft: rgba(224, 168, 74, 0.13);
-  --info: #8fb3d9;
-  --info-text: #9dbcdd;
-  --info-soft: rgba(143, 179, 217, 0.12);
-
-  --block-gray-text: #b2afa9;
-  --block-gray-bg: rgba(255, 255, 240, 0.08);
-  --block-brown-text: #c49d82;
-  --block-brown-bg: #2f2823;
-  --block-orange-text: #e2a06a;
-  --block-orange-bg: #352a20;
-  --block-yellow-text: #d9bb6a;
-  --block-yellow-bg: #332e1e;
-  --block-green-text: #82bd96;
-  --block-green-bg: #1f2b23;
-  --block-blue-text: #8ab4d6;
-  --block-blue-bg: #1e2a33;
-  --block-purple-text: #b9a0d3;
-  --block-purple-bg: #2a2431;
-  --block-pink-text: #d796b6;
-  --block-pink-bg: #31232a;
-  --block-red-text: #e5928a;
-  --block-red-bg: #352222;
-
-  --cat-1: #86a6cc;
-  --cat-2: #84b392;
-  --cat-3: #d0aa5c;
-  --cat-4: #d4796f;
-  --cat-5: #b394c4;
-  --cat-6: #6fb0b0;
-  --cat-7: #a3afba;
-  --cat-8: #b5afa5;
-  --cat-other: #6d6a65;
-  --chart-grid: rgba(255, 255, 240, 0.07);
-  --chart-area-top: 0;
-
-  --ring-warm: rgba(255, 255, 240, 0.09);
-  --elev-1: 0 0 0 1px var(--ring-warm);
-  --elev-2: 0 8px 16px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.2), 0 0 0 1px var(--ring-warm);
-  --elev-3: 0 20px 32px rgba(0, 0, 0, 0.36), 0 5px 10px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--ring-warm);
-  --elev-4: 0 24px 48px rgba(0, 0, 0, 0.5), 0 4px 12px rgba(0, 0, 0, 0.3), 0 0 0 1px var(--ring-warm);
-  --key-ink-a: #f4f3f0;
-  --key-ink-b: #dcdad5;
-  --key-ink-fg: #1a1a19;
-  --key-ink-edge: rgba(0, 0, 0, 0.3);
-  --key-ink-drop: rgba(0, 0, 0, 0.55);
-  --key-paper: #2e2e2c;
-  --key-paper-ring: rgba(255, 255, 240, 0.1);
-  --key-paper-edge: rgba(0, 0, 0, 0.45);
-  --key-paper-drop: rgba(0, 0, 0, 0.35);
-}
-
-/* ─── Midnight: true black for OLED, same rules ─── */
-:root[data-theme="midnight"],
-[data-theme-preview="midnight"] {
-  --bg-window: #000000;
-  --bg-canvas: #000000;
-  --bg-surface-1: #000000;
-  --bg-surface-2: #141413;
-  --bg-surface-3: #1e1e1d;
-  --bg-overlay: #161615;
-  --text-tertiary: #84817b;
-  --text-disabled: #575550;
-  --border-subtle: rgba(255, 255, 240, 0.08);
-  --border: rgba(255, 255, 240, 0.1);
-  --border-strong: rgba(255, 255, 240, 0.38);
-  --state-hover: rgba(255, 255, 240, 0.065);
-  --state-active: rgba(255, 255, 240, 0.1);
-  --state-selected: rgba(255, 255, 240, 0.09);
-  --scrim: rgba(0, 0, 0, 0.64);
-  --ring-warm: rgba(255, 255, 240, 0.11);
-  --key-paper: #222221;
-}
-
-/* ─── Accents · light. Graphite (the default) is ink. Other accents re-derive only focus, selection and the primary key. ─── */
-:root {
-  --accent-solid: #262624;
-  --accent-solid-hover: #3b3b38;
-  --accent-contrast: #fdfdfc;
-  --accent-text: #262624;
-  --accent-soft: rgba(40, 34, 24, 0.06);
-  --accent-border: rgba(40, 34, 24, 0.3);
-  --accent-ring: #8e8b86;
-  --accent-soft-hover: rgba(40, 34, 24, 0.09);
-  --accent-soft-press: rgba(40, 34, 24, 0.12);
-}
+/* ─── Accents. "Steel" (stored as graphite, the default) is set with the theme above. The other six re-derive only the
+   accent roles. ─── */
 /* Accent swatches: each accent's solid colour regardless of the active accent, so pickers (Appearance, ⌘K accent
-   list) never hard-code hex. Graphite is ink, so it follows the theme; the rest are the same in every theme. */
+   list) never hard-code hex. Steel follows the theme; the rest are the same in every theme. */
 :root {
-  --accent-swatch-graphite: #262624;
+  --accent-swatch-graphite: #2f6ea7;
   --accent-swatch-iris: #5e5ce6;
   --accent-swatch-ocean: #0b6bdf;
   --accent-swatch-jade: #0c7d56;
@@ -359,8 +447,10 @@
   --accent-swatch-ruby: #cc3344;
   --accent-swatch-orchid: #a93bbd;
 }
+@media not print {
 :root:is([data-theme="dark"], [data-theme="midnight"]) {
-  --accent-swatch-graphite: #ecebe8;
+  --accent-swatch-graphite: #87aed6;
+}
 }
 :root[data-accent="iris"] {
   --accent-solid: #5e5ce6; --accent-solid-hover: #4f4dd4; --accent-contrast: #ffffff; --accent-text: #4b49c8;
@@ -394,11 +484,7 @@
 }
 
 /* ─── Accents · dark + midnight ─── */
-:root:is([data-theme="dark"], [data-theme="midnight"]) {
-  --accent-solid: #ecebe8; --accent-solid-hover: #ffffff; --accent-contrast: #1a1a19; --accent-text: #ecebe8;
-  --accent-soft: rgba(255, 255, 240, 0.08); --accent-border: rgba(255, 255, 240, 0.32); --accent-ring: #8a8883;
-  --accent-soft-hover: rgba(255, 255, 240, 0.12); --accent-soft-press: rgba(255, 255, 240, 0.16);
-}
+@media not print {
 :root:is([data-theme="dark"], [data-theme="midnight"])[data-accent="iris"] {
   --accent-solid: #5e5ce6; --accent-solid-hover: #6e6cf0; --accent-contrast: #ffffff; --accent-text: #a5a4ff;
   --accent-soft: rgba(125, 123, 245, 0.16); --accent-border: rgba(125, 123, 245, 0.45); --accent-ring: #8b8af8;
@@ -429,32 +515,26 @@
   --accent-soft: rgba(220, 130, 240, 0.16); --accent-border: rgba(220, 130, 240, 0.45); --accent-ring: #d985ee;
   --accent-soft-hover: rgba(220, 130, 240, 0.256); --accent-soft-press: rgba(220, 130, 240, 0.32);
 }
-/* A non-graphite accent tints selection and the hover-selected wash; links and chart lines stay ink. */
-:root[data-accent]:not([data-accent="graphite"]) {
-  --state-selected: color-mix(in oklab, var(--accent-solid) 10%, transparent);
-  --text-selection: color-mix(in oklab, var(--accent-solid) 20%, transparent);
 }
+/* The rest of a chosen accent follows from its solid colour; hover, selected and pressed rows stay neutral ink. */
+:root[data-accent]:not([data-accent="graphite"]) {
+  --accent-solid-press: color-mix(in oklab, var(--accent-solid) 88%, black);
+  --text-selection: color-mix(in oklab, var(--accent-solid) 24%, transparent);
+}
+@media not print {
 :root:is([data-theme="dark"], [data-theme="midnight"])[data-accent]:not([data-accent="graphite"]) {
-  --state-selected: color-mix(in oklab, var(--accent-solid) 16%, transparent);
-  --text-selection: color-mix(in oklab, var(--accent-solid) 30%, transparent);
+  --text-selection: color-mix(in oklab, var(--accent-solid) 36%, transparent);
+}
 }
 
 /* ─── data-numbers ─── */
 :root[data-numbers="cvd"] {
-  --gain: #1f6fd1; --gain-text: #1f66c2; --gain-soft: rgba(31, 111, 209, 0.09);
-  --loss: #c25f06; --loss-text: #ad5405; --loss-soft: rgba(194, 95, 6, 0.09);
-}
-:root:is([data-theme="dark"], [data-theme="midnight"])[data-numbers="cvd"] {
-  --gain: #5aa9ff; --gain-text: #5aa9ff; --gain-soft: rgba(90, 169, 255, 0.14);
-  --loss: #ff9f45; --loss-text: #ff9f45; --loss-soft: rgba(255, 159, 69, 0.14);
+  --gain: var(--c-blue); --gain-text: var(--c-blue-text); --gain-soft: var(--c-blue-wash);
+  --loss: var(--c-amber); --loss-text: var(--c-amber-text); --loss-soft: var(--c-amber-wash);
 }
 :root[data-numbers="eastasian"] {
-  --gain: #b8382f; --gain-text: #b8382f; --gain-soft: rgba(184, 56, 47, 0.08);
-  --loss: #1d7a45; --loss-text: #1d7a45; --loss-soft: rgba(29, 122, 69, 0.09);
-}
-:root:is([data-theme="dark"], [data-theme="midnight"])[data-numbers="eastasian"] {
-  --gain: #f0776c; --gain-text: #f2837a; --gain-soft: rgba(240, 119, 108, 0.12);
-  --loss: #4cc38a; --loss-text: #5ccb94; --loss-soft: rgba(76, 195, 138, 0.12);
+  --gain: var(--c-coral); --gain-text: var(--c-coral-text); --gain-soft: var(--c-coral-wash);
+  --loss: var(--c-green); --loss-text: var(--c-green-text); --loss-soft: var(--c-green-wash);
 }
 :root[data-numbers="mono"] {
   --gain: var(--text-primary); --gain-text: var(--text-primary); --gain-soft: var(--state-hover);
@@ -473,48 +553,70 @@
 
 /* ─── Contrast: more ─── */
 :root[data-contrast="more"] {
-  --border-subtle: rgba(var(--text-rgb), 0.24);
-  --border: rgba(var(--text-rgb), 0.28);
-  --border-strong: rgba(var(--text-rgb), 0.6);
+  --line: rgba(var(--text-rgb), 0.24);
+  --line-strong: rgba(var(--text-rgb), 0.42);
+  --line-column: rgba(var(--text-rgb), 0.18);
+  --border-strong: rgba(var(--text-rgb), 0.66);
   --border-field: rgba(var(--text-rgb), 0.5);
   --border-field-hover: rgba(var(--text-rgb), 0.6);
-  --text-tertiary: var(--text-secondary);
+  --edge-raised: 0 0 0 1px rgba(var(--text-rgb), 0.5);
+  --edge-well: inset 0 0 0 1px rgba(var(--text-rgb), 0.5);
+  --edge-field: inset 0 0 0 1px rgba(var(--text-rgb), 0.6);
+  --edge-check: inset 0 0 0 1.5px rgba(var(--text-rgb), 0.66);
+  --text-secondary: rgba(var(--text-rgb), 0.88);
+  --text-tertiary: rgba(var(--text-rgb), 0.8);
+  --icon: var(--icon-strong);
   --focus-width: 3px;
 }
 
 /* ─── Text size ─── */
 :root[data-text-size="s"] { --ui-base: 13px; --editor-body: 15px; }
-:root[data-text-size="l"] { --ui-base: 15px; --editor-body: 17.5px; }
+/* a step somebody who needs it can see: about 115 and 130 percent (newcomer: "Larger is hardly larger") */
+:root[data-text-size="l"] { --ui-base: 16px; --editor-body: 18.5px; }
+:root[data-text-size="xl"] { --ui-base: 18px; --editor-body: 21px; }
 
 /* ─── Density ─── */
 :root[data-density="compact"] {
   --row-sidebar: 24px;
+  --row-head: 28px;
   --row-table: 32px;
-  --row-menu: 26px;
-  --row-list: 32px;
+  --row-menu: 28px;
+  --row-list: 34px;
   --card-pad: 12px;
 }
 
 /* ─── Readable font option ─── */
 :root[data-readable="on"] { --font-ui: var(--font-readable); }
 
-/* ─── Page anatomy (VIS-04): every screen shares one gutter, one title and three widths ─── */
-/* Reading: Home, documents, projects, Trash, the app gallery (a centred column of this text width).
-   Wide: the apps (Tasks, Habits, Money, Investments, Taxes, Markets), at most this wide and anchored at the left gutter
-   (never centred). Full: databases, Calendar and spreadsheets use the whole width. Every page keeps --page-gutter at
-   its sides, so wide and full pages start at the same left edge at any window width, sidebar shown or hidden. The page
-   title is the same size and weight everywhere. It sits --page-top below the top bar, or --page-top + 48 on pages with
-   an icon band (documents, rows opened as pages, databases and spreadsheets), icon or not, at any window size. */
+/* ─── Page anatomy (LOOK.md §5): a sheet 8px inside the chassis, one margin, one title band ─── */
+/* Reading: documents (a centred column of this text width). Wide: Home, the apps and settings, at most this wide and
+   anchored at the left margin. Full: databases, Calendar and spreadsheets use the whole width. */
 :root {
+  --sidebar-width: 240px;
+  --sheet-inset: 8px;
+  --top-bar: 44px;
   --page-reading: 720px;
-  --page-wide: 1120px;
-  --page-gutter: 48px;
-  --page-top: 48px;
-  --page-title-size: calc(30rem / 14);
-  --page-title-leading: calc(39 / 30);
+  --page-wide: 1180px;
+  --page-gutter: 44px;
+  --page-band: 60px; /* title, tabs and actions share this band */
+  --page-top: 16px;
+  --row-bleed: 12px; /* highlights reach past the text, so text always stays on the margin */
+  /* between sections, and between the two columns (1fr + --page-aside) */
+  --section-gap: 32px;
+  --page-aside: 316px;
+  --column-gap: 64px;
+  /* page title 20/28 */
+  --page-title-font: var(--font-ui);
+  --page-title-size: calc(20rem / 14);
+  --page-title-leading: calc(28 / 20);
   --page-title-weight: 600;
-  --page-title-tracking: -0.01em;
+  --page-title-tracking: -0.014em;
+  /* a document's title 28/36, balanced over up to three lines */
+  --doc-title-size: calc(28rem / 14);
+  --doc-title-leading: calc(36 / 28);
+  --doc-title-weight: 600;
+  --doc-title-tracking: -0.018em;
 }
 @media (max-width: 899px) {
-  :root { --page-gutter: 24px; }
+  :root { --page-gutter: 24px; --column-gap: 32px; }
 }

@@ -1,6 +1,20 @@
 # Ultranote Design Language v3 — "Paper, ink and keys"
 
-**Status:** binding for all UI work from Phase 1 of the v3 programme (`docs/design/PROGRAMME-v3.md`). It supersedes
+> **Kept for its history and its component APIs. How Ultranote looks is decided by [`docs/design/LOOK.md`](design/LOOK.md)**
+> (24 December 2026). Neither the look below ("Paper, ink and keys") nor the "Almanac" look that briefly followed it is in use:
+> notes further down that send you to ALMANAC §1, §2, §7, §8 or §9 for looks now mean LOOK.md.
+>
+> | Section | Status |
+> |---|---|
+> | §1 signature rules, §2 tokens, §5 layout anatomy | Replaced by LOOK.md. The token *names* are the same |
+> | §3 material names, §4 components | Names and APIs still valid; looks are LOOK.md, component notes are in `docs/design/KIT.md` |
+> | §6 money typesetting | In force (true minus, tabular figures, colour only on changes); sizes and typeface are LOOK.md §4 |
+> | §7 motion register | In force where LOOK.md says nothing else |
+> | §8 icons and no emoji, §9 what not to do, §10 guards, §11 checklist | In force; colours, radii and contrast are LOOK.md |
+>
+> What is on a screen, and what waits one step away, is section 0 and sections 3 to 5 of `docs/design/ALMANAC.md`.
+
+**Status (historic):** binding from Phase 1 of the v3 programme (`docs/design/PROGRAMME-v3.md`). It superseded
 v2 "Slab" and SPEC §3–§5 for materials, depth, colour use and motion (CLAUDE.md override 5). Token **names** and
 component **APIs** stay compatible with SPEC; reduced motion, contrast and tabular-number rules still apply; IPC and
 data contracts remain SPEC §11.
@@ -20,6 +34,8 @@ midnight).
 ---
 
 ## 1. What makes it Ultranote (the R-4 signature rules)
+
+> Superseded by LOOK.md.
 
 These five rules are the identity. Token values can be copied by any theme generator; these cannot.
 
@@ -45,6 +61,8 @@ These five rules are the identity. Token values can be copied by any theme gener
 ---
 
 ## 2. Tokens (`src/styles/tokens.css`)
+
+> Superseded by LOOK.md §2 to §5: the values below are v3 and no longer in the code. The names are unchanged.
 
 All values are CSS custom properties on `<html>`. Theme variants: `data-theme="light|dark|midnight"`. Values below
 are light / dark; midnight is dark with a true-black canvas (`#000`) and surfaces `#141413` / `#1e1e1d`.
@@ -154,6 +172,8 @@ Dark themes use the same structure with a `rgba(255,255,240,.09)` ring and heavi
 
 ## 3. Materials: v2 names, v3 values (`src/styles/material.css`)
 
+> The names stand; the values are v4 (see the header of `material.css`).
+
 Feature code still uses v2 class and token names. They resolve to v3:
 
 | v2 name | v3 meaning |
@@ -172,6 +192,8 @@ Feature code still uses v2 class and token names. They resolve to v3:
 ---
 
 ## 4. Components (`src/ui`)
+
+> The APIs stand; for the look see LOOK.md and `docs/design/KIT.md`.
 
 APIs are unchanged unless noted; retired props are accepted and ignored (`@deprecated` in the type).
 
@@ -218,6 +240,8 @@ APIs are unchanged unless noted; retired props are accepted and ignored (`@depre
 
 ## 5. Layout anatomy
 
+> Superseded by ALMANAC §3.
+
 - Hubs and Home: a 30/600 title (or the date on Home), at most one meta line, then ruled sections: a 14/600 head over
   a hairline, 36px rows with a hairline between, figures right-aligned and tabular. No stat banners, no card grids, no
   coloured tiles, no icons in headings or tabs.
@@ -233,6 +257,8 @@ APIs are unchanged unless noted; retired props are accepted and ignored (`@depre
 ## 6. Money typesetting (Money N-MO4 with the chair's resolutions)
 
 ### 6.1 Roles (`<Amount role>`)
+
+> v4: `hero` is the display serif at 44/48 and `lg` at 24/28, both 400. `row` and `axis` are unchanged.
 
 | Role | Size / line | Weight | Rule |
 |---|---|---|---|
@@ -257,6 +283,8 @@ APIs are unchanged unless noted; retired props are accepted and ignored (`@depre
 - **Hide numbers** masks every `data-sensitive` value; masked values never roll.
 
 ### 6.3 Charts (`src/charts`)
+
+> Superseded by LOOK.md (charts: the seven content colours, no engraving).
 - **One ink line on nothing.** A single series is a 1.75px ink line (`--chart-line`), no gridlines, no gradient fill,
   y-axis on the right in tertiary 11px with 3–5 ticks, a dotted 1px reference line at the start value, a 3px end dot.
 - **Colour only for multi-series** (muted `--cat-*`, 1.5px lines, an 8% flat fill if `area`).
@@ -270,6 +298,8 @@ APIs are unchanged unless noted; retired props are accepted and ignored (`@depre
 ---
 
 ## 7. Motion register (`src/ui/motion/register.ts`)
+
+> In force where LOOK.md says nothing else.
 
 The 1.0 brief (`docs/design/ULTRANOTE-1.0.md` §4) sets these numbers; this section mirrors it. Every animation
 belongs to exactly one tier and is named in `REGISTER`. `register.test.ts` fails when an entry leaves its tier, when
@@ -383,7 +413,7 @@ sub-second timers on idle screens), `scripts/gates/settle.js` and `scripts/gates
 
 ## 9. What not to do (the AI tells)
 
-Measured against `scratchpad/v3/research/ai-tells.md` (47 tells). The kit already prevents most of them; sweeps must
+Measured against a list of 47 tells. The kit already prevents most of them; sweeps must
 not reintroduce any:
 
 - **Colour:** purple / indigo gradients; gradient fills on buttons, panels or chips; glow, halo and neon; glass at
@@ -409,10 +439,10 @@ not reintroduce any:
 
 | Guard | File | What fails |
 |---|---|---|
-| Style ratchet | `src/test/guards/style-rules.ts` (+ `style-baseline.json`) | per-file counts rising: raw colours, literal shadows, gradients, blur, keyframes, infinite animations, `transition: all`, weights off {400,500,600,700}, radii off {4,6,10,12,full}, uppercase, inline styles, "USD", Sparkles and DeltaPill imports |
+| Style ratchet | `src/test/guards/style-rules.ts` (+ `style-baseline.json`) | per-file counts rising: raw colours, literal shadows, gradients, blur, keyframes, infinite animations, `transition: all`, weights off {400,500,600,700}, radii off {0,4,6,8,full}, uppercase, inline styles, "USD", Sparkles and DeltaPill imports |
 | Copy lint | `src/test/guards/copy-rules.ts` | banned phrases, Title Case labels |
 | Emoji lint | `src/test/guards/emoji-rules.ts` | any emoji outside the map |
-| Contrast | `src/test/guards/contrast.test.ts` | any token pair below 4.5:1 / 3:1 (empty allowlist) |
+| Contrast | `src/test/guards/contrast.test.ts` | any token pair below 4.5:1 (all text, area inks and `--now` included) or 3:1 (boundaries), a warm grey neutral, an area ink read directly (empty allowlist) |
 | Motion register | `src/ui/motion/register.test.ts` | budgets, C3 count, overshoot, CSS durations > 600ms, count-up on mount, Kbd chips on partial chords |
 | Icon data | `src/ui/icons/pageIcons.test.ts` | map shape, unknown Lucide names, registry drift, sparkles |
 | Bundle budget | `scripts/bundle-budget.mjs` | a chunk +5% (gzip), a new chunk > 50 KB, Home boot +3% |

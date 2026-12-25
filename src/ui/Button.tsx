@@ -19,7 +19,7 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   icon?: IconComponent | ReactNode;
   /** Trailing icon. */
   iconRight?: IconComponent | ReactNode;
-  /** Trailing shortcut hint: a Kbd chip that goes down when this exact shortcut fires. */
+  /** Trailing shortcut hint: quiet text that lights up when this exact shortcut fires. */
   kbd?: string;
   loading?: boolean;
   /** Controlled success morph: flips to a drawn check for 1200ms whenever this becomes true. */
@@ -52,10 +52,10 @@ export function renderIcon(icon: IconComponent | ReactNode | undefined) {
 }
 
 /**
- * Button — a key (docs/DESIGN.md §5.1). Seven variants × five sizes on the `.slab` recipe. Primary is the ink key
- * (≤ 1 per view), secondary a paper key, ghost an ink wash. Hover is an instant wash (out 120ms); press travels 0.5px
- * and the bottom edge collapses in 60ms (pure CSS, 1-frame feedback); release 100ms ease-out, no overshoot. `active`
- * latches it down. Loading fades the label behind a spinner; success draws a check.
+ * Button (LOOK.md §6). Seven variants × five sizes (24, 28, 32, 36, 44) on the `.slab` recipe. Primary is the accent key
+ * (one per screen), secondary the raised neutral key, ghost plain text with a wash on hover, link a text action. Hover is
+ * instant and leaves in 160ms; a press takes the light away and scales to .985 in 90ms (pure CSS). `active` keeps it down.
+ * Loading fades the label behind a spinner; success draws a check.
  */
 export function Button({
   variant = "secondary",

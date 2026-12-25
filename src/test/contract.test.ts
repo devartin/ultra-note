@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { ALL_COMMANDS, COMMAND_FLAGS, splitCommand } from '@/backend/contract';
+import { ALL_COMMANDS, COMMAND_FLAGS, PHONE_COMMANDS, splitCommand } from '@/backend/contract';
 import { buildFacade } from '@/backend/facade';
 import { createMockBackend } from '@/backend/mock';
 
@@ -65,6 +65,18 @@ describe('contract', () => {
       const [ns] = splitCommand(name);
       if (CORE_NAMESPACES.includes(ns)) expect(implemented.has(name), `${name} handler`).toBe(true);
     }
-    for (const name of implemented) expect(ALL_COMMANDS).toContain(name);
+    for (const name of implemented) expect([...ALL_COMMANDS, ...PHONE_COMMANDS]).toContain(name);
+    for (const name of PHONE_COMMANDS) expect(implemented.has(name), `${name} handler`).toBe(true);
+  });
+
+  test('the iPhone’s own commands are the same in SPEC §11.5, contract.ts and Rust, and stay out of the desktop list', () => {
+    const file = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
+    const spec = file('docs/SPEC.md');
+    const section = spec.slice(spec.indexOf('### 11.5 iPhone-only commands'), spec.indexOf('## 12.'));
+    const listed = [...section.matchAll(/^([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\(/gm)].map((m) => m[1]);
+    expect(listed).toEqual([...PHONE_COMMANDS]);
+    const rust = /pub const PHONE_COMMANDS: &\[&str\] = &\[([^\]]*)\]/.exec(file('src-tauri/src/commands/mod.rs'));
+    expect([...(rust?.[1] ?? '').matchAll(/"([a-z_0-9]+)"/g)].map((m) => m[1])).toEqual([...PHONE_COMMANDS]);
+    for (const name of PHONE_COMMANDS) expect(ALL_COMMANDS as readonly string[]).not.toContain(name);
   });
 });

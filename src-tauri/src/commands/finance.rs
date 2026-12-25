@@ -43,11 +43,18 @@ use tauri::{AppHandle, Manager, State, Webview};
 
 use super::import::{caps, peek_file};
 use super::job_sink;
+use super::recent::{Recent, session_cap};
 use crate::error::{ApiError, ApiResult, ErrorCode};
 use crate::grants::GrantPurpose;
 use crate::jobs::JobRef;
 use crate::state::{AppState, blocking};
 use crate::validate;
+
+#[cfg(test)]
+mod bank_tests;
+pub mod edit;
+pub mod history;
+pub mod payees;
 
 /// kv namespace of categorisation rules.
 pub const RULES_NS: &str = "fin.rules";
@@ -483,8 +490,10 @@ struct LayoutAt {
 /// Layouts by instance id, valid while the store's write stamp is unchanged: no command reads the page tree, the
 /// app record and every schema again until something was written (3c perf: that took ~25 ms per finance read at
 /// 5,000 pages, before a cached ledger could answer). Dropped on lock.
-static LAYOUTS: LazyLock<Mutex<HashMap<String, LayoutAt>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LAYOUTS: LazyLock<Mutex<Recent<LayoutAt>>> =
+    LazyLock::new(|| Mutex::new(Recent::new(MAX_CACHED_LAYOUTS)));
+/// Instances whose layout is cached at once.
+const MAX_CACHED_LAYOUTS: usize = session_cap(64);
 
 /// The layout and ledger fingerprint of an instance, from [`LAYOUTS`] when nothing was written since they were read.
 fn layout_at(store: &Store, instance_id: &str) -> ApiResult<LayoutAt> {
@@ -523,9 +532,6 @@ fn layout_at_epoch(store: &Store, instance_id: &str, epoch: u64) -> ApiResult<La
     let mut m = LAYOUTS.lock();
     if !epoch_current(epoch) {
         return Ok(e);
-    }
-    if m.len() >= 64 && !m.contains_key(instance_id) {
-        m.clear();
     }
     m.insert(instance_id.to_owned(), e.clone());
     Ok(e)
@@ -615,10 +621,10 @@ type RowsEntry = (
 /// The rows [`load_rows`] read last, by database id: a write to one database of an instance (a budget assignment,
 /// a goal) then re-reads only that database, not the instance's 20k transactions, and a write to some rows of a
 /// database patches just those rows (3c perf P1-6). Dropped on lock.
-static ROWS: LazyLock<Mutex<HashMap<String, RowsEntry>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Databases whose rows [`ROWS`] keeps at once.
-const MAX_CACHED_ROW_SETS: usize = 64;
+static ROWS: LazyLock<Mutex<Recent<RowsEntry>>> =
+    LazyLock::new(|| Mutex::new(Recent::new(MAX_CACHED_ROW_SETS)));
+/// Databases whose rows [`ROWS`] keeps at once (a Money app has ten).
+const MAX_CACHED_ROW_SETS: usize = session_cap(64);
 
 /// Applies a row delta to rows in manual order (`(sort_key, id)`). Changed rows are replaced in place when they
 /// keep their place; new and moved rows are inserted where they belong; removed rows go. Returns whether any row
@@ -681,9 +687,11 @@ fn apply_rows_delta(rows: &mut Vec<RowDto>, delta: &emp_store::repo::rows::RowsD
     reordered
 }
 
-/// Ledger updates that patched transactions in place (tests check the fast path is taken).
 #[cfg(test)]
-static PATCHED_IN_PLACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Ledger updates on this thread that patched transactions in place (tests check the fast path is taken).
+    static PATCHED_IN_PLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What changed in one database's rows since the cached copy: the cached copy's data revision, the delta and
 /// whether rows were added, removed or moved (`None`: read in full).
@@ -756,9 +764,6 @@ fn load_rows_tracked(
         {
             let mut cache = ROWS.lock();
             if epoch_current(epoch) {
-                if cache.len() >= MAX_CACHED_ROW_SETS && !cache.contains_key(&id) {
-                    cache.clear();
-                }
                 cache.insert(id, (at, rows.clone(), Some(mark)));
             }
         }
@@ -975,6 +980,8 @@ pub struct TxnMeta {
     pub source: String,
     /// Tag option names.
     pub tags: Vec<String>,
+    /// Files kept with it (`txn.receipt`).
+    pub receipts: Vec<emp_store::dbmodel::FileRef>,
     /// Row revision.
     pub rev: i64,
 }
@@ -1100,13 +1107,14 @@ type LedgerKey = (Vec<(String, String, i64, i64)>, String);
 const PARALLEL_TXNS_MIN: usize = 4_000;
 
 /// Cached ledgers by instance id.
-type LedgerCache = HashMap<String, (LedgerKey, Arc<Ledger>)>;
+type LedgerCache = Recent<(LedgerKey, Arc<Ledger>)>;
 
 /// Ledgers built this session, by instance id (the ledger cache of ULTRANOTE-1.0 §5). Each entry is valid while its
 /// databases' revisions are unchanged, so a write anywhere in the instance invalidates it; dropped on lock.
-static LEDGERS: LazyLock<Mutex<LedgerCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LEDGERS: LazyLock<Mutex<LedgerCache>> =
+    LazyLock::new(|| Mutex::new(Recent::new(MAX_CACHED_LEDGERS)));
 /// Instances whose ledger is cached at once.
-const MAX_CACHED_LEDGERS: usize = 8;
+const MAX_CACHED_LEDGERS: usize = session_cap(8);
 
 /// Lock generation of the session caches ([`LEDGERS`], [`ROWS`], [`LAYOUTS`], [`VIEWS`], [`FRAME_STORED`] and
 /// Portfolio's cache), bumped by every [`clear_ledger_cache`]. Work that fills a cache reads it before it reads any
@@ -1133,9 +1141,16 @@ pub fn bump_cache_epoch() {
     CACHE_EPOCH.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Tests share the session caches. One that needs its entries to stay from one read to the next holds this for reading;
+/// a test that clears the caches (a vault lock) waits for it.
+#[cfg(test)]
+pub(crate) static KEEP_CACHES: parking_lot::RwLock<()> = parking_lot::RwLock::new(());
+
 /// Drops every cached ledger, row set, layout and ledger view (vault lock, tests). Bumps [`CACHE_EPOCH`] first, so
 /// builds still running from before cannot store their results afterwards.
 pub fn clear_ledger_cache() {
+    #[cfg(test)]
+    let _tests = KEEP_CACHES.write();
     bump_cache_epoch();
     LEDGERS.lock().clear();
     ROWS.lock().clear();
@@ -1199,6 +1214,7 @@ struct TxnCols {
     reviewed: Option<String>,
     /// Tags column: property id and option names by option id.
     tags: Option<(String, HashMap<String, String>)>,
+    receipt: Option<String>,
 }
 
 /// A select/status column with each option's key worked out once ([`option_key`] per row parsed the options from
@@ -1262,6 +1278,7 @@ impl TxnCols {
                             .collect(),
                     )
                 }),
+            receipt: d.col_id("txn.receipt", &["Receipt"]),
         }
     }
 
@@ -1304,11 +1321,22 @@ impl TxnCols {
                 },
                 None => Vec::new(),
             },
+            receipts: match self.get(r, &self.receipt) {
+                Some(CellValue::Files { v }) => v.clone(),
+                _ => Vec::new(),
+            },
             rev: r.rev,
         };
         let payee_s = rel(self.get(r, &self.payee))
             .and_then(|p| payees.get(&p).cloned())
-            .unwrap_or_else(|| emp_finance::payee::normalize(&raw_s));
+            .unwrap_or_else(|| {
+                // A name typed by hand stays as it was typed; only what a bank wrote is tidied.
+                if meta.source == "manual" && !raw_s.trim().is_empty() {
+                    raw_s.split_whitespace().collect::<Vec<_>>().join(" ")
+                } else {
+                    emp_finance::payee::clean(&raw_s)
+                }
+            });
         let t = Txn {
             id: r.id.clone(),
             account_id: rel(self.get(r, &self.acct)).unwrap_or_default(),
@@ -1486,9 +1514,6 @@ impl Ledger {
         if !epoch_current(epoch) {
             // A lock cleared the caches while this ledger was being built: its caller gets it, the cache does not.
             return Ok(l);
-        }
-        if cache.len() >= MAX_CACHED_LEDGERS && !cache.contains_key(instance_id) {
-            cache.clear();
         }
         cache.insert(instance_id.to_owned(), (key, Arc::clone(&l)));
         Ok(l)
@@ -1773,7 +1798,7 @@ impl Ledger {
                 };
             if patched {
                 #[cfg(test)]
-                PATCHED_IN_PLACE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                PATCHED_IN_PLACE.with(|n| n.set(n.get() + 1));
             } else {
                 self.build_txns(&dbs);
             }
@@ -1960,35 +1985,52 @@ pub fn budget_config_from_answers(answers: &serde_json::Map<String, Value>) -> B
     }
 }
 
+/// The budget of month `m`, from the first month money was assigned on ([`budget::month`]).
 fn budget_month(
     store: &Store,
     instance_id: &str,
     l: &Ledger,
     m: YearMonth,
 ) -> ApiResult<BudgetMonth> {
+    budget_months(store, instance_id, l, &BTreeSet::from([m]))?
+        .pop()
+        .ok_or_else(|| ApiError::internal("budget"))
+}
+
+/// The budgets of `months`, oldest first, each as [`budget::month`] gives it (the months of one budget are computed in
+/// one pass).
+pub fn budget_months(
+    store: &Store,
+    instance_id: &str,
+    l: &Ledger,
+    months: &BTreeSet<YearMonth>,
+) -> ApiResult<Vec<BudgetMonth>> {
     let cfg = budget_config(store, instance_id);
+    let currency = Currency::new(&l.currency).map_err(fin_err)?;
     let input = BudgetInput {
         config: &cfg,
+        currency: &currency,
         categories: &l.categories,
+        accounts: &l.accounts,
         txns: &l.txns,
         assignments: &l.assignments,
     };
-    let first = l
-        .txns
-        .iter()
-        .map(|t| YearMonth::of(t.date))
-        .min()
-        .unwrap_or(m)
-        .min(m);
-    let from = if first.months_until(m) > 120 {
-        m.plus_months(-120)
-    } else {
-        first
+    let Some(last) = months.last() else {
+        return Ok(Vec::new());
     };
-    budget::compute(&input, from, m)
-        .map_err(fin_err)?
-        .pop()
-        .ok_or_else(|| ApiError::internal("budget"))
+    let start = budget::start_month(&input, *last);
+    let mut out = Vec::with_capacity(months.len());
+    // Before the budget started, a month stands on its own.
+    for m in months.iter().filter(|m| **m < start) {
+        out.push(budget::month(&input, *m).map_err(fin_err)?);
+    }
+    out.extend(
+        budget::compute(&input, start, *last)
+            .map_err(fin_err)?
+            .into_iter()
+            .filter(|b| months.contains(&b.month)),
+    );
+    Ok(out)
 }
 
 // ───────────────────────────────────────────────────────────────────────────── overview and charts
@@ -2053,6 +2095,12 @@ pub struct Overview {
     /// Spending counted against it ([`BudgetMonth::left_spent`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     left_spent: Option<MoneyDto>,
+    /// The month's outflow without a category ([`BudgetMonth::uncategorized_out`]).
+    uncategorized_out: MoneyDto,
+    /// The currency of an installed Investments that `net_worth` leaves out because Money uses another one
+    /// ([`investments_left_out`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    investments_left_out: Option<String>,
     savings_rate3m: f64,
     /// Income over the `savings_rate3m` window: none means there was nothing to keep from, and the rate (0) reads "—"
     /// rather than 0.0% (fix1 r3).
@@ -2064,6 +2112,26 @@ pub struct Overview {
     upcoming: Vec<UpcomingRow>,
     uncategorized: usize,
     as_of: i64,
+}
+
+/// The kind of a recurring row: `bill`, `subscription`, `income` or `transfer`. "Savings" is a transfer to one's own
+/// savings; a row without a kind is a bill.
+fn recurring_kind(r: &RowDto, kind: Option<&Property>) -> String {
+    match option_key(r, kind, REC_KINDS).as_deref() {
+        Some("savings") => "transfer".to_owned(),
+        Some(k) => k.to_owned(),
+        None => "bill".to_owned(),
+    }
+}
+
+/// A recurring amount as money in or out: the kind decides, whichever sign it was entered with (the setup wizard
+/// stores what a bill costs as a positive amount).
+fn signed(kind: &str, amount: Decimal) -> Decimal {
+    if kind == "income" {
+        amount.abs()
+    } else {
+        -amount.abs()
+    }
 }
 
 /// The next due date of a recurring row (its computed "Next date", else its schedule start).
@@ -2155,9 +2223,15 @@ impl PortfolioMarks {
     fn build(
         data: &super::portfolio::PortfolioData,
         prices: &HashMap<String, emp_finance::portfolio::holdings::PriceQuote>,
-        closes: HashMap<String, BTreeMap<NaiveDate, Decimal>>,
+        mut closes: HashMap<String, BTreeMap<NaiveDate, Decimal>>,
         today: NaiveDate,
     ) -> Self {
+        // A fund without a public price counts at the price set by hand in Investments.
+        let mut all = prices.clone();
+        data.fill_prices(&mut all, today);
+        let prices = &all;
+        let own = data.own_closes(|s| closes.get(s).is_some_and(|m| !m.is_empty()));
+        closes.extend(own);
         let book = data.book();
         let cash = emp_finance::portfolio::cash::replay(&data.txns);
         let now_value =
@@ -2247,16 +2321,30 @@ impl PortfolioMarks {
 /// its holdings in. No exchange rates are kept, so Money set up in pounds never adds dollars to its net worth
 /// (r5-apps-currency; accounts in another currency are left out the same way).
 fn portfolio_instance_for(store: &Store, money_id: &str) -> ApiResult<Option<String>> {
-    let (ws, _) = find_instance(store, money_id)?;
-    let Some(pf) = store
-        .lifeapp_instances(&ws)?
-        .into_iter()
-        .find(|i| i.app_id == "portfolio" && !i.detached)
-        .map(|i| i.id)
-    else {
+    let Some(pf) = portfolio_beside(store, money_id)? else {
         return Ok(None);
     };
     Ok((layout_at(store, money_id)?.currency == base_currency(store)).then_some(pf))
+}
+
+/// The Portfolio instance installed in Money HQ instance `money_id`'s workspace, whatever currency it is in.
+fn portfolio_beside(store: &Store, money_id: &str) -> ApiResult<Option<String>> {
+    let (ws, _) = find_instance(store, money_id)?;
+    Ok(store
+        .lifeapp_instances(&ws)?
+        .into_iter()
+        .find(|i| i.app_id == "portfolio" && !i.detached)
+        .map(|i| i.id))
+}
+
+/// Investments' currency when [`portfolio_instance_for`] leaves an installed Investments out of Money's figures, so
+/// the screen can say why net worth does not include it.
+fn investments_left_out(store: &Store, money_id: &str) -> ApiResult<Option<String>> {
+    let base = base_currency(store);
+    if layout_at(store, money_id)?.currency == base {
+        return Ok(None);
+    }
+    Ok(portfolio_beside(store, money_id)?.map(|_| base))
 }
 
 /// What a cache-only valuation could not price from the market caches; [`refresh_marks`] fetches it in the
@@ -2269,6 +2357,8 @@ pub struct MarksRefresh {
     pub unpriced: Vec<String>,
     /// Symbols whose cached daily closes do not cover the history the valuation needs.
     pub bars: Vec<String>,
+    /// The currency whose exchange rates were missing (a holding is quoted in another one).
+    pub rates: Option<String>,
     /// Start of that history.
     pub from: Option<NaiveDate>,
     /// Its end (the valuation's today).
@@ -2315,7 +2405,13 @@ pub fn portfolio_marks_cached(
             .take(super::portfolio::MAX_SYMBOLS)
             .collect();
         for k in held {
-            match r.cached_quote(&k) {
+            let quote = r.cached_quote(&k);
+            if let Some((q, _)) = &quote
+                && r.cached_rate(&q.currency, &data.currency).is_none()
+            {
+                need.rates = Some(data.currency.clone());
+            }
+            match r.cached_quote_in(&k, &data.currency) {
                 Some((q, fresh)) if q.is_sane() => {
                     if !fresh {
                         need.quotes.push(k.clone());
@@ -2363,12 +2459,16 @@ pub fn portfolio_marks_cached(
                     need.bars.push(sym.clone());
                 }
                 if let Some(c) = cached {
+                    let Some((rate, _)) = r.cached_rate(&c.currency, &data.currency) else {
+                        need.rates = Some(data.currency.clone());
+                        continue;
+                    };
                     closes.insert(
                         sym,
                         c.bars
                             .values()
                             .filter(|b| b.close.is_finite() && b.close > 0.0)
-                            .map(|b| (b.date, emp_finance::money::from_f64(b.close)))
+                            .map(|b| (b.date, emp_finance::money::from_f64(b.close * rate)))
                             .collect(),
                     );
                 }
@@ -2415,10 +2515,14 @@ pub fn refresh_marks(router: Arc<emp_integrations::market::MarketRouter>, need: 
     };
     let quotes = take("q", need.quotes);
     let bars = take("b", need.bars);
-    if quotes.is_empty() && bars.is_empty() {
+    let rates = need.rates.filter(|c| super::market::may_fetch_rates(c));
+    if quotes.is_empty() && bars.is_empty() && rates.is_none() {
         return;
     }
     tauri::async_runtime::spawn(async move {
+        if let Some(c) = &rates {
+            super::market::fetch_rates(&router, c).await;
+        }
         if !quotes.is_empty() {
             super::market::quotes_for(&router, &quotes).await;
         }
@@ -2533,7 +2637,13 @@ fn overview_of(
     if let Some(d) = l.dbs.get("recurring") {
         let am = d.col_id("rec.amount", &["Amount"]);
         let ap = d.col_id("rec.autopay", &["Autopay"]);
+        let kind = d.col("rec.kind", &["Kind"]);
         for r in d.rows.iter() {
+            // Bills and transfers out; a paycheck is not due.
+            let kind = recurring_kind(r, kind);
+            if kind == "income" {
+                continue;
+            }
             let Some(due) = recurring_next(d, r) else {
                 continue;
             };
@@ -2545,7 +2655,10 @@ fn overview_of(
                 name: d.title(r),
                 due: due.to_string(),
                 amount: MoneyDto::of(
-                    amount(am.as_ref().and_then(|c| r.values.get(c))).unwrap_or_default(),
+                    signed(
+                        &kind,
+                        amount(am.as_ref().and_then(|c| r.values.get(c))).unwrap_or_default(),
+                    ),
                     &cur,
                 ),
                 autopay: ap.as_ref().is_some_and(|c| check(r.values.get(c))),
@@ -2567,6 +2680,8 @@ fn overview_of(
         left_to_spend: bm.left_to_spend.map(|x| MoneyDto::of(x, &cur)),
         left_budget: bm.left_budget.map(|x| MoneyDto::of(x, &cur)),
         left_spent: bm.left_spent.map(|x| MoneyDto::of(x, &cur)),
+        uncategorized_out: MoneyDto::of(bm.uncategorized_out, &cur),
+        investments_left_out: investments_left_out(store, instance_id)?,
         savings_rate3m: emp_finance::metrics::savings_rate_3m(&l.txns, &l.categories, today)
             .unwrap_or(0.0),
         income3m: {
@@ -2631,7 +2746,11 @@ pub fn money_metric_overrides(
         line("Liabilities", fm(-liab), Some("Accounts")),
     ];
     if let Some(inv) = &o.investments {
-        nw_math.push(line("of which Portfolio", fm(f(inv)), Some("Portfolio")));
+        nw_math.push(line(
+            "of which Investments",
+            fm(f(inv)),
+            Some("Investments"),
+        ));
     }
     out.insert("money.net_worth".into(), num(nw, fm(nw), nw_math));
     let d30 = f(&o.net_worth_delta30d);
@@ -2710,6 +2829,7 @@ pub fn money_metric_overrides(
             vec![line("Emergency fund", fm(ef), Some("Goals"))],
         ),
     );
+    out.extend(budget_metrics(store, instance_id, &l, today, &cur, as_of)?);
     let debts = ledger_debts(&l, today);
     let debt_math = vec![
         line("Debts", debts.len().to_string(), Some("Accounts")),
@@ -2731,6 +2851,104 @@ pub fn money_metric_overrides(
             None => none(debt_math),
         },
     );
+    Ok(out)
+}
+
+/// The figures behind the "over budget", "almost spent" and "low balance" insights, by the Budget page's and the
+/// forecast's own definitions: a category is over when nothing is left in it (money carried over covers it, a loan
+/// payment is its spending), and a transfer to one's own savings takes nothing from the cash there will be.
+fn budget_metrics(
+    store: &Store,
+    instance_id: &str,
+    l: &Ledger,
+    today: NaiveDate,
+    cur: &str,
+    as_of: i64,
+) -> ApiResult<BTreeMap<String, MetricValue>> {
+    use emp_store::lifeapps::metrics::{MathLine, format_money};
+    let fm = |d: Decimal| format_money(emp_finance::money::to_f64(d), cur);
+    let line = |label: &str, value: String, source: &str| MathLine {
+        label: label.to_owned(),
+        value,
+        source: Some(source.to_owned()),
+    };
+    let mut out = BTreeMap::new();
+    let bm = budget_month(store, instance_id, l, YearMonth::of(today))?;
+    // Without an amount assigned this month there is no budget to be over.
+    let budgeted = bm.assigned_total > Decimal::ZERO;
+    let days_left = bm.period.end.signed_duration_since(today).num_days() + 1;
+    let ninety = Decimal::new(9, 1);
+    let mut count = |id: &str, hit: &dyn Fn(&emp_finance::budget::CategoryMonth) -> bool| {
+        let math: Vec<MathLine> = bm
+            .categories
+            .iter()
+            .filter(|c| budgeted && hit(c))
+            .map(|c| {
+                let name = l.categories.iter().find(|x| x.id == c.category_id);
+                line(
+                    name.map_or("", |x| x.name.as_str()),
+                    format!("{} of {}", fm(c.spent()), fm(c.assigned + c.rollover)),
+                    "Budget",
+                )
+            })
+            .collect();
+        out.insert(
+            id.to_owned(),
+            MetricValue {
+                value: json!(math.len()),
+                display: math.len().to_string(),
+                math,
+                as_of,
+            },
+        );
+    };
+    count("money.cat_over_count", &|c| bm.is_over(c));
+    count("money.cat_90pct_count", &|c| {
+        let had = c.assigned + c.rollover;
+        days_left >= 10 && had > Decimal::ZERO && !c.overspent() && c.spent() >= had * ninety
+    });
+    if let Some(plan) = scheduled(l, today, 30) {
+        let start: Decimal = plan.accounts.iter().map(|a| a.balance).sum();
+        let fc = emp_finance::forecast::cashflow(&emp_finance::forecast::ForecastInput {
+            today,
+            horizon_days: 30,
+            accounts: &plan.accounts,
+            spending_account: Some(&plan.spending),
+            recurring: &plan.items,
+            history: &[],
+            categories: &l.categories,
+            recurring_txn_ids: &HashSet::new(),
+            band: false,
+            seed: 0,
+            simulations: 1,
+        })
+        .map_err(fin_err)?;
+        let first = emp_finance::money::to_f64(start);
+        let (low, day) = fc
+            .balance
+            .iter()
+            .zip(&fc.t)
+            .fold(
+                (first, today),
+                |low, (b, d)| if *b < low.0 { (*b, *d) } else { low },
+            );
+        out.insert(
+            "money.forecast_min_balance_30d".into(),
+            MetricValue {
+                value: json!(low),
+                display: format_money(low, cur),
+                math: vec![
+                    line("Cash today", fm(start), "Accounts"),
+                    line(
+                        "Lowest projected balance",
+                        format!("{} on {}", format_money(low, cur), day.format("%b %-d")),
+                        "Recurring items",
+                    ),
+                ],
+                as_of,
+            },
+        );
+    }
     Ok(out)
 }
 
@@ -2865,8 +3083,13 @@ fn overview_read(
     // user browses to is computed, and neither read nor written here, so it never replaces this month's view.
     let today = local_today(store);
     let current = m == YearMonth::of(today);
-    // Beside the ledger, the overview reads the budget configuration (method, month start).
-    let inputs = json!({ "month": m.to_string(), "budget": budget_config(store, instance_id) });
+    // Beside the ledger, the overview reads the budget configuration
+    // (method, month start) and whether an Investments in another currency is left out.
+    let inputs = json!({
+        "month": m.to_string(),
+        "budget": budget_config(store, instance_id),
+        "leftOut": investments_left_out(store, instance_id)?,
+    });
     if current && let Some(v) = frame_view(store, instance_id, FRAME_OVERVIEW, &inputs) {
         return Ok(FrameRead::Stored(v));
     }
@@ -2942,6 +3165,13 @@ struct GlanceSnapshot {
     /// only) or assigned minus spent in spending envelopes (zero-based, envelopes); `None` without a budget (nothing
     /// to spend and nothing assigned this month).
     left: Option<String>,
+    /// What went out against that budget (`left + spent` is the budget itself); without a budget, what went out this
+    /// month, `None` when nothing did.
+    #[serde(default)]
+    spent: Option<String>,
+    /// The month's outflow without a category, when there is any ([`BudgetMonth::uncategorized_out`]).
+    #[serde(default)]
+    uncategorized_out: Option<String>,
     /// The spending category most over budget this month: name and how much over.
     over: Option<(String, String)>,
     /// Bills (not income) with their next due date within [`GLANCE_BILLS_AHEAD`] days.
@@ -2965,6 +3195,13 @@ pub struct GlanceDto {
     /// without a budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     left: Option<String>,
+    /// What went out against the budget this month (`left + spent` is the budget): Home's bar. Without a budget
+    /// (`left` absent) the month's spending; absent when nothing went out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spent: Option<String>,
+    /// The month's outflow without a category, already taken off `left`; absent when zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uncategorized_out: Option<String>,
     to_review: usize,
     review_kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2979,18 +3216,22 @@ pub struct GlanceDto {
 /// this month has no budget to measure yet (Home then suggests the first steps). `assigned` and `spent` cover the
 /// spending envelopes only (no income or savings groups).
 ///
-/// - 50/30/20, pay yourself first and track only: left to spend, once anything counts toward it this month: income
-///   to spend, spending against it or an amount assigned. Spending before the first paycheck (rent on the 1st, pay on
-///   the 15th) reads below zero here as it does on Overview and Budget, never "Set a budget".
-/// - Envelopes and zero-based: assigned minus spent, once something is assigned this month.
+/// - 50/30/20, pay yourself first and track only: [`BudgetMonth::left_to_spend`], which there is once the month has
+///   income or amounts assigned to spending. Without either there is nothing to be over: Home, Overview, Budget and
+///   the phone all say what was spent.
+/// - Envelopes and zero-based: assigned minus spent, what went out without a category included, once something is
+///   assigned this month.
 fn glance_left(bm: &BudgetMonth, assigned: Decimal, spent: Decimal) -> Option<Decimal> {
-    let nonzero = |x: Option<Decimal>| x.is_some_and(|x| !x.is_zero());
-    match bm.left_to_spend {
-        Some(left) => {
-            (assigned > Decimal::ZERO || nonzero(bm.left_budget) || nonzero(bm.left_spent))
-                .then_some(left)
-        }
-        None => (assigned > Decimal::ZERO).then(|| assigned - spent),
+    bm.left_to_spend
+        .or_else(|| (assigned > Decimal::ZERO).then(|| assigned - spent - bm.uncategorized_out))
+}
+
+/// What went out against the budget [`glance_left`] measures: with it, `left + spent` is the month's budget. Without
+/// a budget, all of the month's spending, or `None` when nothing went out.
+fn glance_spent(bm: &BudgetMonth, spent: Decimal, budgeted: bool) -> Option<Decimal> {
+    match bm.left_spent {
+        Some(x) if budgeted => Some(x),
+        _ => Some(spent + bm.uncategorized_out).filter(|x| budgeted || *x > Decimal::ZERO),
     }
 }
 
@@ -3016,7 +3257,7 @@ fn glance_snapshot(
         }
         assigned += c.assigned;
         spent -= c.activity;
-        if c.available < Decimal::ZERO && over.is_none_or(|(_, a)| c.available < a) {
+        if bm.is_over(c) && over.is_none_or(|(_, a)| c.available < a) {
             over = Some((cat.name.as_str(), c.available));
         }
     }
@@ -3025,7 +3266,8 @@ fn glance_snapshot(
         let am = d.col_id("rec.amount", &["Amount"]);
         let kind = d.col("rec.kind", &["Kind", "Type"]);
         for r in d.rows.iter() {
-            if option_key(r, kind, REC_KINDS).as_deref() == Some("income") {
+            // Money coming in or moving to one's own account is no bill.
+            if matches!(recurring_kind(r, kind).as_str(), "income" | "transfer") {
                 continue;
             }
             let Some(due) = recurring_next(d, r) else {
@@ -3063,13 +3305,16 @@ fn glance_snapshot(
             .map(|r| r.created_at)
             .max();
     }
+    let left = glance_left(&bm, assigned, spent);
     Ok(GlanceSnapshot {
         build: FRAME_BUILD.clone(),
         rev: l.rev.clone(),
         day: today.to_string(),
         month: m.to_string(),
         currency: l.currency.clone(),
-        left: glance_left(&bm, assigned, spent).map(s),
+        spent: glance_spent(&bm, spent, left.is_some()).map(s),
+        left: left.map(s),
+        uncategorized_out: (!bm.uncategorized_out.is_zero()).then(|| s(bm.uncategorized_out)),
         // "Over budget" needs a budget: with nothing assigned this month Home suggests setting one instead, and no
         // category is called over (walk-enc#7).
         over: over
@@ -3116,6 +3361,8 @@ fn glance_of(snap: &GlanceSnapshot, today: NaiveDate, rev: &str) -> GlanceDto {
         currency: snap.currency.clone(),
         month,
         left: snap.left.clone().filter(|_| same_month),
+        spent: snap.spent.clone().filter(|_| same_month),
+        uncategorized_out: snap.uncategorized_out.clone().filter(|_| same_month),
         to_review: snap.to_review,
         review_kind: snap.review_kind.clone(),
         last_import_at: snap.last_import_at,
@@ -3745,6 +3992,8 @@ pub struct BudgetMonthDto {
     /// Spending counted against it (see `BudgetMonth::left_spent`).
     #[serde(skip_serializing_if = "Option::is_none")]
     left_spent: Option<String>,
+    /// The month's outflow without a category; `left_spent` includes it.
+    uncategorized_out: String,
     /// The savings share of income (pay yourself first), 0–1.
     #[serde(skip_serializing_if = "Option::is_none")]
     savings_share: Option<f64>,
@@ -3835,6 +4084,7 @@ fn budget_dto(bm: &BudgetMonth, currency: &str) -> BudgetMonthDto {
         left_to_spend: bm.left_to_spend.map(s),
         left_budget: bm.left_budget.map(s),
         left_spent: bm.left_spent.map(s),
+        uncategorized_out: s(bm.uncategorized_out),
         savings_share: bm
             .groups
             .iter()
@@ -3975,7 +4225,13 @@ pub struct ImportProfile {
     /// open (fix round 2C, MO-17). Absent in profiles saved before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// For a file that holds several accounts: where each of its accounts went (`null` = left out).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: AccountPicks,
 }
+
+/// Where each account a file names goes: an account id, or `None` to leave its rows out.
+pub type AccountPicks = BTreeMap<String, Option<String>>;
 
 /// `finance_import_start` request.
 #[derive(Debug, Deserialize)]
@@ -4002,6 +4258,12 @@ pub struct ImportStartDto {
     row_count: usize,
     encoding: String,
     warnings: Vec<String>,
+    /// The two readings of the dates when the file fits both ("MM/DD/YYYY", "DD/MM/YYYY"): the person says which.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    date_ambiguity: Vec<emp_finance::import::DateFormat>,
+    /// The accounts the file itself names, when it names several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    file_accounts: Vec<String>,
 }
 
 /// The saved CSV layout for a header fingerprint, if any.
@@ -4065,6 +4327,15 @@ pub async fn finance_import_start(
         .map_err(|_| ApiError::invalid("grantId", "This statement could not be read"))?
         .map_err(fin_err)?;
         let mut mapping = st.mapping_guess.clone();
+        let mut date_ambiguity = st.date_ambiguity.clone();
+        // Dates that read both ways are taken the way this person writes dates, until they say otherwise.
+        if date_ambiguity.contains(&emp_finance::import::DateFormat::Dmy)
+            && store
+                .settings_get()
+                .is_ok_and(|x| x.vault.is_some_and(|v| v.day_first()))
+        {
+            mapping.date_format = Some(emp_finance::import::DateFormat::Dmy);
+        }
         let mut profile_match = None;
         let profile = match &st.header_fingerprint {
             Some(fp) => profile_of(&store, fp)?,
@@ -4072,6 +4343,7 @@ pub async fn finance_import_start(
         };
         if let Some(p) = &profile {
             mapping = p.mapping.clone();
+            date_ambiguity.clear();
             profile_match = Some(json!({ "id": p.id, "name": p.name }));
         }
         let last4 = st
@@ -4117,6 +4389,8 @@ pub async fn finance_import_start(
             row_count: st.row_count,
             encoding: st.encoding,
             warnings: st.warnings,
+            date_ambiguity,
+            file_accounts: st.file_accounts,
         })
     })
     .await
@@ -4146,6 +4420,9 @@ pub struct PreviewRowDto {
     /// MO-16). Empty for a row without splits, a transfer or a duplicate.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     splits: Vec<PreviewSplitDto>,
+    /// The account the row goes into, in a file that holds several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
     #[serde(skip)]
     import_key: String,
     #[serde(skip)]
@@ -4186,6 +4463,40 @@ pub struct PreviewDto {
     /// The closing balance the file reports (OFX `<LEDGERBAL>`, CSV balance column); absent for QIF.
     #[serde(skip_serializing_if = "Option::is_none")]
     statement: Option<StatementDto>,
+    /// Rows whose category comes from the built-in list of shops and words ([`emp_finance::merchants`]).
+    suggested: usize,
+    /// The accounts the file names, when the mapping has an account column.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    file_accounts: Vec<FileAccountDto>,
+    /// Category names of the file that the budget does not have, on rows that stay without a category.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unknown_categories: Vec<String>,
+    /// Lines that are no transactions (a total line): how many, and the first of them as they stand in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unread: Option<UnreadDto>,
+}
+
+/// One account a file names.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileAccountDto {
+    name: String,
+    /// Rows that carry it.
+    rows: usize,
+    /// Where they go: chosen, or an account of that name. Absent while nobody said so: its rows are not in the preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    /// The person chose to leave its rows out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    left_out: bool,
+}
+
+/// Lines of a file that were left out.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadDto {
+    count: usize,
+    lines: Vec<String>,
 }
 
 /// `FinanceImportPreview.statement` (PROGRAMME-v3 K5 contract delta; see `src/backend/types.ts`).
@@ -4281,22 +4592,51 @@ fn aliases_of(l: &Ledger) -> emp_finance::payee::PayeeAliases {
     a
 }
 
+#[cfg(test)]
 fn run_preview(
     store: &Store,
     import_id: &str,
     mapping: &ImportMapping,
     account_id: &str,
 ) -> ApiResult<(String, PreviewDto, Arc<Ledger>, Option<String>)> {
+    run_preview_for(store, import_id, mapping, account_id, &AccountPicks::new())
+}
+
+/// Texts banks put in a category column that are no category.
+fn no_category_text(t: &str) -> bool {
+    let t = t.trim().to_lowercase();
+    matches!(
+        t.as_str(),
+        "uncategorized"
+            | "uncategorised"
+            | "transfer"
+            | "transfers"
+            | "payment"
+            | "payments"
+            | "none"
+            | "other"
+    ) || t.contains("credit card payment")
+        || t.contains("transfer")
+}
+
+/// The most category names offered to be added at once.
+const MAX_UNKNOWN_CATEGORIES: usize = 60;
+
+/// The preview of a staged import. A file that names several accounts (`mapping.account`) is worked out account by
+/// account, each against its own rows, and transfers between two of its accounts are paired inside the file.
+fn run_preview_for(
+    store: &Store,
+    import_id: &str,
+    mapping: &ImportMapping,
+    account_id: &str,
+    picks: &AccountPicks,
+) -> ApiResult<(String, PreviewDto, Arc<Ledger>, Option<String>)> {
     let (instance_id, name, bytes, format, fingerprint) = staged_import(import_id)?;
     let l = Ledger::load(store, &instance_id)?;
-    let Some(account_name) = l
-        .accounts
-        .iter()
-        .find(|a| a.id == account_id)
-        .map(|a| a.name.clone())
-    else {
+    let known_account = |id: &str| l.accounts.iter().any(|a| a.id == id);
+    if !known_account(account_id) {
         return Err(ApiError::invalid("accountId", "unknown account"));
-    };
+    }
     let opts = ImportOptions {
         confirmed_large: true,
         ..ImportOptions::default()
@@ -4306,10 +4646,149 @@ fn run_preview(
     })
     .map_err(|_| ApiError::invalid("mapping", "This statement could not be read"))?
     .map_err(fin_err)?;
-    let rows: Vec<StatementTxn> = parsed.transactions().cloned().collect();
-    let statement = parsed
-        .closing_balance(&account_name)
-        .map(StatementDto::from);
+    let unread = (!parsed.unread.is_empty()).then(|| UnreadDto {
+        count: parsed.unread.len(),
+        lines: parsed
+            .unread
+            .iter()
+            .take(5)
+            .map(|u| u.text.clone())
+            .collect(),
+    });
+    let mut dto = if mapping.account.is_some() {
+        // Where each account of the file goes: what was chosen, else what was chosen the last time a file of this layout
+        // came in, else the account of the same name.
+        let saved = match &fingerprint {
+            Some(fp) => profile_of(store, fp)?
+                .map(|p| p.accounts)
+                .unwrap_or_default(),
+            None => AccountPicks::new(),
+        };
+        let mut found: Vec<FileAccountDto> = Vec::new();
+        let mut groups: Vec<Vec<StatementTxn>> = Vec::new();
+        for r in parsed.transactions() {
+            let name = r.account.clone().unwrap_or_default();
+            let at = found
+                .iter()
+                .position(|f| f.name == name)
+                .unwrap_or_else(|| {
+                    let pick = picks.get(&name).or_else(|| saved.get(&name));
+                    let by_name = || {
+                        l.accounts
+                            .iter()
+                            .find(|a| !a.closed && norm(&a.name) == norm(&name))
+                            .map(|a| a.id.clone())
+                    };
+                    found.push(FileAccountDto {
+                        account_id: match pick {
+                            Some(chosen) => chosen.clone().filter(|id| known_account(id)),
+                            None => by_name(),
+                        },
+                        left_out: matches!(pick, Some(None)),
+                        name: name.clone(),
+                        rows: 0,
+                    });
+                    groups.push(Vec::new());
+                    found.len() - 1
+                });
+            found[at].rows += 1;
+            groups[at].push(r.clone());
+        }
+        // Two accounts of the file may be put into one here.
+        let mut into: BTreeMap<String, Vec<StatementTxn>> = BTreeMap::new();
+        for (f, rows) in found.iter().zip(groups) {
+            if let Some(id) = &f.account_id {
+                into.entry(id.clone()).or_default().extend(rows);
+            }
+        }
+        let mut all = PreviewDto {
+            rows: Vec::new(),
+            new_count: 0,
+            duplicates: 0,
+            categorized: 0,
+            unsplit: 0,
+            statement: None,
+            suggested: 0,
+            file_accounts: found,
+            unknown_categories: Vec::new(),
+            unread: None,
+        };
+        for (id, rows) in into {
+            let part = preview_rows(store, &instance_id, &l, &rows, format, &id)?;
+            all.new_count += part.new_count;
+            all.duplicates += part.duplicates;
+            all.categorized += part.categorized;
+            all.suggested += part.suggested;
+            all.unsplit += part.unsplit;
+            for c in part.unknown_categories {
+                if !all.unknown_categories.contains(&c) {
+                    all.unknown_categories.push(c);
+                }
+            }
+            all.rows.extend(part.rows.into_iter().map(|mut r| {
+                r.account_id = Some(id.clone());
+                r
+            }));
+        }
+        all.rows.sort_by_key(|r| r.idx);
+        pair_inside_file(&mut all.rows, &l);
+        all
+    } else {
+        let rows: Vec<StatementTxn> = parsed.transactions().cloned().collect();
+        let account_name = l
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        let mut one = preview_rows(store, &instance_id, &l, &rows, format, account_id)?;
+        one.statement = parsed
+            .closing_balance(&account_name)
+            .map(StatementDto::from);
+        one
+    };
+    dto.unread = unread;
+    Ok((instance_id, dto, l, fingerprint))
+}
+
+/// Pairs the two sides of a transfer that are both in the file (money out of its Checking, into its Savings): each gets the
+/// other as its `transferPair`, written `#` and the row's index.
+fn pair_inside_file(rows: &mut [PreviewRowDto], l: &Ledger) {
+    let owned: HashSet<String> = l.accounts.iter().map(|a| a.id.clone()).collect();
+    let cands: Vec<emp_finance::transfers::TransferCandidate> = rows
+        .iter()
+        .filter(|r| r.duplicate_of.is_none() && r.transfer_pair.is_none() && r.splits.is_empty())
+        .filter_map(|r| {
+            Some(emp_finance::transfers::TransferCandidate {
+                id: r.idx.to_string(),
+                account_id: r.account_id.clone()?,
+                date: r.date.parse().ok()?,
+                amount: r.amount.parse().ok()?,
+                linked: false,
+            })
+        })
+        .collect();
+    let mut twin: HashMap<String, String> = HashMap::new();
+    for p in emp_finance::transfers::detect(&cands, &owned) {
+        twin.insert(p.outflow.clone(), p.inflow.clone());
+        twin.insert(p.inflow, p.outflow);
+    }
+    for r in rows {
+        if let Some(t) = twin.get(&r.idx.to_string()) {
+            r.transfer_pair = Some(format!("#{t}"));
+        }
+    }
+}
+
+/// The preview of `rows` going into one account.
+fn preview_rows(
+    store: &Store,
+    instance_id: &str,
+    l: &Ledger,
+    rows: &[StatementTxn],
+    format: ImportFormat,
+    account_id: &str,
+) -> ApiResult<PreviewDto> {
     let existing: Vec<emp_finance::dedupe::Existing> = l
         .txns
         .iter()
@@ -4335,14 +4814,42 @@ fn run_preview(
         })
         .collect();
     let owned: HashSet<String> = l.accounts.iter().map(|a| a.id.clone()).collect();
-    let rules = RuleSet::compile(&rules_of(store, &instance_id)?).map_err(fin_err)?;
+    let rules = RuleSet::compile(&rules_of(store, instance_id)?).map_err(fin_err)?;
     let mut learner = CategoryLearner::new();
     for t in &l.txns {
         if let Some(c) = &t.category_id {
             learner.observe(&t.payee, c);
         }
     }
-    let aliases = aliases_of(&l);
+    let aliases = aliases_of(l);
+    // The category text of a row: QIF `L`, a CSV category column, or a single QIF split line.
+    let file_text = |r: &StatementTxn| {
+        r.category.clone().or_else(|| match r.splits.as_slice() {
+            [only] => only.category.clone(),
+            _ => None,
+        })
+    };
+    let category_named = |names: &[String]| {
+        names.iter().find_map(|n| {
+            l.categories
+                .iter()
+                .find(|c| norm(&c.name) == norm(n))
+                .map(|c| c.id.clone())
+        })
+    };
+    let edits = merchant_edits_of(store, instance_id);
+    let file_category = |r: &StatementTxn| {
+        let text = file_text(r)?;
+        // YNAB calls every inflow "Ready to Assign": what the payee says ("Interest") is worth more than that.
+        if text.to_lowercase().ends_with("ready to assign")
+            && let Some(c) =
+                emp_finance::merchants::recognise(&r.payee, r.amount > Decimal::ZERO, &edits)
+                    .and_then(|h| category_named(&h.categories))
+        {
+            return Some(c);
+        }
+        category_for_file_text(&l.categories, &text, r.amount)
+    };
     let cx = emp_finance::import::preview::PreviewContext {
         account_id,
         format,
@@ -4352,27 +4859,16 @@ fn run_preview(
         learner: &learner,
         other_accounts: &others,
         owned_accounts: &owned,
+        category_named: &category_named,
+        file_category: &file_category,
+        merchant_edits: &edits,
     };
-    let mut p = emp_finance::import::preview::preview(&rows, &cx);
-    // A category the file itself carries (QIF `L`, e.g. "Housing:Rent", or a CSV category column, e.g. "Shopping";
-    // a single QIF split line names the row's category too) fills in a row nothing else categorised.
-    let file_cats: HashMap<usize, String> = rows
-        .iter()
-        .filter_map(|r| {
-            r.category
-                .clone()
-                .or_else(|| match r.splits.as_slice() {
-                    [only] => only.category.clone(),
-                    _ => None,
-                })
-                .map(|c| (r.idx, c))
-        })
-        .collect();
+    let mut p = emp_finance::import::preview::preview(rows, &cx);
     // Split lines the file gives (QIF `S`/`$`): the row becomes a split with those parts, whatever a rule or past
     // choice would have picked for the whole row (fix round 2C, MO-16).
     let mut splits: HashMap<usize, Vec<PreviewSplitDto>> = HashMap::new();
     let mut unsplit = 0usize;
-    for r in &rows {
+    for r in rows {
         match file_splits(&l.categories, r) {
             Some(Ok(parts)) => {
                 splits.insert(r.idx, parts);
@@ -4390,20 +4886,34 @@ fn run_preview(
             if r.category_id.take().is_some() {
                 p.categorized -= 1;
             }
+            if r.confidence == emp_finance::import::preview::Confidence::Suggested {
+                p.suggested -= 1;
+            }
             r.rule_id = None;
             r.confidence = emp_finance::import::preview::Confidence::Learned;
-            continue;
         }
-        if r.category_id.is_some() {
-            continue;
+    }
+    // The file's own categories the budget does not have, where they would have helped.
+    let bare: HashSet<usize> = p
+        .rows
+        .iter()
+        .filter(|r| {
+            r.category_id.is_none() && r.duplicate_of.is_none() && r.transfer_pair.is_none()
+        })
+        .map(|r| r.idx)
+        .collect();
+    let mut unknown_categories: Vec<String> = Vec::new();
+    for r in rows.iter().filter(|r| bare.contains(&r.idx)) {
+        if unknown_categories.len() >= MAX_UNKNOWN_CATEGORIES {
+            break;
         }
-        if let Some(c) = file_cats
-            .get(&r.idx)
-            .and_then(|t| category_for_file_text(&l.categories, t, r.amount))
+        if let Some(t) = r.category.as_deref().map(str::trim)
+            && !t.is_empty()
+            && !splits.contains_key(&r.idx)
+            && !no_category_text(t)
+            && !unknown_categories.iter().any(|x| x == t)
         {
-            r.category_id = Some(c);
-            r.confidence = emp_finance::import::preview::Confidence::Learned;
-            p.categorized += 1;
+            unknown_categories.push(t.chars().take(80).collect());
         }
     }
     // A split row counts as categorised when every part has a category.
@@ -4426,7 +4936,7 @@ fn run_preview(
             (r.idx, c)
         })
         .collect();
-    let dto = PreviewDto {
+    Ok(PreviewDto {
         rows: p
             .rows
             .into_iter()
@@ -4445,6 +4955,7 @@ fn run_preview(
                 possible_duplicate: r.possible_duplicate,
                 transfer_pair: r.transfer_pair,
                 splits: splits.remove(&r.idx).unwrap_or_default(),
+                account_id: None,
                 import_key: r.import_id,
             })
             .collect(),
@@ -4452,9 +4963,23 @@ fn run_preview(
         duplicates: p.duplicates,
         categorized: p.categorized,
         unsplit,
-        statement,
-    };
-    Ok((instance_id, dto, l, fingerprint))
+        statement: None,
+        suggested: p.suggested,
+        file_accounts: Vec::new(),
+        unknown_categories,
+        unread: None,
+    })
+}
+
+/// What the person changed in the built-in list of shops and words (Rules, "Known shops"): kv `ui.money`,
+/// `merchants:<instance>`.
+fn merchant_edits_of(store: &Store, instance_id: &str) -> emp_finance::merchants::Edits {
+    store
+        .kv_get_any("ui.money", &format!("merchants:{instance_id}"))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
 }
 
 /// Bank and card-export category names that share no word with a Money category, and the categories they mean
@@ -4488,6 +5013,19 @@ const FILE_CATEGORY_SYNONYMS: &[(&str, &[&str])] = &[
     ("salary", &["Paycheck"]),
     ("payroll", &["Paycheck"]),
     ("wages", &["Paycheck"]),
+    ("paychecks", &["Paycheck"]),
+    ("ready to assign", &["Paycheck", "Other income"]),
+    ("auto maintenance", &["Transportation"]),
+    ("public transit", &["Transportation", "Transit"]),
+    ("taxi ride shares", &["Transportation", "Transit"]),
+    ("restaurants bars", &["Dining out"]),
+    ("gas electric", &["Utilities"]),
+    (
+        "internet cable",
+        &["Internet", "Phone & internet", "Utilities"],
+    ),
+    ("interest", &["Other income"]),
+    ("merchandise", &["Shopping"]),
 ];
 
 /// The category a statement's own category text names (QIF `L`: `Housing:Rent`, `Income:Salary`,
@@ -4561,11 +5099,23 @@ pub struct ImportPreviewReq {
     import_id: String,
     mapping: ImportMapping,
     account_id: String,
+    #[serde(default)]
+    accounts: AccountPicks,
+}
+
+fn check_accounts(picks: &AccountPicks) -> ApiResult<()> {
+    validate::list_len("accounts", picks.len(), 100)?;
+    for (name, id) in picks {
+        validate::bounded("accounts", name, 500)?;
+        validate::opt_id("accounts", id.as_deref())?;
+    }
+    Ok(())
 }
 
 fn check_mapping(m: &ImportMapping) -> ApiResult<()> {
     for c in [
-        m.date, m.amount, m.debit, m.credit, m.payee, m.memo, m.balance, m.category,
+        m.date, m.amount, m.debit, m.credit, m.payee, m.memo, m.balance, m.category, m.kind,
+        m.account,
     ]
     .into_iter()
     .flatten()
@@ -4587,9 +5137,17 @@ pub async fn finance_import_preview(
     validate::id("importId", &req.import_id)?;
     validate::id("accountId", &req.account_id)?;
     check_mapping(&req.mapping)?;
+    check_accounts(&req.accounts)?;
     blocking(move || {
         let store = app.state::<AppState>().session()?;
-        Ok(run_preview(&store, &req.import_id, &req.mapping, &req.account_id)?.1)
+        Ok(run_preview_for(
+            &store,
+            &req.import_id,
+            &req.mapping,
+            &req.account_id,
+            &req.accounts,
+        )?
+        .1)
     })
     .await
 }
@@ -4617,6 +5175,9 @@ pub struct ImportCommitReq {
     overrides: BTreeMap<String, RowOverride>,
     #[serde(default)]
     save_profile_as: Option<String>,
+    /// Where each account the file names goes (a file with `mapping.account`).
+    #[serde(default)]
+    accounts: AccountPicks,
     on_event: tauri::ipc::JavaScriptChannelId,
 }
 
@@ -4631,6 +5192,7 @@ pub async fn finance_import_commit(
     validate::id("importId", &req.import_id)?;
     validate::id("accountId", &req.account_id)?;
     check_mapping(&req.mapping)?;
+    check_accounts(&req.accounts)?;
     validate::list_len("skip", req.skip.len(), 5_000_000)?;
     validate::list_len("overrides", req.overrides.len(), 100_000)?;
     let mut overrides: HashMap<usize, RowOverride> = HashMap::new();
@@ -4657,12 +5219,13 @@ pub async fn finance_import_commit(
         store.now(),
         sink,
         move |ctx| {
-            let (undo_id, result) = commit_import(
+            let (undo_id, result) = commit_import_for(
                 &store,
                 ctx,
                 &req.import_id,
                 &req.mapping,
                 &req.account_id,
+                &req.accounts,
                 &req.skip,
                 &overrides,
                 req.save_profile_as.as_deref(),
@@ -4675,12 +5238,7 @@ pub async fn finance_import_commit(
     Ok(job)
 }
 
-/// The body of `finance_import_commit` (also called directly by tests): writes the previewed rows, links transfers,
-/// saves the CSV profile and records undo. Returns `(undo import id, result json)`.
-///
-/// Every inserted row carries `txn.cleared` (OFX/QFX rows are bank-posted, so cleared; QIF follows its `C`
-/// field; CSV has no status, so uncleared), `txn.source = import` and `txn.reviewed = false` — the same as the
-/// mock (`src/backend/mock/commands/finance.ts`). Dedupe is unchanged: exact duplicates are always skipped.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn commit_import(
     store: &Store,
@@ -4692,8 +5250,40 @@ fn commit_import(
     overrides: &HashMap<usize, RowOverride>,
     save_profile_as: Option<&str>,
 ) -> ApiResult<(String, Value)> {
+    commit_import_for(
+        store,
+        ctx,
+        import_id,
+        mapping,
+        account_id,
+        &AccountPicks::new(),
+        skip,
+        overrides,
+        save_profile_as,
+    )
+}
+
+/// The body of `finance_import_commit` (also called directly by tests): writes the previewed rows, links transfers,
+/// saves the CSV profile and records undo. Returns `(undo import id, result json)`.
+///
+/// Every inserted row carries `txn.cleared` (OFX/QFX rows are bank-posted, so cleared; QIF follows its `C`
+/// field; CSV has no status, so uncleared), `txn.source = import` and `txn.reviewed = false` — the same as the
+/// mock (`src/backend/mock/commands/finance.ts`). Dedupe is unchanged: exact duplicates are always skipped.
+#[allow(clippy::too_many_arguments)]
+fn commit_import_for(
+    store: &Store,
+    ctx: &crate::jobs::JobCtx,
+    import_id: &str,
+    mapping: &ImportMapping,
+    account_id: &str,
+    picks: &AccountPicks,
+    skip: &[usize],
+    overrides: &HashMap<usize, RowOverride>,
+    save_profile_as: Option<&str>,
+) -> ApiResult<(String, Value)> {
     ctx.report(0, 3, Some("Checking"));
-    let (_, preview, l, fingerprint) = run_preview(store, import_id, mapping, account_id)?;
+    let (_, preview, l, fingerprint) =
+        run_preview_for(store, import_id, mapping, account_id, picks)?;
     ctx.check_cancelled()?;
     let d = l.db("transactions")?;
     let c = |role: &str, n: &str| d.col_id(role, &[n]);
@@ -4730,14 +5320,11 @@ fn commit_import(
         })
         .unwrap_or_default();
     let reviewed = d.col_id("txn.reviewed", &["Reviewed"]);
-    let cur = l
-        .accounts
-        .iter()
-        .find(|a| a.id == account_id)
-        .map_or_else(|| l.currency.clone(), |a| a.currency.code().to_owned());
     let skip: HashSet<usize> = skip.iter().copied().collect();
     let mut rows = Vec::new();
     let mut pairs = Vec::new();
+    // The file's row index of each inserted row (its other half may be a row of the same file).
+    let mut indexes: Vec<usize> = Vec::new();
     let mut parts: Vec<Vec<PreviewSplitDto>> = Vec::new();
     let mut skipped = 0usize;
     // The first statement into an empty account with no opening balance sets the opening balance from the file's
@@ -4766,6 +5353,8 @@ fn commit_import(
             through_statement += a;
         }
         let o = overrides.get(&r.idx);
+        let account = r.account_id.as_deref().unwrap_or(account_id);
+        let cur = l.currency_of(account);
         let mut v = BTreeMap::new();
         v.insert(raw.clone(), CellValue::text(&r.raw_payee));
         let payee = o
@@ -4774,7 +5363,7 @@ fn commit_import(
         let payee = payee.trim();
         if let Some(col) = &payee_col
             && !payee.is_empty()
-            && payee != emp_finance::payee::normalize(&r.raw_payee)
+            && payee != emp_finance::payee::clean(&r.raw_payee)
         {
             let key = payee.to_lowercase();
             let id = match payee_ids.get(&key) {
@@ -4817,7 +5406,7 @@ fn commit_import(
             v.insert(
                 p.clone(),
                 CellValue::Relation {
-                    v: vec![account_id.to_owned()],
+                    v: vec![account.to_owned()],
                 },
             );
         }
@@ -4863,6 +5452,7 @@ fn commit_import(
             v.insert(p.clone(), CellValue::Check { v: false });
         }
         pairs.push(r.transfer_pair.clone());
+        indexes.push(r.idx);
         rows.push(v);
     }
     ctx.report(1, 3, Some("Saving"));
@@ -4878,6 +5468,11 @@ fn commit_import(
     let mut part_rows = Vec::new();
     if let Some(sp) = &split_parent {
         for ((parent, row), lines) in ids.iter().zip(&rows).zip(&parts) {
+            // A part is in its transaction's currency.
+            let cur = match am.as_ref().and_then(|p| row.get(p)) {
+                Some(CellValue::Money { cur, .. }) => cur.clone(),
+                _ => l.currency.clone(),
+            };
             for line in lines {
                 let mut v = BTreeMap::new();
                 for col in [
@@ -4931,8 +5526,21 @@ fn commit_import(
     let mut linked = 0usize;
     if let Some(tp) = &tr {
         let mut updates = Vec::new();
-        for (id, pair) in ids.iter().zip(&pairs) {
-            if let Some(other) = pair {
+        let by_index: HashMap<usize, &String> = indexes.iter().copied().zip(&ids).collect();
+        for ((id, pair), idx) in ids.iter().zip(&pairs).zip(&indexes) {
+            // Both halves are in the file: linked once, when the later one comes; not at all when one was left out.
+            let inside = match pair.as_deref().and_then(|p| p.strip_prefix('#')) {
+                Some(n) => match n
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| Some((n, by_index.get(&n)?)))
+                {
+                    Some((n, other)) if n < *idx => Some((*other).clone()),
+                    _ => continue,
+                },
+                None => None,
+            };
+            if let Some(other) = &inside.or_else(|| pair.clone()) {
                 updates.push(RowUpdate::one(
                     id,
                     tp,
@@ -4976,7 +5584,7 @@ fn commit_import(
             store.db_rows_update(vec![RowUpdate::one(
                 account_id,
                 &col,
-                Some(money_cell(value, &cur)),
+                Some(money_cell(value, &l.currency_of(account_id))),
             )])?;
             opening = Some(m2(value));
         }
@@ -4989,6 +5597,12 @@ fn commit_import(
             name: name.trim().to_owned(),
             mapping: mapping.clone(),
             account_id: Some(account_id.to_owned()),
+            accounts: preview
+                .file_accounts
+                .iter()
+                .filter(|f| f.account_id.is_some() || f.left_out)
+                .map(|f| (f.name.clone(), f.account_id.clone()))
+                .collect(),
         };
         store.kv_set_any(PROFILES_NS, fp, json!(profile), None)?;
     }
@@ -5352,6 +5966,9 @@ pub struct RecurringDto {
     kind: emp_finance::recurring::RecurringKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     price_change: Option<Value>,
+    /// The two days of a `semimonthly` series, 31 for the last day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    month_days: Option<[u32; 2]>,
 }
 
 /// `finance_recurring_detect({ instanceId }) → { payee, cadence, amount, nextDue, confidence, rowIds, priceChange? }[]`
@@ -5401,6 +6018,7 @@ pub async fn finance_recurring_detect(
                 confidence: c.confidence,
                 cadence: c.cadence,
                 kind: c.kind,
+                month_days: c.days.map(|d| [d.0, d.1]),
                 price_change: c
                     .price_change
                     .map(|p| json!({ "from": s(p.from), "to": s(p.to) })),
@@ -5421,6 +6039,9 @@ pub struct AcceptItem {
     amount: AcceptMoney,
     next_due: String,
     kind: String,
+    /// The two days of `semimonthly`, 31 for the last day.
+    #[serde(default)]
+    month_days: Option<Vec<u32>>,
 }
 
 /// IPC `Money` on input.
@@ -5439,7 +6060,26 @@ pub struct AcceptReq {
     items: Vec<AcceptItem>,
 }
 
-/// The RRULE of a cadence.
+/// The kinds a recurring item can be given (`RecurringItemKind`).
+const RECURRING_KINDS: [&str; 4] = ["bill", "subscription", "income", "transfer"];
+
+/// The RRULE of a cadence; `semimonthly` ("twice a month") needs its two days.
+pub fn cadence_rule(cadence: &str, days: Option<&[u32]>) -> ApiResult<String> {
+    if cadence != "semimonthly" {
+        return cadence_rrule(cadence).map(str::to_owned);
+    }
+    match days {
+        Some([a, b]) if a != b && (1..=31).contains(a) && (1..=31).contains(b) => {
+            Ok(emp_finance::recurring::MonthDays(*a.min(b), *a.max(b)).rrule())
+        }
+        _ => Err(ApiError::invalid(
+            "monthDays",
+            "choose two different days of the month",
+        )),
+    }
+}
+
+/// The RRULE of a cadence that its first date says everything about.
 pub fn cadence_rrule(cadence: &str) -> ApiResult<&'static str> {
     Ok(match cadence {
         "weekly" => "FREQ=WEEKLY",
@@ -5461,15 +6101,15 @@ pub async fn finance_recurring_accept(app: AppHandle, req: AcceptReq) -> ApiResu
     validate::list_len("items", req.items.len(), 500)?;
     for i in &req.items {
         validate::title("items.payee", &i.payee)?;
-        cadence_rrule(&i.cadence)?;
+        cadence_rule(&i.cadence, i.month_days.as_deref())?;
         dec("items.amount.amount", &i.amount.amount)?;
         Currency::new(&i.amount.currency)
             .map_err(|_| ApiError::invalid("items.amount.currency", "invalid currency"))?;
         validate::ymd("items.nextDue", &i.next_due)?;
-        if !matches!(i.kind.as_str(), "bill" | "subscription" | "income") {
+        if !RECURRING_KINDS.contains(&i.kind.as_str()) {
             return Err(ApiError::invalid(
                 "items.kind",
-                "must be bill, subscription or income",
+                "must be bill, subscription, income or transfer",
             ));
         }
     }
@@ -5481,8 +6121,18 @@ pub async fn finance_recurring_accept(app: AppHandle, req: AcceptReq) -> ApiResu
         let am = d.col_id("rec.amount", &["Amount"]);
         let sc = d.col_id("rec.schedule", &["Schedule"]);
         let kind = d.col("rec.kind", &["Kind"]).cloned();
+        let account = d.col_id("rec.account", &["Account"]);
+        let category = d.col_id("rec.category", &["Category"]);
         let mut rows = Vec::new();
         for i in &req.items {
+            // Its account and category are those of the last payment it was found in, as in the browser mock: without the
+            // account the forecast would take a card's bill out of Checking.
+            let key = emp_finance::payee::payee_key(&i.payee);
+            let last = l
+                .txns
+                .iter()
+                .filter(|t| emp_finance::payee::payee_key(&t.payee) == key)
+                .max_by_key(|t| t.date);
             let mut v = BTreeMap::new();
             v.insert(
                 d.title_id().to_owned(),
@@ -5504,7 +6154,7 @@ pub async fn finance_recurring_accept(app: AppHandle, req: AcceptReq) -> ApiResu
                     p.clone(),
                     CellValue::Recurrence {
                         v: Some(RecurrenceValue {
-                            rrule: cadence_rrule(&i.cadence)?.to_owned(),
+                            rrule: cadence_rule(&i.cadence, i.month_days.as_deref())?,
                             dtstart: i.next_due.clone(),
                             tz: None,
                             mode: RecurrenceMode::Schedule,
@@ -5516,6 +6166,14 @@ pub async fn finance_recurring_accept(app: AppHandle, req: AcceptReq) -> ApiResu
                 && let Some(opt) = option_for_key(p, &i.kind, REC_KINDS)
             {
                 v.insert(p.id.clone(), option_cell(p, opt));
+            }
+            if let (Some(p), Some(t)) = (&account, last)
+                && !t.account_id.is_empty()
+            {
+                v.insert(p.clone(), rel_cell(Some(&t.account_id)));
+            }
+            if let (Some(p), Some(c)) = (&category, last.and_then(|t| t.category_id.as_deref())) {
+                v.insert(p.clone(), rel_cell(Some(c)));
             }
             rows.push(v);
         }
@@ -5596,44 +6254,92 @@ pub async fn finance_goal_plan(
 
 // ───────────────────────────────────────────────────────────────────────────── forecast
 
-/// Converts a recurrence value to a forecast schedule (FREQ / INTERVAL / UNTIL of the RRULE).
+/// The days a recurring item falls on in `[from, to]`; `None` when it has no valid schedule.
+///
+/// Monthly and yearly rules on a day of the month are counted here, because a bill due on the 31st is paid on the last
+/// day of a shorter month (RFC 5545 skips the month) and one due on 29 February on the 28th. Every other rule goes
+/// through the app's recurrence engine.
 #[must_use]
-pub fn schedule_of(rv: &RecurrenceValue) -> Option<emp_finance::forecast::Schedule> {
-    use emp_finance::forecast::{Frequency, Schedule};
-    let anchor = NaiveDate::parse_from_str(rv.dtstart.get(..10)?, "%Y-%m-%d").ok()?;
+pub fn due_days(rv: &RecurrenceValue, from: NaiveDate, to: NaiveDate) -> Option<Vec<NaiveDate>> {
+    let start_s = rv.dtstart.get(..10)?;
+    let start = NaiveDate::parse_from_str(start_s, "%Y-%m-%d").ok()?;
     let rule = rv.rrule.trim().trim_start_matches("RRULE:");
-    let mut freq = None;
-    let mut interval = 1u32;
-    let mut until = None;
-    for part in rule.split(';') {
+    let (mut freq, mut interval, mut until, mut count) = (String::new(), 1i32, None, None);
+    let mut on: Vec<u32> = Vec::new();
+    let mut plain = true;
+    let mut without_end: Vec<&str> = Vec::new();
+    for part in rule.split(';').filter(|p| !p.trim().is_empty()) {
         let (k, v) = part.split_once('=')?;
+        let v = v.trim();
         match k.trim().to_ascii_uppercase().as_str() {
-            "FREQ" => {
-                freq = Some(match v.trim().to_ascii_uppercase().as_str() {
-                    "DAILY" => Frequency::Daily,
-                    "WEEKLY" => Frequency::Weekly,
-                    "MONTHLY" => Frequency::Monthly,
-                    "YEARLY" => Frequency::Yearly,
-                    _ => return None,
-                });
+            "FREQ" => freq = v.to_ascii_uppercase(),
+            "INTERVAL" => interval = v.parse().ok().filter(|n| (1..=1000).contains(n))?,
+            "UNTIL" => {
+                until = Some(NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok()?);
+                continue;
             }
-            "INTERVAL" => {
-                interval = v
-                    .trim()
-                    .parse()
-                    .ok()
-                    .filter(|n: &u32| (1..=1000).contains(n))?
-            }
-            "UNTIL" => until = NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok(),
-            _ => {}
+            "COUNT" => count = Some(v.parse::<usize>().ok()?),
+            // The last day of the month (-1) is day 31 held to the month's length; other days from the end (-2) go to the
+            // engine.
+            "BYMONTHDAY" => match v
+                .split(',')
+                .map(|d| match d.trim() {
+                    "-1" => Ok(31),
+                    d => d.parse::<u32>(),
+                })
+                .collect()
+            {
+                Ok(d) => on = d,
+                Err(_) => plain = false,
+            },
+            "WKST" => {}
+            _ => plain = false,
         }
+        without_end.push(part);
     }
-    Some(Schedule::Every {
-        freq: freq?,
-        interval,
-        anchor,
-        until,
-    })
+    if !matches!(freq.as_str(), "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY") {
+        return None;
+    }
+    let last = until.map_or(to, |u| u.min(to));
+    let months = match freq.as_str() {
+        "MONTHLY" => interval,
+        // "Every year on the 15th" is the 15th of its month, not of all twelve.
+        "YEARLY" if on.is_empty() || on == [start.day()] => interval * 12,
+        _ => 0,
+    };
+    if !plain || months == 0 || on.iter().any(|d| !(1..=31).contains(d)) {
+        let rule = without_end.join(";");
+        let rule = emp_store::life::recurrence::Rule::parse(&rule, start_s, None).ok()?;
+        let hms = |d: NaiveDate, h, m, s| d.and_hms_opt(h, m, s).unwrap_or_default();
+        return Some(
+            rule.between(hms(from, 0, 0, 0), hms(last, 23, 59, 59))
+                .into_iter()
+                .map(|t| t.date())
+                .collect(),
+        );
+    }
+    if on.is_empty() {
+        on.push(start.day());
+    }
+    on.sort_unstable();
+    let mut out = Vec::new();
+    let mut seen = 0usize;
+    let mut m = YearMonth::of(start);
+    while m.first_day() <= last && count.is_none_or(|c| seen < c) {
+        let mut days: Vec<NaiveDate> = on.iter().map(|d| m.day_clamped(*d)).collect();
+        days.dedup();
+        for d in days {
+            if d < start || d > last || count.is_some_and(|c| seen >= c) {
+                continue;
+            }
+            seen += 1;
+            if d >= from {
+                out.push(d);
+            }
+        }
+        m = m.plus_months(months);
+    }
+    Some(out)
 }
 
 /// `finance_forecast` request.
@@ -5646,7 +6352,7 @@ pub struct ForecastReq {
 }
 
 /// `finance_forecast` result.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct ForecastDto {
     t: Vec<String>,
     balance: Vec<f64>,
@@ -5659,8 +6365,248 @@ pub struct ForecastDto {
     breaches: Vec<Value>,
 }
 
+/// The accounts a forecast adds up: open on-budget cash accounts in the ledger's currency.
+fn forecast_accounts(l: &Ledger) -> Vec<&Account> {
+    l.accounts
+        .iter()
+        .filter(|a| {
+            a.kind.is_liquid()
+                && a.on_budget
+                && !a.closed
+                && a.currency.code().eq_ignore_ascii_case(&l.currency)
+        })
+        .collect()
+}
+
+/// What a forecast projects before any everyday spending: the cash accounts and the recurring items on their days.
+struct Scheduled {
+    accounts: Vec<emp_finance::forecast::ForecastAccount>,
+    /// The account everyday spending comes out of: the first checking account.
+    spending: String,
+    items: Vec<emp_finance::forecast::RecurringItem>,
+    /// For each of `items`, the days it fell on in the last 90 days, also before it was entered.
+    past: Vec<Vec<NaiveDate>>,
+}
+
+/// The days a schedule fell on in `[from, to]`, also before it was entered: its start is often the next due date.
+fn past_days(rv: &RecurrenceValue, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+    let Some(start) = rv
+        .dtstart
+        .get(..10)
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+    else {
+        return Vec::new();
+    };
+    let next = due_days(rv, start, start + chrono::Duration::days(800));
+    let Some(mut day) = next.and_then(|d| d.first().copied()) else {
+        return Vec::new();
+    };
+    let part = |name: &str| {
+        rv.rrule
+            .split([';', ':'])
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_ascii_uppercase())
+    };
+    let every: i32 = part("INTERVAL").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let every = every.clamp(1, 1000);
+    let weeks = matches!(part("FREQ").as_deref(), Some("WEEKLY" | "DAILY"));
+    // Whole years back (52 weeks for weekly rules) keep the pattern of days.
+    while day > from {
+        day = if weeks {
+            day - chrono::Duration::days(364 * i64::from(every))
+        } else {
+            let year = day.year() - every;
+            day.with_year(year)
+                .or_else(|| NaiveDate::from_ymd_opt(year, 2, 28))
+                .unwrap_or(from)
+        };
+    }
+    let earlier = RecurrenceValue {
+        rrule: rv
+            .rrule
+            .split(';')
+            .filter(|p| !p.trim().to_ascii_uppercase().starts_with("COUNT="))
+            .collect::<Vec<_>>()
+            .join(";"),
+        dtstart: day.to_string(),
+        ..rv.clone()
+    };
+    due_days(&earlier, from, to).unwrap_or_default()
+}
+
+/// [`Scheduled`] for the `horizon_days` after `today`; `None` without a cash account.
+fn scheduled(l: &Ledger, today: NaiveDate, horizon_days: u32) -> Option<Scheduled> {
+    use emp_finance::forecast::{ForecastAccount, RecurringItem, Schedule};
+    let cash = forecast_accounts(l);
+    let first = cash.first()?;
+    let accounts: Vec<ForecastAccount> = cash
+        .iter()
+        .map(|a| ForecastAccount {
+            id: a.id.clone(),
+            balance: l.balance(a, today),
+            low_threshold: a.low_threshold,
+        })
+        .collect();
+    let spending = cash
+        .iter()
+        .find(|a| a.kind == AccountType::Checking)
+        .unwrap_or(first)
+        .id
+        .clone();
+    let end = today + chrono::Duration::days(i64::from(horizon_days));
+    let known = |id: &String| l.accounts.iter().any(|a| &a.id == id);
+    // What is bought on a card of the budget comes out of the spending account, as everyday spending does: paying the
+    // card off only settles it.
+    let on_card = |id: &str| {
+        l.accounts
+            .iter()
+            .any(|a| a.id == id && a.on_budget && a.kind.is_liability())
+    };
+    let mut items: Vec<RecurringItem> = Vec::new();
+    let mut past = Vec::new();
+    if let Some(d) = l.dbs.get("recurring") {
+        let am = d.col_id("rec.amount", &["Amount"]);
+        let sc = d.col_id("rec.schedule", &["Schedule"]);
+        let ac = d.col_id("rec.account", &["Account"]);
+        let to = d.col_id("rec.to_account", &["To account"]);
+        let kind = d.col("rec.kind", &["Kind"]);
+        for r in d.rows.iter() {
+            let get = |c: &Option<String>| c.as_ref().and_then(|c| r.values.get(c));
+            let Some(CellValue::Recurrence { v: Some(rv) }) = get(&sc) else {
+                continue;
+            };
+            let (Some(dates), Some(amt)) = (
+                due_days(rv, today + chrono::Duration::days(1), end),
+                amount(get(&am)),
+            ) else {
+                continue;
+            };
+            let kind = recurring_kind(r, kind);
+            let name = d.title(r);
+            let account_id = rel(get(&ac))
+                .filter(|id| known(id) && !on_card(id))
+                .unwrap_or_else(|| spending.clone());
+            // A transfer without a chosen destination goes to the first savings account of the forecast. One that
+            // names an account outside it (a brokerage) leaves the forecast.
+            let to_account = (kind == "transfer")
+                .then(|| {
+                    rel(get(&to)).filter(known).or_else(|| {
+                        cash.iter()
+                            .find(|a| a.kind == AccountType::Savings && a.id != account_id)
+                            .map(|a| a.id.clone())
+                    })
+                })
+                .flatten();
+            if to_account.as_deref().is_some_and(on_card) {
+                continue;
+            }
+            past.push(past_days(
+                rv,
+                today - chrono::Duration::days(93),
+                today + chrono::Duration::days(4),
+            ));
+            items.push(RecurringItem {
+                name,
+                amount: signed(&kind, amt),
+                account_id,
+                to_account,
+                schedule: Schedule::Dates { dates },
+            });
+        }
+    }
+    Some(Scheduled {
+        accounts,
+        spending,
+        items,
+        past,
+    })
+}
+
+/// `finance_forecast` (testable body).
+pub fn forecast(
+    store: &Store,
+    instance_id: &str,
+    horizon_days: u32,
+    band: bool,
+) -> ApiResult<ForecastDto> {
+    use emp_finance::forecast::{
+        DEFAULT_SIMULATIONS, ForecastInput, ScheduledItem, cashflow, scheduled_rows,
+    };
+    let l = Ledger::load(store, instance_id)?;
+    let today = local_today(store);
+    // No cash account yet: nothing to project, as the browser mock answers.
+    let Some(plan) = scheduled(&l, today, horizon_days) else {
+        return Ok(ForecastDto::default());
+    };
+    let seed = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        store.vault_id().to_string().hash(&mut h);
+        YearMonth::of(today).to_string().hash(&mut h);
+        h.finish()
+    };
+    // What is spent from off-budget accounts, or in another currency, does not come out of these accounts.
+    let outside: HashSet<&str> = l
+        .accounts
+        .iter()
+        .filter(|a| !a.on_budget || !a.currency.code().eq_ignore_ascii_case(&l.currency))
+        .map(|a| a.id.as_str())
+        .collect();
+    let history: Vec<Txn> = l
+        .txns
+        .iter()
+        .filter(|t| (0..90).contains(&(today - t.date).num_days()))
+        .filter(|t| !outside.contains(t.account_id.as_str()))
+        .cloned()
+        .collect();
+    // An item paid from an account outside the forecast is not projected: its payments stay in what is spent.
+    let paid_from_here: Vec<ScheduledItem<'_>> = plan
+        .items
+        .iter()
+        .zip(&plan.past)
+        .filter(|(i, _)| plan.accounts.iter().any(|a| a.id == i.account_id))
+        .map(|(i, past)| ScheduledItem {
+            name: &i.name,
+            amount: i.amount,
+            past: past.clone(),
+        })
+        .collect();
+    let ids = scheduled_rows(&paid_from_here, &history, today);
+    let fc = cashflow(&ForecastInput {
+        today,
+        horizon_days,
+        accounts: &plan.accounts,
+        spending_account: Some(&plan.spending),
+        recurring: &plan.items,
+        history: &history,
+        categories: &l.categories,
+        recurring_txn_ids: &ids,
+        band,
+        seed,
+        simulations: DEFAULT_SIMULATIONS,
+    })
+    .map_err(fin_err)?;
+    Ok(ForecastDto {
+        t: fc.t.iter().map(ToString::to_string).collect(),
+        balance: fc.balance,
+        p10: fc.p10,
+        p90: fc.p90,
+        threshold: fc.threshold,
+        breaches: fc
+            .breaches
+            .into_iter()
+            .map(|b| {
+                json!({ "date": b.date.to_string(), "accountId": b.account_id, "amount": s(b.amount),
+                        "topOutflows": b.top_outflows })
+            })
+            .collect(),
+    })
+}
+
 /// `finance_forecast({ instanceId, horizonDays, band }) → { t, balance, p10?, p90?, threshold?, breaches }` (on-budget
-/// cash accounts; recurring items expanded; discretionary spend bootstrapped for the band).
+/// cash accounts; recurring items expanded, a transfer arriving in its other account; everyday spending without the
+/// payments the schedule already projects, bootstrapped for the band).
 #[tauri::command]
 pub async fn finance_forecast(app: AppHandle, req: ForecastReq) -> ApiResult<ForecastDto> {
     validate::id("instanceId", &req.instance_id)?;
@@ -5669,83 +6615,7 @@ pub async fn finance_forecast(app: AppHandle, req: ForecastReq) -> ApiResult<For
     }
     blocking(move || {
         let store = app.state::<AppState>().session()?;
-        let l = Ledger::load(&store, &req.instance_id)?;
-        let today = local_today(&store);
-        let cash: Vec<&Account> = l
-            .accounts
-            .iter()
-            .filter(|a| a.kind.is_liquid() && a.on_budget && !a.closed && a.currency.code() == l.currency)
-            .collect();
-        let accounts: Vec<emp_finance::forecast::ForecastAccount> = cash
-            .iter()
-            .map(|a| emp_finance::forecast::ForecastAccount {
-                id: a.id.clone(),
-                balance: l.balance(a, today),
-                low_threshold: a.low_threshold,
-            })
-            .collect();
-        let spending = cash.iter().find(|a| a.kind == AccountType::Checking).or(cash.first()).map(|a| a.id.clone());
-        let mut recurring = Vec::new();
-        if let Some(d) = l.dbs.get("recurring") {
-            let am = d.col_id("rec.amount", &["Amount"]);
-            let sc = d.col_id("rec.schedule", &["Schedule"]);
-            let ac = d.col_id("rec.account", &["Account"]);
-            let kind = d.col("rec.kind", &["Kind"]);
-            for r in d.rows.iter() {
-                let Some(CellValue::Recurrence { v: Some(rv) }) = sc.as_ref().and_then(|c| r.values.get(c)) else {
-                    continue;
-                };
-                let (Some(schedule), Some(mut amt)) = (schedule_of(rv), amount(am.as_ref().and_then(|c| r.values.get(c))))
-                else {
-                    continue;
-                };
-                let income = option_key(r, kind, REC_KINDS).as_deref() == Some("income");
-                if !income && amt > Decimal::ZERO {
-                    amt = -amt;
-                }
-                let account_id = rel(ac.as_ref().and_then(|c| r.values.get(c)))
-                    .or_else(|| spending.clone())
-                    .unwrap_or_default();
-                recurring.push(emp_finance::forecast::RecurringItem { name: d.title(r), amount: amt, account_id, schedule });
-            }
-        }
-        let seed = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            store.vault_id().to_string().hash(&mut h);
-            YearMonth::of(today).to_string().hash(&mut h);
-            h.finish()
-        };
-        let ids = HashSet::new();
-        let fc = emp_finance::forecast::cashflow(&emp_finance::forecast::ForecastInput {
-            today,
-            horizon_days: req.horizon_days,
-            accounts: &accounts,
-            spending_account: spending.as_deref(),
-            recurring: &recurring,
-            history: &l.txns,
-            categories: &l.categories,
-            recurring_txn_ids: &ids,
-            band: req.band,
-            seed,
-            simulations: emp_finance::forecast::DEFAULT_SIMULATIONS,
-        })
-        .map_err(fin_err)?;
-        Ok(ForecastDto {
-            t: fc.t.iter().map(ToString::to_string).collect(),
-            balance: fc.balance,
-            p10: fc.p10,
-            p90: fc.p90,
-            threshold: fc.threshold,
-            breaches: fc
-                .breaches
-                .into_iter()
-                .map(|b| {
-                    json!({ "date": b.date.to_string(), "accountId": b.account_id, "amount": s(b.amount),
-                            "topOutflows": b.top_outflows })
-                })
-                .collect(),
-        })
+        forecast(&store, &req.instance_id, req.horizon_days, req.band)
     })
     .await
 }
@@ -5836,6 +6706,9 @@ pub struct LedgerRecurringDto {
     rrule: String,
     dtstart: String,
     account_id: Option<String>,
+    /// Where a transfer goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_account_id: Option<String>,
     category_id: Option<String>,
     kind: String,
     autopay: bool,
@@ -5880,6 +6753,9 @@ pub struct LedgerTxnDto {
     reviewed: Option<bool>,
     source: String,
     tags: Vec<String>,
+    /// Receipts kept with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    receipts: Vec<emp_store::dbmodel::FileRef>,
     splits: Vec<LedgerTxnDto>,
 }
 
@@ -5915,7 +6791,7 @@ pub struct FinanceLedgerDto {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerTotalsDto {
-    /// Bills and subscriptions per month.
+    /// Bills, subscriptions and transfers per month.
     monthly_out: String,
     /// Scheduled income per month.
     monthly_in: String,
@@ -5936,13 +6812,17 @@ pub struct LedgerTotalsDto {
 pub const GOAL_ACCOUNT_YIELD_PCT: &str = "4.1";
 
 /// Occurrences per month of a recurrence rule (the Recurring screen's `perMonth`): daily 30.44, weekly 4.345,
-/// yearly 1/12, else monthly, each divided by `INTERVAL`.
+/// yearly 1/12, else monthly, each divided by `INTERVAL`; a rule on several days counts each ("on the 1st and 15th").
 fn per_month(rrule: &str) -> Decimal {
     let mut freq = "MONTHLY";
     let mut interval = Decimal::ONE;
+    let mut days = Decimal::ONE;
     for part in rrule.trim_start_matches("RRULE:").split(';') {
         match part.split_once('=') {
             Some(("FREQ", f)) => freq = f,
+            Some(("BYMONTHDAY" | "BYDAY", v)) => {
+                days = Decimal::from(v.split(',').filter(|x| !x.trim().is_empty()).count().max(1));
+            }
             Some(("INTERVAL", n)) => {
                 if let Ok(n) = n.trim().parse::<u32>()
                     && n > 0
@@ -5955,9 +6835,9 @@ fn per_month(rrule: &str) -> Decimal {
     }
     let base = match freq {
         "DAILY" => Decimal::new(3044, 2),
-        "WEEKLY" => Decimal::new(4345, 3),
+        "WEEKLY" => Decimal::new(4345, 3) * days,
         "YEARLY" => Decimal::ONE / Decimal::from(12),
-        _ => Decimal::ONE,
+        _ => days,
     };
     base / interval
 }
@@ -5972,7 +6852,8 @@ fn ledger_totals(
     for r in recurring {
         let monthly = r.amount.parse::<Decimal>().unwrap_or_default().abs() * per_month(&r.rrule);
         match r.kind.as_str() {
-            "bill" => out += monthly,
+            // Money moved to one's own savings is money the month cannot spend either ("Bills & transfers").
+            "bill" | "transfer" => out += monthly,
             "subscription" => {
                 out += monthly;
                 subs += monthly * Decimal::from(12);
@@ -6091,6 +6972,7 @@ impl Ledger {
             reviewed: meta.reviewed,
             source: meta.source,
             tags: meta.tags,
+            receipts: meta.receipts,
             splits: parts
                 .get(t.id.as_str())
                 .map(|v| {
@@ -6157,6 +7039,7 @@ fn recurring_rows(l: &Ledger) -> Vec<LedgerRecurringDto> {
     let am = d.col_id("rec.amount", &["Amount"]);
     let sched = d.col_id("rec.schedule", &["Schedule"]);
     let acct = d.col_id("rec.account", &["Account"]);
+    let to_acct = d.col_id("rec.to_account", &["To account"]);
     let cat = d.col_id("rec.category", &["Category"]);
     let kind = d.col("rec.kind", &["Kind"]);
     let auto = d.col_id("rec.autopay", &["Autopay"]);
@@ -6178,15 +7061,20 @@ fn recurring_rows(l: &Ledger) -> Vec<LedgerRecurringDto> {
                 ),
                 _ => ("FREQ=MONTHLY".to_owned(), String::new()),
             };
+            let kind = recurring_kind(r, kind);
             LedgerRecurringDto {
                 id: r.id.clone(),
                 name: d.title(r),
-                amount: m2(amount(get(r, &am).as_ref()).unwrap_or_default()),
+                amount: m2(signed(
+                    &kind,
+                    amount(get(r, &am).as_ref()).unwrap_or_default(),
+                )),
                 rrule,
                 dtstart,
                 account_id: rel(get(r, &acct).as_ref()),
+                to_account_id: rel(get(r, &to_acct).as_ref()),
                 category_id: rel(get(r, &cat).as_ref()),
-                kind: option_key(r, kind, REC_KINDS).unwrap_or_else(|| "bill".into()),
+                kind,
                 autopay: check(get(r, &auto).as_ref()),
                 variable: check(get(r, &var).as_ref()),
                 prev_amount: amount(get(r, &prev).as_ref()).map(m2),
@@ -6380,7 +7268,7 @@ const FRAME_NETWORTH: &str = "networth";
 
 /// Format of the stored first-frame views and the Home glance snapshot: bump it when what they hold, or how a figure
 /// in them is computed, changes.
-const FRAME_FORMAT: u32 = 1;
+const FRAME_FORMAT: u32 = 3;
 
 /// The build that computed a stored view: the app version, [`FRAME_FORMAT`] and this executable's size and
 /// modification time. A view stored by any other build (an update, a rebuild with a fixed figure or a new field) is
@@ -6517,8 +7405,8 @@ fn keep_frame_view<T: Serialize>(
 
 /// Ledger views by instance id, with the ledger revision and day they were made for: the view walks every
 /// transaction (top level, splits, counts, balances: ~14 ms at 20,000), and Money asks for it on every screen.
-static VIEWS: LazyLock<Mutex<HashMap<String, ViewEntry>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static VIEWS: LazyLock<Mutex<Recent<ViewEntry>>> =
+    LazyLock::new(|| Mutex::new(Recent::new(MAX_CACHED_LEDGERS)));
 
 /// A cached ledger view: the ledger revision and day it was made for, and the view.
 type ViewEntry = (String, NaiveDate, FinanceLedgerDto);
@@ -6538,9 +7426,6 @@ pub fn ledger_view_cached(instance_id: &str, l: &Ledger, today: NaiveDate) -> Fi
     if !epoch_current(l.epoch) {
         return v;
     }
-    if m.len() >= MAX_CACHED_LEDGERS && !m.contains_key(instance_id) {
-        m.clear();
-    }
     m.insert(instance_id.to_owned(), (l.rev.clone(), today, v.clone()));
     v
 }
@@ -6550,7 +7435,7 @@ pub fn ledger_view_cached(instance_id: &str, l: &Ledger, today: NaiveDate) -> Fi
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TxnsQueryReq {
     instance_id: String,
-    /// `all` (default), `review`, `uncategorized`, `transfers` or `income`.
+    /// `all` (default), `review`, `uncategorized`, `transfers`, `income` or `receipt` (has one).
     #[serde(default)]
     filter: Option<String>,
     #[serde(default)]
@@ -6560,6 +7445,15 @@ pub struct TxnsQueryReq {
     #[serde(default)]
     offset: usize,
     limit: usize,
+    /// Only transactions of this category (a split counts by its parts there).
+    #[serde(default)]
+    category_id: Option<String>,
+    /// First day, included.
+    #[serde(default)]
+    from: Option<String>,
+    /// Last day, included.
+    #[serde(default)]
+    to: Option<String>,
 }
 
 /// `finance_txns_query` counts (over every top-level row, whatever the filter).
@@ -6587,9 +7481,21 @@ pub struct TxnsQueryDto {
 /// `finance_txns_query` over a loaded ledger (pure).
 pub fn txns_query(l: &Ledger, req: &TxnsQueryReq) -> ApiResult<TxnsQueryDto> {
     let filter = req.filter.as_deref().unwrap_or("all");
-    if !["all", "review", "uncategorized", "transfers", "income"].contains(&filter) {
+    if ![
+        "all",
+        "review",
+        "uncategorized",
+        "transfers",
+        "income",
+        "receipt",
+    ]
+    .contains(&filter)
+    {
         return Err(ApiError::invalid("filter", "unknown filter"));
     }
+    let day =
+        |field: &str, s: &Option<String>| s.as_deref().map(|s| validate::ymd(field, s)).transpose();
+    let (first_day, last_day) = (day("from", &req.from)?, day("to", &req.to)?);
     let needle = req.search.as_deref().unwrap_or("").trim().to_lowercase();
     // An amount as typed ("-82.17", "$1,500") matches the absolute amount.
     let amount_needle: String = needle
@@ -6601,7 +7507,23 @@ pub fn txns_query(l: &Ledger, req: &TxnsQueryReq) -> ApiResult<TxnsQueryDto> {
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '\u{2212}' | '$' | ' ')))
     .then_some(amount_needle);
-    let (parts_of, _) = l.txn_index();
+    let (parts_of, by_id) = l.txn_index();
+    // The rows of a transaction in the category asked for: its split parts, or itself.
+    let in_category = |t: &Txn, c: &str| -> Decimal {
+        match parts_of.get(t.id.as_str()).filter(|_| t.has_splits) {
+            Some(ps) => ps
+                .iter()
+                .filter(|p| p.category_id.as_deref() == Some(c))
+                .map(|p| p.amount)
+                .sum(),
+            None => t.amount,
+        }
+    };
+    let has_category = |t: &Txn, c: &str| match parts_of.get(t.id.as_str()).filter(|_| t.has_splits)
+    {
+        Some(ps) => ps.iter().any(|p| p.category_id.as_deref() == Some(c)),
+        None => t.category_id.as_deref() == Some(c),
+    };
     let cat_name: HashMap<&str, String> = l
         .categories
         .iter()
@@ -6613,11 +7535,21 @@ pub fn txns_query(l: &Ledger, req: &TxnsQueryReq) -> ApiResult<TxnsQueryDto> {
         .iter()
         .copied()
         .filter(|t| req.account_id.as_deref().is_none_or(|a| t.account_id == a))
+        .filter(|t| first_day.is_none_or(|d| t.date >= d) && last_day.is_none_or(|d| t.date <= d))
+        .filter(|t| {
+            req.category_id
+                .as_deref()
+                .is_none_or(|c| has_category(t, c))
+        })
         .filter(|t| match filter {
             "uncategorized" => Ledger::needs_category(t),
             "review" => reviewed(t) == Some(false),
             "transfers" => t.is_transfer(),
             "income" => t.amount > Decimal::ZERO && !t.is_transfer(),
+            "receipt" => l
+                .txn_meta
+                .get(&t.id)
+                .is_some_and(|m| !m.receipts.is_empty()),
             _ => true,
         })
         .filter(|t| {
@@ -6645,24 +7577,43 @@ pub fn txns_query(l: &Ledger, req: &TxnsQueryReq) -> ApiResult<TxnsQueryDto> {
         })
         .collect();
     let (mut inflow, mut outflow) = (Decimal::ZERO, Decimal::ZERO);
+    let off_budget: HashSet<&str> = l
+        .accounts
+        .iter()
+        .filter(|a| !a.on_budget)
+        .map(|a| a.id.as_str())
+        .collect();
     for t in &matching {
-        if t.is_transfer() {
-            continue;
-        }
-        if t.amount > Decimal::ZERO {
-            inflow += t.amount;
+        let amount = match req.category_id.as_deref() {
+            // Within a category the total is that category's: a loan payment or an investment counts although it is
+            // a transfer, as in the budget; a transfer between two budget accounts does not.
+            Some(c) => {
+                let inside = t.transfer_id.as_deref().is_some_and(|other| {
+                    by_id
+                        .get(other)
+                        .is_none_or(|o| !off_budget.contains(o.account_id.as_str()))
+                });
+                if inside {
+                    continue;
+                }
+                in_category(t, c)
+            }
+            None if t.is_transfer() => continue,
+            None => t.amount,
+        };
+        if amount > Decimal::ZERO {
+            inflow += amount;
         } else {
-            outflow -= t.amount;
+            outflow -= amount;
         }
     }
-    let (parts, by_id) = l.txn_index();
     let limit = req.limit.min(MAX_TXN_WINDOW);
     Ok(TxnsQueryDto {
         rows: matching
             .iter()
             .skip(req.offset)
             .take(limit)
-            .map(|t| l.txn_dto(t, &parts, &by_id))
+            .map(|t| l.txn_dto(t, &parts_of, &by_id))
             .collect(),
         total: matching.len(),
         inflow: m2(inflow),
@@ -6677,12 +7628,13 @@ pub fn txns_query(l: &Ledger, req: &TxnsQueryReq) -> ApiResult<TxnsQueryDto> {
     })
 }
 
-/// `finance_txns_query({ instanceId, filter?, accountId?, search?, offset, limit }) → { rows, total, inflow,
-/// outflow, counts }`: the Transactions tab's filtered, searched window (newest first) with exact totals.
+/// `finance_txns_query({ instanceId, filter?, accountId?, search?, offset, limit, categoryId?, from?, to? }) → { rows,
+/// total, inflow, outflow, counts }`: the Transactions tab's filtered, searched window (newest first) with exact totals.
 #[tauri::command]
 pub async fn finance_txns_query(app: AppHandle, req: TxnsQueryReq) -> ApiResult<TxnsQueryDto> {
     validate::id("instanceId", &req.instance_id)?;
     validate::opt_id("accountId", req.account_id.as_deref())?;
+    validate::opt_id("categoryId", req.category_id.as_deref())?;
     if let Some(q) = &req.search {
         validate::query("search", q)?;
     }
@@ -6726,6 +7678,9 @@ pub struct TxnPatch {
     /// Moves the transaction (with its split parts) to another account. Not for a transfer.
     #[serde(default)]
     account_id: Option<String>,
+    /// The files kept with it as receipts, all of them (an empty list removes them).
+    #[serde(default)]
+    receipts: Option<Vec<emp_store::dbmodel::FileRef>>,
 }
 
 /// `finance_txns_update` request.
@@ -6741,6 +7696,10 @@ pub struct TxnsUpdateReq {
 #[serde(rename_all = "camelCase")]
 pub struct UpdatedDto {
     updated: usize,
+    /// After one transaction got another payee: how many others still carry the name it had (offered to be renamed too,
+    /// `finance_payee_rename`).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    alike: usize,
 }
 
 fn money_cell(d: Decimal, cur: &str) -> CellValue {
@@ -6953,6 +7912,13 @@ pub fn txns_update(store: &Store, instance_id: &str, updates: &[TxnPatch]) -> Ap
                 .ok_or_else(|| ApiError::invalid("categoryId", "no Category column"))?;
             values.insert(p, Some(rel_cell(cid.as_deref())));
         }
+        if let Some(files) = &u.receipts {
+            validate::list_len("receipts", files.len(), 20)?;
+            let p = d
+                .col_id("txn.receipt", &["Receipt"])
+                .ok_or_else(|| ApiError::invalid("receipts", "no Receipt column"))?;
+            values.insert(p, Some(CellValue::Files { v: files.clone() }));
+        }
         if let Some(m) = &u.memo {
             validate::bounded("memo", m, 10_000)?;
             if let Some(p) = &memo {
@@ -7083,8 +8049,26 @@ pub async fn finance_txns_update(app: AppHandle, req: TxnsUpdateReq) -> ApiResul
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.session()?;
+        let alike = match req.updates.as_slice() {
+            [u] if u.payee.is_some() => {
+                let l = Ledger::load(&store, &req.instance_id)?;
+                l.txns
+                    .iter()
+                    .find(|t| t.id == u.id)
+                    .filter(|t| u.payee.as_deref().map(str::trim) != Some(t.payee.as_str()))
+                    .map_or(0, |was| {
+                        let key = emp_finance::payee::payee_key(&was.payee);
+                        l.txns
+                            .iter()
+                            .filter(|t| t.id != was.id && payees::carries_name(&l, t, &key))
+                            .count()
+                    })
+            }
+            _ => 0,
+        };
         Ok(UpdatedDto {
             updated: txns_update(&store, &req.instance_id, &req.updates)?,
+            alike,
         })
     })
     .await
@@ -8018,7 +9002,7 @@ mod parity {
         (x * 1e10).round() / 1e10
     }
 
-    fn store_at(today: &str) -> (tempfile::TempDir, Store) {
+    pub(super) fn store_at(today: &str) -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let mut opts = emp_store::StoreOptions::new(dir.path().join("device.key"));
         opts.background_indexing = false;
@@ -8441,27 +9425,110 @@ mod tests {
     }
 
     #[test]
-    fn rrules_become_schedules() {
-        let rv = RecurrenceValue {
-            rrule: "RRULE:FREQ=MONTHLY;INTERVAL=3;UNTIL=20271231".into(),
-            dtstart: "2026-01-15".into(),
-            tz: None,
-            mode: RecurrenceMode::Schedule,
+    fn a_schedule_falls_on_the_days_people_pay() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let due = |rrule: &str, start: &str, from: &str, to: &str| -> Option<Vec<String>> {
+            let rv = RecurrenceValue {
+                rrule: rrule.into(),
+                dtstart: start.into(),
+                tz: None,
+                mode: RecurrenceMode::Schedule,
+            };
+            due_days(&rv, day(from), day(to)).map(|v| v.iter().map(ToString::to_string).collect())
         };
-        match schedule_of(&rv).unwrap() {
-            emp_finance::forecast::Schedule::Every {
-                interval, until, ..
-            } => {
-                assert_eq!(interval, 3);
-                assert_eq!(until, NaiveDate::from_ymd_opt(2027, 12, 31));
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        let bad = RecurrenceValue {
-            rrule: "FREQ=HOURLY".into(),
-            ..rv
-        };
-        assert!(schedule_of(&bad).is_none());
+        // Rent due on the 31st is paid on the last day of a shorter month, also in a leap year.
+        assert_eq!(
+            due("FREQ=MONTHLY", "2027-12-31", "2028-01-01", "2028-04-30").unwrap(),
+            ["2028-01-31", "2028-02-29", "2028-03-31", "2028-04-30"]
+        );
+        // A bill set up today for the 1st is due on the 1st, not on the day it was set up.
+        assert_eq!(
+            due(
+                "FREQ=MONTHLY;BYMONTHDAY=1",
+                "2026-12-24",
+                "2026-12-25",
+                "2027-02-28"
+            )
+            .unwrap(),
+            ["2027-01-01", "2027-02-01"]
+        );
+        // Paid twice a month.
+        assert_eq!(
+            due(
+                "FREQ=MONTHLY;BYMONTHDAY=1,15",
+                "2026-12-24",
+                "2026-12-25",
+                "2027-02-01"
+            )
+            .unwrap(),
+            ["2027-01-01", "2027-01-15", "2027-02-01"]
+        );
+        assert_eq!(
+            due(
+                "RRULE:FREQ=MONTHLY;INTERVAL=3;UNTIL=20270801",
+                "2026-01-15",
+                "2027-01-01",
+                "2028-01-01"
+            )
+            .unwrap(),
+            ["2027-01-15", "2027-04-15", "2027-07-15"]
+        );
+        assert_eq!(
+            due(
+                "FREQ=MONTHLY;COUNT=2",
+                "2026-11-05",
+                "2026-12-01",
+                "2027-12-01"
+            )
+            .unwrap(),
+            ["2026-12-05"]
+        );
+        assert_eq!(
+            due("FREQ=YEARLY", "2024-02-29", "2027-01-01", "2028-12-31").unwrap(),
+            ["2027-02-28", "2028-02-29"]
+        );
+        assert_eq!(
+            due(
+                "FREQ=YEARLY;BYMONTHDAY=9",
+                "2026-03-09",
+                "2026-12-24",
+                "2027-12-31"
+            )
+            .unwrap(),
+            ["2027-03-09"]
+        );
+        assert_eq!(
+            due(
+                "FREQ=WEEKLY;INTERVAL=2;UNTIL=20270115",
+                "2026-12-18",
+                "2026-12-24",
+                "2027-03-01"
+            )
+            .unwrap(),
+            ["2027-01-01", "2027-01-15"]
+        );
+        assert_eq!(
+            due(
+                "FREQ=MONTHLY;BYMONTHDAY=-1",
+                "2026-12-01",
+                "2027-02-01",
+                "2027-02-28"
+            )
+            .unwrap(),
+            ["2027-02-28"]
+        );
+        assert!(due("FREQ=HOURLY", "2026-12-01", "2027-02-01", "2027-02-28").is_none());
+        assert!(
+            due(
+                "FREQ=MONTHLY;BYMONTHDAY=40",
+                "2026-12-01",
+                "2027-02-01",
+                "2027-02-28"
+            )
+            .is_none()
+        );
+        assert_eq!(per_month("FREQ=MONTHLY;BYMONTHDAY=1,15"), Decimal::TWO);
+        assert_eq!(per_month("FREQ=MONTHLY;BYMONTHDAY=3"), Decimal::ONE);
         assert_eq!(cadence_rrule("biweekly").unwrap(), "FREQ=WEEKLY;INTERVAL=2");
         assert!(cadence_rrule("daily").is_err());
     }
@@ -8711,7 +9778,7 @@ mod tests {
         assert!(marks.is_some());
         assert_eq!(
             math.get(2).map(|l| l.label.as_str()),
-            Some("of which Portfolio"),
+            Some("of which Investments"),
             "the provider, not the built-in, computed it"
         );
     }
@@ -9139,6 +10206,7 @@ mod tests {
 
     #[test]
     fn the_ledger_updated_in_place_equals_a_fresh_build_after_each_kind_of_edit() {
+        let _caches = KEEP_CACHES.read();
         let (_dir, store) = test_support::temp_store();
         let inst = empty_money(&store);
         let l = Ledger::load(&store, &inst).unwrap();
@@ -9178,14 +10246,18 @@ mod tests {
             json!([{ "id": ids[0], "categoryId": cats[2] }, { "id": ids[1], "categoryId": cats[1] }]),
             json!([{ "id": ids[2], "date": "2026-01-02" }]),
         ];
-        let patched_before = PATCHED_IN_PLACE.load(std::sync::atomic::Ordering::SeqCst);
         for (i, e) in edits.into_iter().enumerate() {
+            let patched_before = PATCHED_IN_PLACE.get();
             let patch: Vec<TxnPatch> = serde_json::from_value(e).unwrap();
             txns_update(&store, &inst, &patch).unwrap();
             check(&format!("edit {i}"));
+            // Every value edit was applied row by row (the categorised rows' two-way relation included).
+            assert_eq!(
+                PATCHED_IN_PLACE.get(),
+                patched_before + 1,
+                "edit {i} rebuilt every transaction"
+            );
         }
-        // The value edits were applied row by row (the categorised rows' two-way relation included).
-        assert!(PATCHED_IN_PLACE.load(std::sync::atomic::Ordering::SeqCst) >= patched_before + 4);
         // A budget assignment (Budgets only), a deletion, a new account.
         let m = YearMonth::of(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
         assign_many(
@@ -9433,6 +10505,9 @@ mod tests {
         )
         .unwrap();
         let g = glance(&store, &inst, true).unwrap();
+        // Home's bar: what went out, of a budget that is `left + spent`.
+        assert_eq!(g.left.as_deref(), Some("-32.8"));
+        assert_eq!(g.spent.as_deref(), Some("42.8"));
         let a = g.alert.expect("an over-budget alert");
         assert_eq!(a.kind, "over");
         assert_eq!(a.amount, "32.8");
@@ -9576,7 +10651,7 @@ mod tests {
             LAYOUTS.lock().get(&inst).is_none(),
             "no layout cached after the lock"
         );
-        let rows = ROWS.lock();
+        let mut rows = ROWS.lock();
         for id in &db_ids {
             assert!(rows.get(id).is_none(), "no row set cached after the lock");
         }
@@ -11239,17 +12314,17 @@ mod tests {
         assert_eq!(of("NETFLIX"), Some(cat("Entertainment")));
         assert_eq!(of("SHELL OIL"), Some(cat("Transportation")));
         assert_eq!(of("AMAZON"), Some(cat("Shopping")));
-        // Without the column mapped, nothing comes from the file.
+        // Without the column mapped, nothing comes from the file: what is there is only a suggestion of the built-in list.
         let mut none = mapping.clone();
         none.category = None;
         let (_, pv, _, _) = run_preview(&store, &id, &none, &acct).unwrap();
-        assert!(
+        assert_eq!(
             pv.rows
                 .iter()
                 .find(|r| r.raw_payee.contains("SHELL OIL"))
                 .unwrap()
-                .category_id
-                .is_none()
+                .confidence,
+            emp_finance::import::preview::Confidence::Suggested
         );
     }
 
@@ -11321,11 +12396,39 @@ mod tests {
         );
     }
 
-    /// MO-15 (no paycheck yet this month): under 50/30/20 with rent and groceries paid before the first income,
-    /// Overview, Budget and Home all read the same −1,460 left to spend; Home never says "Set a budget". A month with
-    /// nothing in it yet, and a zero-based month with nothing assigned, have no figure on Home (its first steps).
+    /// A name typed by hand is kept letter for letter; what a bank wrote in capitals is tidied.
     #[test]
-    fn glance_reads_left_to_spend_before_the_first_paycheck() {
+    fn a_typed_name_keeps_its_letters() {
+        let (_dir, store) = test_support::temp_store();
+        let inst = empty_money(&store);
+        let l = Ledger::load(&store, &inst).unwrap();
+        let acct = checking_of(&l);
+        drop(l);
+        for payee in ["Lunch with Helena", "krause GmbH", "ACME"] {
+            txn_create(
+                &store,
+                &TxnCreateReq {
+                    instance_id: inst.clone(),
+                    date: local_today(&store).to_string(),
+                    payee: payee.into(),
+                    amount: "-24.50".into(),
+                    account_id: acct.clone(),
+                    category_id: None,
+                    memo: None,
+                },
+            )
+            .unwrap();
+        }
+        let l = Ledger::load(&store, &inst).unwrap();
+        let mut names: Vec<&str> = l.txns.iter().map(|t| t.payee.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["ACME", "Lunch with Helena", "krause GmbH"]);
+    }
+
+    /// Money without income (Home, Overview and Budget from the same data): with nothing assigned nothing is left or
+    /// over, only spent; what was assigned is the budget as soon as there is some; zero-based by the same rule.
+    #[test]
+    fn glance_without_income_reads_the_plan_or_what_was_spent() {
         let (_dir, store) = test_support::temp_store();
         let inst = empty_money(&store);
         let set_method = |m: &str| {
@@ -11359,6 +12462,13 @@ mod tests {
                     .clone()
             })
             .collect();
+        let income = l
+            .categories
+            .iter()
+            .find(|c| c.is_income)
+            .unwrap()
+            .id
+            .clone();
         drop(l);
         for (payee, amount, cat) in [
             ("Rent", "-1400.00", &spend[0]),
@@ -11381,21 +12491,47 @@ mod tests {
         let ov = serde_json::to_value(overview(&store, &inst, month, None).unwrap()).unwrap();
         let l = Ledger::load(&store, &inst).unwrap();
         let bm = budget_month(&store, &inst, &l, month).unwrap();
-        assert_eq!(bm.left_budget, Some(Decimal::ZERO));
-        assert_eq!(bm.left_to_spend, Some(d("-1460")));
-        assert_eq!(d(ov["leftToSpend"]["amount"].as_str().unwrap()), d("-1460"));
+        assert_eq!((bm.left_budget, bm.left_to_spend), (None, None));
+        assert!(ov.get("leftToSpend").is_none() && ov.get("leftBudget").is_none());
         let g = glance(&store, &inst, true).unwrap();
+        assert_eq!(g.left, None, "nothing is left or over");
+        assert_eq!(g.spent.as_deref().map(d), Some(d("1460")), "what went out");
+        // Paid last month changes nothing: this month has neither income nor a plan.
+        txn_create(
+            &store,
+            &TxnCreateReq {
+                instance_id: inst.clone(),
+                date: month.prev().first_day().to_string(),
+                payee: "Payroll".into(),
+                amount: "4000.00".into(),
+                account_id: acct.clone(),
+                category_id: Some(income),
+                memo: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(glance(&store, &inst, true).unwrap().left, None);
+        // A plan for rent alone: it is the budget, on all of them, and the groceries nobody planned are spent from it.
+        assign_many(&store, &inst, month, &[(spend[0].clone(), d("2000"))]).unwrap();
+        let ov = serde_json::to_value(overview(&store, &inst, month, None).unwrap()).unwrap();
+        let amt = |k: &str| d(ov[k]["amount"].as_str().unwrap());
         assert_eq!(
-            g.left.as_deref().map(d),
-            Some(d("-1460")),
-            "Home reads the same −1,460"
+            (amt("leftBudget"), amt("leftSpent"), amt("leftToSpend")),
+            (d("2000"), d("1460"), d("540"))
         );
+        let g = glance(&store, &inst, true).unwrap();
+        assert_eq!(g.left.as_deref().map(d), Some(d("540")));
+        assert_eq!(g.spent.as_deref().map(d), Some(d("1460")));
         assert!(
             g.alert.is_none(),
-            "no category is over a budget nothing was assigned to"
+            "a category without an amount has no limit to be over: {:?}",
+            g.alert
         );
-        // Zero-based with nothing assigned: no budget this month yet, so no figure on Home.
+        assign_many(&store, &inst, month, &[(spend[0].clone(), Decimal::ZERO)]).unwrap();
+        // Zero-based with nothing assigned: no budget this month yet, so Home says what was spent.
         set_method("zero_based");
-        assert_eq!(glance(&store, &inst, true).unwrap().left, None);
+        let g = glance(&store, &inst, true).unwrap();
+        assert_eq!(g.left, None);
+        assert_eq!(g.spent.as_deref().map(d), Some(d("1460")));
     }
 }

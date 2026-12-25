@@ -50,7 +50,7 @@ describe("Taxes tune-up to another country (browser preview)", () => {
 
     // Search no longer finds the deadline rows it deleted (r3 #1; the preview searches live rows).
     const rowHits = async (q: string) => (await api.search.query({ q, limit: 10, reqId: 1 })).hits.filter((h) => h.kind === "row").map((h) => h.title);
-    expect(await rowHits("Employers furnish")).toEqual([]);
+    expect(await rowHits("wage statement")).toEqual([]);
 
     const back = await api.lifeapp.tuneupPreview({ instanceId, answers: US });
     expect(back.add.map((a) => a.title)).toEqual(expect.arrayContaining(["Estimator", "W-2"]));
@@ -62,7 +62,7 @@ describe("Taxes tune-up to another country (browser preview)", () => {
     await (await api.lifeapp.tuneupApply({ instanceId, answers: US, acceptConflicts: [] })).result;
     expect(await live()).toEqual(expect.arrayContaining(["Estimator", "Quarterly payments", "My year-end list"]));
     expect(await ours()).toBe(reminders);
-    expect(await rowHits("Employers furnish")).toEqual(["Employers furnish Form W-2"]);
+    expect(await rowHits("wage statement")).toEqual(["Your wage statement (W-2) from your employer is due"]);
   });
 
   test("a Taxes set up outside the US and tuned up to the US says it sets the deadline reminders, and sets them", { timeout: 60_000 }, async () => {
@@ -194,7 +194,7 @@ describe("tune-up reviews match desktop (apps round 3)", () => {
     };
     // Set up for 50/30/20 (the default), its categories are needs and wants, as on desktop.
     const fifty = await groups();
-    expect([fifty.Rent, fifty.Groceries, fifty["Dining out"], fifty.Hobbies, fifty.Paycheck, fifty["Emergency fund"]]).toEqual(["Needs", "Needs", "Wants", "Wants", "Income", "Savings & Debt"]);
+    expect([fifty["Rent / Mortgage"], fifty.Groceries, fifty["Dining out"], fifty.Entertainment, fifty.Paycheck, fifty["Emergency fund"]]).toEqual(["Needs", "Needs", "Wants", "Wants", "Income", "Savings & Debt"]);
     // You moved one category yourself: the tune-up says it keeps your choice unless you accept the change.
     const schema = await api.db.getSchema({ id: categoriesDb.id });
     const group = schema.properties.find((p) => p.role === "cat.group")!;
@@ -204,25 +204,25 @@ describe("tune-up reviews match desktop (apps round 3)", () => {
 
     const diff = await api.lifeapp.tuneupPreview({ instanceId, answers: { method: "zero_based" } });
     const rowKeys = diff.update.filter((u) => u.key.startsWith("categories.row:"));
-    // As Rust: the hub, then one update per category the method regroups ("16 rows in Categories" on desktop).
+    // As Rust: the hub, then one update per category the method regroups (16 on desktop, one of them the one you moved).
     expect(diff.update.filter((u) => !u.key.includes(".row:")).map((u) => u.key)).toEqual(["hq"]);
-    expect(rowKeys.filter((u) => !u.conflict)).toHaveLength(16);
+    expect(rowKeys.filter((u) => !u.conflict)).toHaveLength(15);
     expect(rowKeys.filter((u) => u.conflict).map((u) => u.key)).toEqual(["categories.row:Travel"]);
     expect(shape(diff.add).map(([k, t]) => [k, t])).toEqual([["page", "How your budget works"]]);
     expect(shape(diff.remove).map(([k, t]) => [k, t])).toEqual([["page", "How your budget works"]]);
     const plan = await api.lifeapp.preview({ appId: "money-hq", answers: { method: "zero_based" }, mode: "guided", disabledKeys: [] });
-    expect(tuneupLines(diff, plan).map((l) => `${l.tag}:${l.title}`)).toEqual(["update:Money", "update:16 rows in Categories", "conflict:A row in Categories", "replace:How your budget works"]);
-    expect(tuneupRows(diff, plan)).toEqual(["Updated Money and 16 rows in Categories", "Kept your edits to a row in Categories", "Replaced How your budget works"]);
+    expect(tuneupLines(diff, plan).map((l) => `${l.tag}:${l.title}`)).toEqual(["update:Money", "update:15 rows in Categories", "conflict:A row in Categories", "replace:How your budget works"]);
+    expect(tuneupRows(diff, plan)).toEqual(["Updated Money and 15 rows in Categories", "Kept your edits to a row in Categories", "Replaced How your budget works"]);
     await (await api.lifeapp.tuneupApply({ instanceId, answers: { method: "zero_based" }, acceptConflicts: [] })).result;
     const zb = await groups();
-    expect([zb.Rent, zb.Groceries, zb["Dining out"], zb.Hobbies, zb.Paycheck, zb["Emergency fund"], zb.Travel]).toEqual(["Bills", "Everyday", "Everyday", "Fun", "Income", "Savings & Debt", "Needs"]);
+    expect([zb["Rent / Mortgage"], zb.Groceries, zb["Dining out"], zb.Entertainment, zb.Paycheck, zb["Emergency fund"], zb.Travel]).toEqual(["Bills", "Everyday", "Fun", "Fun", "Income", "Savings & Debt", "Needs"]);
     // The preview's budget follows the method, as the answers do on desktop.
     const month = await api.finance.budgetMonth({ instanceId, month: new Date().toISOString().slice(0, 7) });
     expect(month.method).toBe("zero_based");
     // Nothing left to regroup but the row you changed; back to 50/30/20 regroups the rest again.
     expect((await api.lifeapp.tuneupPreview({ instanceId, answers: { method: "zero_based" } })).update.filter((u) => u.key.includes(".row:"))).toEqual([]);
     const back = await api.lifeapp.tuneupPreview({ instanceId, answers: { method: "fifty_thirty_twenty" } });
-    expect(back.update.filter((u) => u.key.includes(".row:") && !u.conflict)).toHaveLength(16);
+    expect(back.update.filter((u) => u.key.includes(".row:") && !u.conflict)).toHaveLength(15);
   });
 
   test("Taxes: US-only deduction categories go when leaving the US (one in use stays) and come back", { timeout: 60_000 }, async () => {

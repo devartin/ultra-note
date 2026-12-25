@@ -18,6 +18,8 @@ import { kvWrite } from '../commands/kv';
 import { localDay } from '../clock';
 import { isMac } from '@/lib/platform';
 import { platformKeys, spellKeys } from '../lib/keys';
+import { isPhone } from '@/lib/phone';
+import { createPhoneTour } from '../lib/phoneTour';
 
 export const order = 0;
 
@@ -139,6 +141,20 @@ export function createStarterWorkspace(ctx: MockCtx, opts: { name?: string; demo
   const now = ctx.clock.now();
   const ws = createWorkspace(ctx, opts.name ?? 'Personal');
   const created = (daysAgo: number) => now - daysAgo * DAY;
+
+  // Made on an iPhone: the tour in that app's words. The demo stands for a workspace brought from a Mac.
+  if (isPhone && !opts.demo) {
+    const ids = createPhoneTour(ctx, ws.id, !!opts.encrypted);
+    const [gettingStarted, blocks] = ids;
+    ctx.db.table<WorkspaceRecord>('workspaces').update(ws.id, (w) => {
+      w.recents = [gettingStarted];
+      w.recentAt = { [gettingStarted]: ctx.clock.now() };
+    });
+    ctx.pages.emitTree(ws.id, [...ids]);
+    ctx.seedRefs.set('core.workspace', ws.id);
+    ctx.seedRefs.set('core.page.gettingStarted', gettingStarted);
+    return { workspaceId: ws.id, gettingStarted, blocks };
+  }
 
   // Assets used by the tour.
   const stack = ctx.assets.create({
@@ -1011,7 +1027,8 @@ function seedDemo(ctx: MockCtx) {
     .table()
     .find((p: PageRecord) => p.templateKey === `daily:${ctx.clock.today()}` && !p.deletedAt);
   ctx.db.table<WorkspaceRecord>('workspaces').update(ws, (w) => {
-    w.favorites = [tour.gettingStarted, relaunch, trip];
+    // One of the projects only: the other keeps its place under Projects.
+    w.favorites = [tour.gettingStarted, relaunch];
     w.recents = [todayNote?.id, relaunch, tour.blocks, trip, kitchen, tour.gettingStarted].filter(
       (x): x is string => typeof x === 'string',
     );

@@ -418,6 +418,41 @@ impl MarketRouter {
     pub fn cached_quote(&self, key: &str) -> Option<(Quote, bool)> {
         self.quotes
             .get(key, self.clock.now(), self.config.quote_ttl)
+            .map(|(q, fresh)| (self.in_session(q), fresh))
+    }
+
+    /// What one unit of `from` (a quote's currency, `GBX` included) is worth in `to`, from the latest rates already
+    /// here, and whether they are fresh. `None` when they are not here: a price in another currency is then unknown,
+    /// never counted one to one.
+    pub fn cached_rate(&self, from: &str, to: &str) -> Option<(f64, bool)> {
+        let (from, unit) = super::major_unit(from);
+        let to = to.trim().to_ascii_uppercase();
+        if from == to {
+            return Some((unit, true));
+        }
+        let (r, fresh) = self.fx.get(&to, "latest", self.clock.now())?;
+        let per_to = r
+            .rates
+            .get(&from)
+            .copied()
+            .filter(|x| x.is_finite() && *x > 0.0)?;
+        Some((unit / per_to, fresh))
+    }
+
+    /// [`Self::cached_quote`] with its prices in `currency`; `None` also without a rate ([`Self::cached_rate`]).
+    pub fn cached_quote_in(&self, key: &str, currency: &str) -> Option<(Quote, bool)> {
+        let (q, fresh) = self.cached_quote(key)?;
+        let (rate, _) = self.cached_rate(&q.currency, currency)?;
+        Some((q.converted(rate, currency), fresh))
+    }
+
+    /// `q` with the session as it is now. Providers report it for the moment they were asked (Stooq and Yahoo always
+    /// "closed"), so a cached or end-of-day quote would call an open market closed, and the other way round.
+    fn in_session(&self, mut q: Quote) -> Quote {
+        if Symbol::parse(&q.symbol).is_ok_and(|s| s.is_us()) {
+            q.market_state = super::session::us_session(self.clock.now());
+        }
+        q
     }
 
     /// Fetch quotes for `keys` (fresh cache entries are reused). `overrides` maps a symbol
@@ -502,6 +537,7 @@ impl MarketRouter {
         results
             .into_iter()
             .map(|r| r.unwrap_or_else(|| Err(IntegrationError::Internal("quote slot".into()))))
+            .map(|r| r.map(|q| self.in_session(q)))
             .collect()
     }
 
@@ -543,12 +579,13 @@ impl MarketRouter {
         let fetch_from = cached
             .as_ref()
             .and_then(|s| {
-                s.covered
-                    .iter()
-                    .find(|(a, b)| *a <= from && from <= *b)
-                    .map(|(_, b)| *b)
+                let (a, b) = s.covered.iter().find(|(a, b)| *a <= from && from <= *b)?;
+                // An adjusted history is asked for again from its last known day: a split since then shows there.
+                let known = adjusted
+                    .then(|| s.bars.range(*a..=*b).next_back().map(|(day, _)| *day))
+                    .flatten();
+                known.or_else(|| b.succ_opt())
             })
-            .and_then(|b| b.succ_opt())
             .unwrap_or(from)
             .min(to);
 
@@ -1313,6 +1350,43 @@ mod tests {
         assert!(stale.stale);
         assert!(r.fx("USD", &[], Some(d(2027, 1, 1))).await.is_err());
         assert!(r.fx("US", &[], None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn prices_are_converted_or_unknown_never_one_to_one() {
+        let c = clock();
+        let p = Arc::new(Fake::new("a", &[Capability::Quote, Capability::Fx]));
+        let r = router(vec![p], c.clone());
+        r.set_chains(Chains {
+            quote: vec!["a".into()],
+            fx: vec!["a".into()],
+            ..Chains::default()
+        });
+        let k = ["AAPL:XNAS".to_string()];
+        let q = r.quotes(&k, &HashMap::new()).await.remove(0).unwrap();
+        assert_eq!(r.cached_quote_in(&k[0], "USD").unwrap().0, q);
+        assert!(r.cached_quote_in(&k[0], "EUR").is_none(), "no rate yet");
+        // Rates per euro: 1.25 dollars, 0.80 pounds.
+        r.fx.put(
+            "EUR",
+            "latest",
+            FxRates {
+                base: "EUR".into(),
+                date: "2026-11-26".into(),
+                rates: BTreeMap::from([("USD".into(), 1.25), ("GBP".into(), 0.8)]),
+                source: "a".into(),
+                stale: false,
+            },
+            c.now(),
+        );
+        let (e, fresh) = r.cached_quote_in(&k[0], "EUR").unwrap();
+        assert!((e.price - q.price / 1.25).abs() < 1e-9);
+        assert_eq!((e.currency.as_str(), fresh), ("EUR", true));
+        assert_eq!(e.change_pct, q.change_pct);
+        // Pence: 80 of them are a euro here, and a hundredth of a pound at home.
+        assert!((r.cached_rate("GBX", "EUR").unwrap().0 - 0.0125).abs() < 1e-12);
+        assert_eq!(r.cached_rate("GBX", "GBP"), Some((0.01, true)));
+        assert!(r.cached_rate("CHF", "EUR").is_none());
     }
 
     #[tokio::test]

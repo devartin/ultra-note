@@ -4,16 +4,18 @@
 use crate::address::{SheetId, sanitize_sheet_name};
 use crate::printer::{PrintOptions, SheetNames, print};
 use crate::value::Value;
+use crate::workbook::lists::ListSource;
 use crate::workbook::objects::{ChartKind, LegendPos, REF_ERROR};
 use crate::workbook::sheet::CellInput;
 use crate::workbook::sheet::Sheet;
 use crate::workbook::style::{BorderStyle, CellStyle, HAlign, VAlign};
 use crate::workbook::{SheetError, Workbook};
 use rust_xlsxwriter::{
-    Chart, ChartLegendPosition, ChartType, Color, ConditionalFormatCell, ConditionalFormatCellRule,
-    ConditionalFormatDataBar, ConditionalFormatFormula, FilterCondition, Format, FormatAlign,
-    FormatBorder, FormatUnderline, Formula, ObjectMovement, Workbook as XlsxBook, Worksheet,
-    XlsxError,
+    Chart, ChartLegendPosition, ChartType, Color, ConditionalFormat2ColorScale,
+    ConditionalFormat3ColorScale, ConditionalFormatCell, ConditionalFormatCellRule,
+    ConditionalFormatDataBar, ConditionalFormatFormula, ConditionalFormatText,
+    ConditionalFormatTextRule, DataValidation, FilterCondition, Format, FormatAlign, FormatBorder,
+    FormatUnderline, Formula, ObjectMovement, Workbook as XlsxBook, Worksheet, XlsxError,
 };
 use std::collections::HashMap;
 
@@ -135,6 +137,69 @@ fn write_charts(
         ws.insert_chart(a.r0, a.c0 as u16, &chart).map_err(xe)?;
     }
     Ok(())
+}
+
+/// The sheet's dropdown lists. Choices that do not fit in a file's own list (over 255 characters in all, or with a
+/// comma in one) are kept in `spare`, the cells of a hidden sheet, and read from there.
+fn write_lists(
+    wb: &Workbook,
+    s: &Sheet,
+    ws: &mut Worksheet,
+    pn: &ExportNames<'_>,
+    popts: PrintOptions,
+    spare: &mut Spare,
+) -> Result<(), SheetError> {
+    for l in &s.lists {
+        let mut dv = DataValidation::new();
+        dv = match &l.source {
+            ListSource::Range(e) => {
+                dv.allow_list_formula(Formula::new(format!("={}", print(e, pn, popts))))
+            }
+            ListSource::Values(v) => {
+                let long: usize = v.iter().map(|t| t.encode_utf16().count() + 1).sum();
+                if long > 250 || v.iter().any(|t| t.contains([',', '"'])) {
+                    let col = spare.add(v);
+                    let name = &spare.name;
+                    let c = crate::address::col_to_letters(col);
+                    dv.allow_list_formula(Formula::new(format!(
+                        "='{name}'!${c}$1:${c}${}",
+                        v.len()
+                    )))
+                } else {
+                    dv.allow_list_strings(v).map_err(xe)?
+                }
+            }
+        };
+        if l.strict {
+            // (The same words as in the app; Excel allows 255 characters.)
+            let text: String = format!("Choose one of: {}", wb.list_values(l).join(", "));
+            if text.encode_utf16().count() <= 255 {
+                dv = dv.set_error_message(text).map_err(xe)?;
+            }
+        } else {
+            dv = dv.show_error_message(false);
+        }
+        let r = l.rect;
+        ws.add_data_validation(r.r0, r.c0 as u16, r.r1, r.c1 as u16, &dv)
+            .map_err(xe)?;
+    }
+    Ok(())
+}
+
+/// Lists that need cells of their own in the file.
+struct Spare {
+    name: String,
+    columns: Vec<Vec<String>>,
+}
+
+impl Spare {
+    fn add(&mut self, values: &[String]) -> u32 {
+        let at = self.columns.iter().position(|c| c == values);
+        at.unwrap_or_else(|| {
+            self.columns.push(values.to_vec());
+            self.columns.len() - 1
+        }) as u32
+    }
 }
 
 fn xe(e: XlsxError) -> SheetError {
@@ -276,6 +341,19 @@ fn export_inner(wb: &Workbook) -> Result<Vec<u8>, SheetError> {
         used.push(n.clone());
         names.insert(s.id, n);
     }
+    let mut spare = Spare {
+        name: (1..)
+            .map(|i| {
+                if i == 1 {
+                    "Lists".to_owned()
+                } else {
+                    format!("Lists {i}")
+                }
+            })
+            .find(|n| !used.iter().any(|u| u.eq_ignore_ascii_case(n)))
+            .unwrap_or_else(|| "Lists".into()),
+        columns: Vec::new(),
+    };
     let pn = ExportNames { map: &names };
     let popts = PrintOptions {
         dialect: crate::parser::Dialect::Excel,
@@ -299,14 +377,28 @@ fn export_inner(wb: &Workbook) -> Result<Vec<u8>, SheetError> {
             ws.set_tab_color(c);
         }
         for (&c, &w) in &s.col_widths {
-            if c < 16_384 {
+            if c < 16_384 && w <= 0.0 {
+                ws.set_column_hidden(c as u16).map_err(xe)?;
+            } else if c < 16_384 {
                 ws.set_column_width_pixels(c as u16, w.clamp(0.0, 4096.0) as u32)
                     .map_err(xe)?;
             }
         }
         for (&r, &h) in &s.row_heights {
-            ws.set_row_height_pixels(r, h.clamp(0.0, 4096.0) as u32)
-                .map_err(xe)?;
+            if h <= 0.0 {
+                ws.set_row_hidden(r).map_err(xe)?;
+            } else {
+                ws.set_row_height_pixels(r, h.clamp(0.0, 4096.0) as u32)
+                    .map_err(xe)?;
+            }
+        }
+        for (&c, &st) in &s.col_styles {
+            if c < 16_384 {
+                ws.set_column_format(c as u16, &fmt(st)).map_err(xe)?;
+            }
+        }
+        for (&r, &st) in &s.row_styles {
+            ws.set_row_format(r, &fmt(st)).map_err(xe)?;
         }
         for m in &s.merges {
             let st = s.cell(m.r0, m.c0).map(|c| c.style).unwrap_or(0);
@@ -424,7 +516,13 @@ fn export_inner(wb: &Workbook) -> Result<Vec<u8>, SheetError> {
                         ),
                         _ => None,
                     };
-                    if let Some(cf) = cf {
+                    if let (Some("text_contains"), Some(t)) = (rule.op.as_deref(), vals.first()) {
+                        let cf = ConditionalFormatText::new()
+                            .set_rule(ConditionalFormatTextRule::Contains(t.clone()))
+                            .set_format(style);
+                        ws.add_conditional_format(rr.r0, rr.c0 as u16, rr.r1, rr.c1 as u16, &cf)
+                            .map_err(xe)?;
+                    } else if let Some(cf) = cf {
                         ws.add_conditional_format(
                             rr.r0,
                             rr.c0 as u16,
@@ -469,12 +567,48 @@ fn export_inner(wb: &Workbook) -> Result<Vec<u8>, SheetError> {
                     ws.add_conditional_format(rr.r0, rr.c0 as u16, rr.r1, rr.c1 as u16, &bar)
                         .map_err(xe)?;
                 }
+                "color_scale" => {
+                    let colors: Vec<Color> = rule
+                        .colors
+                        .iter()
+                        .flatten()
+                        .filter_map(|c| color(c))
+                        .collect();
+                    let (r0, c0, r1, c1) = (rr.r0, rr.c0 as u16, rr.r1, rr.c1 as u16);
+                    match colors.as_slice() {
+                        [low, high] => {
+                            let cf = ConditionalFormat2ColorScale::new()
+                                .set_minimum_color(*low)
+                                .set_maximum_color(*high);
+                            ws.add_conditional_format(r0, c0, r1, c1, &cf).map_err(xe)?;
+                        }
+                        [low, middle, high] => {
+                            let cf = ConditionalFormat3ColorScale::new()
+                                .set_minimum_color(*low)
+                                .set_midpoint_color(*middle)
+                                .set_maximum_color(*high);
+                            ws.add_conditional_format(r0, c0, r1, c1, &cf).map_err(xe)?;
+                        }
+                        _ => {}
+                    }
+                }
                 _ => {}
             }
         }
         let sheet_name = names.get(&s.id).cloned().unwrap_or_else(|| "Sheet".into());
         write_filter(wb, s, ws)?;
         write_charts(wb, s, &sheet_name, ws)?;
+        write_lists(wb, s, ws, &pn, popts, &mut spare)?;
+    }
+    if !spare.columns.is_empty() {
+        let ws = book.add_worksheet();
+        ws.set_name(spare.name.as_str()).map_err(xe)?;
+        ws.set_hidden(true);
+        for (c, values) in spare.columns.iter().enumerate() {
+            for (r, v) in values.iter().enumerate() {
+                ws.write_string(r as u32, c as u16, v).map_err(xe)?;
+            }
+        }
     }
     for (name, reference) in wb.named_ranges() {
         let key = name.to_uppercase();

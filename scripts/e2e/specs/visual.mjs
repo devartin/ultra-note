@@ -1,6 +1,6 @@
 // Visual consistency (1.0 brief §4 visual rules; wave 3c visual lane) on the desktop app, checked by measuring what is
 // on screen rather than by the absence of errors:
-//   - first run: "Notes and documents" spans the card grid's first row, the other six sit in rows of equal height
+//   - first run: the seven uses are one list, a line of equal height each
 //   - Home (VIS-08): the day first (capture, To do, Money), then one compact "Getting started" block holding Start here
 //     and the apps' progress; "Nothing due today" with Tasks and nothing due (VIS-07); to-dos use the round check (VIS-05)
 //     with the apps built, the line's own close button is not a second "Hide" and its tick is the round check
@@ -76,17 +76,15 @@ export default async function run({ shots }) {
     await setWindow(1440, 900);
     await u.waitText('Welcome to Ultranote', 30000);
 
-    // ── first run: the always-included card spans the first row; the six choices sit in even rows
+    // ── first run: one list, even lines
     const cards = await s.exec(
       `return [...document.querySelectorAll('.onb-cards .onb-card')].map(e=>{const r=e.getBoundingClientRect();return {t:e.querySelector('.emp-choice-title')?.textContent.trim(),x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)}})`,
     );
     check(cards.length === 7, `first run shows ${cards.length} cards`);
     if (cards.length === 7) {
-      check(cards[0].w > cards[1].w * 2.5, `"Notes and documents" should span the first row (${cards[0].w}px vs ${cards[1].w}px)`);
-      const rows = new Set(cards.slice(1).map((c) => c.y));
-      check(rows.size === 2, `the six choices should sit in two rows (rows at ${[...rows].join(', ')})`);
-      const heights = new Set(cards.slice(1).map((c) => c.h));
-      check(heights.size === 1, `card rows should be the same height (${[...heights].join(', ')})`);
+      check(new Set(cards.map((c) => c.x)).size === 1 && new Set(cards.map((c) => c.y)).size === 7, `the seven uses should be one list, a line each (${JSON.stringify(cards.map((c) => [c.x, c.y]))})`);
+      const heights = new Set(cards.map((c) => c.h));
+      check(heights.size === 1, `the lines should be the same height (${[...heights].join(', ')})`);
     }
     await u.shot('01-first-run');
 
@@ -96,10 +94,10 @@ export default async function run({ shots }) {
       `const b=document.querySelector('.hm-body');const kids=[...b.children].map(e=>e.matches('.hm-capture')?'capture':e.getAttribute('aria-label')||e.querySelector('section')?.getAttribute('aria-label')||e.className);return kids`,
     );
     const at = (k) => order.findIndex((x) => typeof x === 'string' && x.includes(k));
-    check(at('capture') >= 0 && at('Getting started') > at('capture'), `Home order: ${JSON.stringify(order)}`);
-    check(at('To do') < 0 || at('To do') < at('Getting started'), `To do should come before Getting started: ${JSON.stringify(order)}`);
+    check(at('capture') >= 0 && at('First steps') > at('capture'), `Home order: ${JSON.stringify(order)}`);
+    check(at('To do') < 0 || at('To do') < at('First steps'), `To do should come before Getting started: ${JSON.stringify(order)}`);
     const gs = await s.exec(
-      `const g=document.querySelector('section[aria-label="Getting started"]');if(!g)return null;return {start:!!g.querySelector('.hm-start'),startRows:new Set([...g.querySelectorAll('.hm-start-tile')].map(e=>Math.round(e.getBoundingClientRect().top))).size,setup:!!g.querySelector('.hm-setup'),list:g.querySelectorAll('.hm-check').length,blocks:document.querySelectorAll('.hm-body > * section.hm-section, .hm-body > section.hm-section').length}`,
+      `const g=document.querySelector('section[aria-label="First steps"]');if(!g)return null;return {start:!!g.querySelector('.hm-start'),startRows:new Set([...g.querySelectorAll('.hm-start-tile')].map(e=>Math.round(e.getBoundingClientRect().top))).size,setup:!!g.querySelector('.hm-setup'),list:g.querySelectorAll('.hm-check').length,blocks:document.querySelectorAll('.hm-body > * section.hm-section, .hm-body > section.hm-section').length}`,
     );
     check(!!gs && gs.start && gs.list >= 4, `Getting started should hold Start here and the checklist: ${JSON.stringify(gs)}`);
     check(!!gs && gs.startRows === 1, `Start here shortcuts should sit on one line at 1440px (${gs?.startRows} lines)`);
@@ -111,7 +109,7 @@ export default async function run({ shots }) {
       `const d=document.querySelector('.hm-setup-done');if(!d)return null;const m=d.querySelector('.hm-check-mark');const r=m&&m.getBoundingClientRect();return {rows:document.querySelectorAll('.hm-setup-row').length,links:[...d.querySelectorAll('[data-app-open]')].map(e=>e.textContent.trim()),close:[...d.querySelectorAll('button[aria-label]')].map(b=>b.getAttribute('aria-label')),mark:m?{w:Math.round(r.width),radius:getComputedStyle(m).borderTopLeftRadius}:null}`,
     );
     check(!!ready && ready.rows === 0 && ready.links.includes('Tasks') && ready.links.includes('Money') && ready.links.includes('Investments'), `built apps should collapse to one line with a link each: ${JSON.stringify(ready)}`);
-    check(!!ready && ready.close.length === 1 && ready.close[0] !== 'Hide', `the apps line's close button must not be a second "Hide": ${JSON.stringify(ready?.close)}`);
+    check(!!ready && ready.close.length === 0, `the apps line has no way out of its own, the block's "Hide" is the one: ${JSON.stringify(ready?.close)}`);
     check(!!ready && ready.mark && ready.mark.w === 16 && parseFloat(ready.mark.radius) >= 8, `the apps line should use the round 16px tick: ${JSON.stringify(ready?.mark)}`);
     const todo = await s.exec(`const sct=document.querySelector('section[aria-label="To do"]');return sct?sct.innerText:null`);
     check(!!todo && /Nothing due today/.test(todo), `To do with Tasks and nothing due should say "Nothing due today": ${JSON.stringify(todo)}`);
@@ -307,7 +305,7 @@ export default async function run({ shots }) {
     await s.chord([KEY.ctrl], '\\');
     await sleep(600);
 
-    // ── database table: hairlines under the columns only, "+ New" at the first column
+    // ── database table: hairlines from edge to edge, "+ New" under the names
     await go(`#/db/${ids.db}`, 2000);
     const table = await s.exec(`
       const th=document.querySelector('.edb-thead .edb-th');const gut=document.querySelector('.edb-thead .edb-gutter');const add=document.querySelector('.edb-th-add');
@@ -315,12 +313,12 @@ export default async function run({ shots }) {
       const nw=document.querySelector('.edb-table .edb-tnew');const tds=row?[...row.querySelectorAll('.edb-td')]:[];const last=tds[tds.length-1];
       const bw=e=>e?parseFloat(getComputedStyle(e).borderBottomWidth):-1;
       return {thRule:bw(th),gutterRule:bw(gut),addRule:bw(add),rowGutterRule:bw(rowGut),
-        newLeft:nw?Math.round(nw.getBoundingClientRect().left):null,newRight:nw?Math.round(nw.getBoundingClientRect().right):null,
+        newLabel:nw?Math.round(nw.querySelector('.edb-tnew-label').getBoundingClientRect().left):null,
         colLeft:firstTd?Math.round(firstTd.getBoundingClientRect().left):null,colRight:last?Math.round(last.getBoundingClientRect().right):null,
         newRule:bw(nw)}`);
-    check(table.thRule === 1 && table.gutterRule === 0 && table.addRule === 0, `header rule should run under the columns only: ${JSON.stringify(table)}`);
-    check(table.rowGutterRule === 0, `row gutters should carry no rule: ${JSON.stringify(table)}`);
-    check(table.newLeft !== null && Math.abs(table.newLeft - table.colLeft) <= 1 && Math.abs(table.newRight - table.colRight) <= 1, `"+ New" should span the columns: ${JSON.stringify(table)}`);
+    // LOOK.md §6: hairlines run from edge to edge of the sheet; the names and "+ New" start on the page margin.
+    check(table.thRule === 1 && table.gutterRule === 1 && table.rowGutterRule === 1, `the table's lines should run from edge to edge: ${JSON.stringify(table)}`);
+    check(table.newLabel !== null && Math.abs(table.newLabel - (table.colLeft + 8)) <= 1, `"+ New" should start under the names: ${JSON.stringify(table)}`);
     await u.shot('04-db-table');
 
     // ── board: every value carries its property name; columns that fill the width end at the toolbar's right edge
@@ -332,10 +330,11 @@ export default async function run({ shots }) {
     check(edge.n >= 2 && (capped || Math.abs(edge.last - edge.bar) <= 1), `board columns should end at the toolbar's right edge: ${JSON.stringify(edge)}`);
     await u.shot('05-db-board');
 
-    // ── an empty database: the kit empty state, centred in the view
+    // ── an empty database: one line and one key, on the page margin
     await go(`#/db/${ids.empty}`, 2000);
-    const empty = await s.exec(`const e=document.querySelector('.edb-empty-rows .emp-empty');const bar=document.querySelector('.edb-bar');if(!e||!bar)return null;const r=e.getBoundingClientRect(),b=bar.getBoundingClientRect();return {text:e.innerText,dx:Math.round((r.left+r.right)/2-(b.left+b.right)/2)}`);
-    check(!!empty && /No rows yet/.test(empty.text) && Math.abs(empty.dx) <= 2, `an empty database should show the empty state centred under the toolbar: ${JSON.stringify(empty)}`);
+    const emptyState = `const e=document.querySelector('.edb-empty-rows .edb-empty-text');const h=document.querySelector('.edb-title');if(!e||!h)return null;return {text:e.closest('.edb-empty-rows').innerText,dx:Math.round(e.getBoundingClientRect().left-h.getBoundingClientRect().left),keys:[...document.querySelectorAll('.edb-empty-rows button')].map(b=>b.textContent.trim())}`;
+    const empty = await s.exec(emptyState);
+    check(!!empty && /Each row is one thing/.test(empty.text) && empty.keys[0] === 'Add the first row' && Math.abs(empty.dx) <= 6, `an empty database should say what a row is, on the page margin: ${JSON.stringify(empty)}`);
 
     // ── a board with nothing to group by is not a dead end: "Add a status property" makes the columns
     await go(`#/db/${ids.bare}/v/${ids.bareBoard}`, 2000);
@@ -349,10 +348,10 @@ export default async function run({ shots }) {
     }
     check(bareCols.join() === 'Not started,In progress,Done', `"Add a status property" should group the board by it: ${JSON.stringify(bareCols)}`);
 
-    // ── an empty gallery shows the kit empty state, centred; an empty calendar offers "Add a date property"
+    // ── an empty gallery offers its first card; an empty calendar offers "Add a date property"
     await go(`#/db/${ids.empty}/v/${ids.emptyGallery}`, 2000);
-    const gal = await s.exec(`const e=document.querySelector('.edb-empty-rows .emp-empty');const bar=document.querySelector('.edb-bar');if(!e||!bar)return null;const r=e.getBoundingClientRect(),b=bar.getBoundingClientRect();return {text:e.innerText,dx:Math.round((r.left+r.right)/2-(b.left+b.right)/2)}`);
-    check(!!gal && /No rows yet/.test(gal.text) && Math.abs(gal.dx) <= 2, `an empty gallery should show the empty state centred: ${JSON.stringify(gal)}`);
+    const gal = await s.exec(emptyState);
+    check(!!gal && gal.keys[0] === 'Add the first card', `an empty gallery should offer to add the first card: ${JSON.stringify(gal)}`);
     await go(`#/db/${ids.empty}/v/${ids.emptyCalendar}`, 2000);
     const cal = await s.exec(`const e=document.querySelector('.edb-empty-rows .emp-empty');return e?{text:e.innerText,actions:[...e.querySelectorAll('button')].map(b=>b.textContent.trim())}:null`);
     check(!!cal && cal.actions.includes('Add a date property'), `an empty calendar view should offer to add a date property: ${JSON.stringify(cal)}`);
@@ -390,7 +389,7 @@ export default async function run({ shots }) {
     const hHome = await title('.hm-date');
     await go('#/calendar', 2000);
     const hCal = await title('.cal-title');
-    const weeks = await s.exec(`const c=document.querySelector('.cal-cells');if(!c)return null;const r=c.children[0]?.getBoundingClientRect();return {cells:c.children.length,h:r?Math.round(r.height):0,scrolls:c.scrollHeight>c.clientHeight+1}`);
+    const weeks = await s.exec(`const c=document.querySelector('.cal-cells');if(!c)return null;const cells=c.querySelectorAll('.cal-cell');const r=cells[0]?.getBoundingClientRect();return {cells:cells.length,h:r?Math.round(r.height):0,scrolls:c.scrollHeight>c.clientHeight+1}`);
     check(!!hHome && !!hCal && Math.abs(hHome.top - hCal.top) <= 1, `at 1366×768 the Calendar title (${hCal?.top}) should sit where Home's does (${hHome?.top})`);
     check(!!weeks && weeks.h >= 112 && (weeks.cells > 35 || !weeks.scrolls), `the month should show every week with cells of at least 112px: ${JSON.stringify(weeks)}`);
     await setWindow(1440, 900);
@@ -420,7 +419,10 @@ export default async function run({ shots }) {
     await sleep(500);
     check(await atConnections(), 'the Connections nav item should leave the Connect Google step');
     // Import from Google is a step too (it was a second dialog on top of Settings)
-    await u.click('Import a document', { within: '.st-pane' });
+    await s.exec(`document.querySelector('[data-setting="google"] [aria-label="More for Google"]')?.focus()`);
+    await s.keys('\uE007');
+    await sleep(400);
+    await u.click('A document from a link', { selector: '[role=menuitem]' });
     await sleep(700);
     const imp = await s.exec(`return {dialogs:document.querySelectorAll('[role=dialog]').length,title:document.querySelector('.ig-step-title')?.textContent??null,field:!!document.querySelector('.ig-step [data-google-import="doc"]')}`);
     check(imp.dialogs === 1 && imp.title === 'Import from Google Docs' && imp.field, `Import a document should be a step inside Settings: ${JSON.stringify(imp)}`);

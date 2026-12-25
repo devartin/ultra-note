@@ -1,34 +1,60 @@
 /**
- * Rebalance planner (§15.7): new cash first, then trades inside tax-advantaged accounts, taxable sells only when
- * allowed (losses first, then highest basis); minimum trade and whole shares respected. EMP never places trades —
- * the output is a checklist to carry out at your broker.
+ * Rebalance (§15.7, calm plan C4): the trades that bring you back to your targets, as a list to carry out at your broker.
+ * New cash first, then trades inside tax-advantaged accounts, taxable sales only when allowed (losses first, then the
+ * lots that cost most). Ultranote never places trades: tick each one off, and record it here.
  */
-import { ArrowRight, Check, ClipboardCopy, Info, Scale } from "lucide-react";
-import { AnimatePresence, m } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api } from "@/backend";
+import { navigate } from "@/app/router";
 import type { Id, PortfolioSummary, RebalancePlan } from "@/backend/types";
-import { seriesColor, useChartTheme } from "@/charts/theme";
 import { notify } from "@/stores/toasts";
-import { Badge } from "@/ui/Badge";
+import { AlertDialog } from "@/ui/AlertDialog";
 import { Button } from "@/ui/Button";
 import { Checkbox } from "@/ui/Checkbox";
+import { useRowKeys } from "@/ui/lists/useRowKeys";
 import { MoneyField } from "@/ui/MoneyField";
-import { RollingNumber } from "@/ui/motion/RollingNumber";
-import { spring } from "@/ui/motion/tokens";
-import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
+import { Section } from "@/ui/Section";
+import { Select } from "@/ui/Select";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
-import { Select } from "@/ui/Select";
 import { Switch } from "@/ui/Switch";
-import { assignColors, fmtPp, fmtQty, num, fmtWhole, plural } from "../finance/shared/format";
-import { Quiet, Section } from "../finance/shared/ui";
+import { Fold } from "../finance/shared/Fold";
+import { dayLabel, fmtPct, fmtQty, fmtWhole, num, plural, todayIso } from "../finance/shared/format";
 import { ticker } from "../markets/data";
-import { CLASS_ORDER, basisSaleNote, usePortfolioBook } from "./data";
+import { CLASS_ORDER, basisSaleNote, unitPrice, useBookRev, usePortfolioBook } from "./data";
 import { checklistEvent } from "../finance/shared/checklist";
+import type { TradeStart } from "./TradeDialog";
+import { classLabel, classList, sayNotes } from "./words";
+
+const TradeDialog = lazy(() => import("./TradeDialog"));
+
+type Trade = RebalancePlan["trades"][number];
+const tradeKey = (x: Trade) => `${x.accountId}|${x.symbol}|${x.side}`;
+
+interface Settings {
+  cash: string | null;
+  taxable: boolean;
+  fractional: boolean;
+  minTrade: string | null;
+  cashTo: Id | null;
+}
+
+/**
+ * A plan being carried out (kv `ui.portfolio` `rebalance:<instance>`): the trades as they were when the first was
+ * ticked, which are done and which were recorded here. Orders can take days, and a plan made again from half-changed
+ * holdings would not be the one on the list.
+ */
+interface InProgress {
+  v: 1;
+  settings: Settings;
+  plan: RebalancePlan;
+  done: string[];
+  recorded: string[];
+  savedOn: string;
+}
 
 export default function RebalancePlanner({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
-  const t = useChartTheme();
   const book = usePortfolioBook(instanceId);
   const [cash, setCash] = useState<string | null>("0.00");
   const [taxable, setTaxable] = useState(false);
@@ -39,35 +65,92 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
   const cashTo = cashAccount ?? book.accountList.find((a) => a.tax === "taxable")?.id ?? book.accountList[0]?.id ?? null;
   const [plan, setPlan] = useState<RebalancePlan | null>(null);
   const [done, setDone] = useState<Set<string>>(new Set());
-  const key = JSON.stringify({ cash, taxable, fractional, minTrade, cashTo });
+  const [recorded, setRecorded] = useState<Set<string>>(new Set());
+  /** The day the plan being carried out was made; null while the plan follows the settings. */
+  const [startedOn, setStartedOn] = useState<string | null>(null);
+  const [read, setRead] = useState(false);
+  const store = `rebalance:${instanceId}`;
   useEffect(() => {
     let live = true;
+    api.kv
+      .get({ ns: "ui.portfolio", key: store })
+      .then((v) => {
+        const p = v as InProgress | null;
+        if (!live || !p?.plan?.trades?.length || !p.done?.length) return;
+        setCash(p.settings.cash);
+        setTaxable(p.settings.taxable);
+        setFractional(p.settings.fractional);
+        setMinTrade(p.settings.minTrade);
+        setCashAccount(p.settings.cashTo);
+        setPlan(p.plan);
+        setDone(new Set(p.done));
+        setRecorded(new Set(p.recorded ?? []));
+        setStartedOn(p.savedOn);
+      })
+      .catch(() => undefined)
+      .finally(() => live && setRead(true));
+    return () => {
+      live = false;
+    };
+  }, [store]);
+  const keep = (next: { done: Set<string>; recorded: Set<string> }) => {
+    setDone(next.done);
+    setRecorded(next.recorded);
+    const on = next.done.size ? (startedOn ?? todayIso()) : null;
+    setStartedOn(on);
+    const value: InProgress | null = on && plan ? { v: 1, settings: { cash, taxable, fractional, minTrade, cashTo }, plan, done: [...next.done], recorded: [...next.recorded], savedOn: on } : null;
+    void api.kv.set({ ns: "ui.portfolio", key: store, value }).catch((e) => notify.fromError(e, "Couldn’t save the checklist"));
+  };
+  const tick = (k: string) => {
+    const n = new Set(done);
+    if (n.has(k)) n.delete(k);
+    else n.add(k);
+    keep({ done: n, recorded });
+  };
+  /** Forgets the ticks and plans again from what is held now, with `change` applied. */
+  const [asking, setAsking] = useState<{ change?: () => void } | null>(null);
+  const planAgain = (change?: () => void) => {
+    keep({ done: new Set(), recorded: new Set() });
+    change?.();
+    setAsking(null);
+  };
+  /** A setting changed while trades are ticked asks first: it makes a new plan. */
+  const change = (f: () => void) => (startedOn ? setAsking({ change: f }) : f());
+  const [recording, setRecording] = useState<{ key: string; start: TradeStart } | null>(null);
+  const key = JSON.stringify({ cash, taxable, fractional, minTrade, cashTo, startedOn: !!startedOn });
+  const first = useRef(true);
+  // A trade recorded elsewhere, an import or its undo: the plan is for the shares held now.
+  const rev = useBookRev(s);
+  useEffect(() => {
+    if (!read || startedOn) return;
+    let live = true;
+    // The first plan is asked at once; a changed setting waits for the typing to stop.
+    const wait = first.current ? 0 : 160;
+    first.current = false;
     const h = setTimeout(() => {
       api.portfolio
         .rebalancePlan({ instanceId, newCash: cash ?? "0", allowTaxableSells: taxable, minTrade: minTrade ?? "0", fractional, ...(cashTo ? { cashAccountId: cashTo } : {}) })
         .then((p) => {
           if (!live) return;
           setPlan(p);
-          setDone(new Set());
           checklistEvent("rebalance.checked");
         })
         .catch((e) => notify.fromError(e, "Couldn’t plan the rebalance"));
-    }, 160);
+    }, wait);
     return () => {
       live = false;
       clearTimeout(h);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, instanceId]);
+  }, [key, instanceId, read, rev]);
 
   const classes = useMemo(() => {
     if (!s) return [];
     const list = s.allocation.slice().sort((a, b) => CLASS_ORDER.indexOf(a.assetClass) - CLASS_ORDER.indexOf(b.assetClass));
-    const colors = assignColors(list.map((x) => x.assetClass));
-    return list.map((a) => ({ ...a, after: plan?.after.find((x) => x.assetClass === a.assetClass)?.pct ?? a.current, color: seriesColor(t, colors.get(a.assetClass) ?? 0) }));
-  }, [s, plan, t]);
+    return list.map((a) => ({ ...a, after: plan?.after.find((x) => x.assetClass === a.assetClass)?.pct ?? a.current }));
+  }, [s, plan]);
   const outside = plan?.stillOutside ?? [];
-  const planNotes = plan?.notes ?? [];
+  const planNotes = sayNotes(plan?.notes ?? []);
   // Cash the plan could not place — new cash plus what already sits in the receiving account (nothing held to buy in
   // an underweight class, the minimum trade, whole shares).
   const cashLeft = plan ? Math.max(0, num(plan.cashLeft ?? "0")) : 0;
@@ -83,151 +166,161 @@ export default function RebalancePlanner({ instanceId, summary: s }: { instanceI
       notify.error("Couldn’t copy to the clipboard");
     }
   };
-  const reduced = useReducedMotionPref();
-  // checklist complete → the Copy plate swaps to an "All done" badge that pops
-  const allDone = !!plan?.trades.length && plan.trades.every((x) => done.has(`${x.accountId}|${x.symbol}|${x.side}`));
+  const allDone = !!plan?.trades.length && plan.trades.every((x) => done.has(tradeKey(x)));
+  const keys = useRowKeys({ ids: plan?.trades.map(tradeKey) ?? [], onOpen: tick, onToggle: tick });
   if (!s) return <Skeleton height={420} radius={10} />;
+  const cur = s.totalValue.currency;
+  const whole = (v: number | string, signed = false) => <Sensitive>{fmtWhole(v, { currency: cur, signed })}</Sensitive>;
+  const n = plan?.trades.length ?? 0;
+  const gains = !!plan?.trades.some((x) => x.estRealizedGain && num(x.estRealizedGain) !== 0);
+  const top = Math.max(1, ...classes.map((c) => Math.max(c.current, c.after, c.target)));
+  const names = classList(outside);
+  const one = outside.length === 1 && !names.endsWith("s");
+  const into = book.accountList.find((a) => a.id === cashTo)?.name;
+  const chosen = [into && book.accountList.length > 1 ? `into ${into}` : null, `trades of ${fmtWhole(minTrade ?? "0", { currency: cur })} or more`, taxable ? "taxable sales allowed" : "no taxable sales", fractional ? null : "whole shares"].filter(Boolean).join(", ");
   return (
-    <div className="flex flex-col gap-4">
-      <div className="fh-grid">
-        <Section className="fh-span-4" title="Plan settings" subtitle="Cash-flow first; avoid taxable sales unless you allow them.">
-          <div className="flex flex-col gap-4">
-            <MoneyField label="New cash to invest" value={cash} onChange={setCash} />
-            {book.accountList.length > 1 ? <Select label="Put new cash in" value={cashTo} onValueChange={setCashAccount} options={book.accountList.map((a) => ({ value: a.id, label: a.name }))} /> : null}
-            <MoneyField label="Smallest trade worth making" value={minTrade} onChange={setMinTrade} />
-            <Switch checked={taxable} onCheckedChange={setTaxable} label="Allow sales in taxable accounts" description="Losses are sold first, then the highest-cost lots." />
-            <Switch checked={fractional} onCheckedChange={setFractional} label="Fractional shares" description="Off rounds to whole shares (crypto stays fractional)." />
-          </div>
-        </Section>
-        <Section className="fh-span-8" title="Before and after" subtitle={plan ? <>{plural(plan.trades.length, "trade")} · buys <Sensitive>{fmtWhole(buys)}</Sensitive> · sells <Sensitive>{fmtWhole(sells)}</Sensitive>{cashLeft >= 1 ? <> · <Sensitive>{fmtWhole(cashLeft)}</Sensitive> stays as cash</> : null}</> : null}>
-          <div className="pf-ba">
-            {classes.map((c) => (
-              <div key={c.assetClass} className="pf-ba-row">
-                <span className="pf-ba-label">
-                  {c.assetClass}
-                </span>
-                <div className="pf-ba-track">
-                  {/* before: a well-tinted ghost of today's weight */}
-                  <span className="pf-ba-now" style={{ transform: `scaleX(${Math.min(1, c.current / 70)})` }} />
-                  {/* after: a lit bar that springs to the planned weight (settle, 40ms stagger) */}
-                  <m.span
-                    className="pf-ba-after"
-                    style={{ ["--c" as string]: c.color, originX: 0 }}
-                    initial={false}
-                    animate={{ scaleX: Math.min(1, c.after / 70) }}
-                    transition={reduced ? { duration: 0 } : spring.settle}
-                  />
-                  <span className="pf-ba-target" style={{ left: `${Math.min(100, (c.target / 70) * 100)}%` }} title={`Target ${c.target}%`} />
-                </div>
-                <span className="pf-ba-vals tabular">
-                  {c.current.toFixed(1)}% <ArrowRight size={11} className="inline text-tertiary" />{" "}
-                  <b>
-                    <RollingNumber value={c.after} format={(n) => `${n.toFixed(1)}%`} countUp={false} />
-                  </b>
-                </span>
-                <span className="pf-ba-drift tabular" data-ok={Math.abs(c.after - c.target) <= 5 ? "" : undefined}>
-                  {fmtPp(c.after - c.target)}
-                </span>
-              </div>
-            ))}
-            <div className="flex items-center gap-4 mt-2 text-caption text-tertiary" style={{ fontWeight: 400 }}>
-              <span className="inline-flex items-center gap-1.5"><i className="pf-key-now" />Now</span>
-              <span className="inline-flex items-center gap-1.5"><i className="pf-key-after" />After plan</span>
-              <span className="inline-flex items-center gap-1.5"><i className="pf-key-target" />Target</span>
-            </div>
-          </div>
-        </Section>
-      </div>
-      <Section
-        title="Trade checklist"
-        subtitle="Ultranote never places trades. Tick each one off as you do it at your broker."
-        actions={
-          <>
-            <AnimatePresence>
-              {allDone ? (
-                <m.span key="done" initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.8, opacity: 0 }} transition={spring.pop} className="fh-balanced">
-                  <Check size={12} strokeWidth={3} /> All trades done
-                </m.span>
-              ) : null}
-            </AnimatePresence>
-            {plan && num(plan.estRealizedGain) !== 0 ? <Badge tone="warning">Est. realised gain <Sensitive>{fmtWhole(plan.estRealizedGain, { signed: true })}</Sensitive></Badge> : null}
-            <Button size="xs" variant="secondary" icon={ClipboardCopy} onClick={copy} disabled={!plan?.trades.length}>
-              Copy list
-            </Button>
-          </>
-        }
-        pad={false}
-      >
+    <div className="mb">
+      <p className="mo-said pf-plan-said">
         {!plan ? (
-          <div className="p-4">
-            <Skeleton height={160} />
-          </div>
-        ) : plan.trades.length === 0 ? (
-          outside.length ? (
-            <Quiet icon={Scale} title="Nothing to trade with these settings" body={`${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} off target. ${planNotes.length ? `${planNotes.join(". ")}. ` : ""}${taxable ? "Add new cash to move closer." : "Add new cash, or allow sales in taxable accounts."}`} />
-          ) : (
-            <Quiet icon={Scale} title="Nothing to trade" body="Every class is close to its target. Add new cash to see where it would go." />
-          )
+          "\u00a0"
+        ) : startedOn ? (
+          <>
+            {allDone ? `All ${n} trades done.` : `Plan from ${dayLabel(startedOn)}, ${done.size} of ${n} done.`}{" "}
+            <button type="button" className="mo-inline" onClick={() => setAsking({})}>
+              Make a new plan
+            </button>
+          </>
+        ) : !n ? (
+          "\u00a0"
+        ) : outside.length ? (
+          `${n === 1 ? "This trade brings" : `These ${n} trades bring`} you closer to your targets; ${names} ${one ? "stays" : "stay"} off target.`
         ) : (
-          <div className="fh-table-scroll">
-            <table className="fh-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 44 }} />
-                  <th>Action</th>
-                  <th>Account</th>
-                  <th className="num">Quantity</th>
-                  <th className="num">Approx. amount</th>
-                  <th className="num">Est. gain</th>
-                </tr>
-              </thead>
-              <tbody>
-                <AnimatePresence initial={false}>
-                  {plan.trades.map((x) => {
-                    const k = `${x.accountId}|${x.symbol}|${x.side}`;
-                    const acct = book.accounts.get(x.accountId);
-                    return (
-                      <m.tr key={k} initial={{ opacity: 0, y: 4 }} animate={{ opacity: done.has(k) ? 0.45 : 1, y: 0 }} transition={{ duration: 0.2 }} className="pf-trade" data-done={done.has(k) ? "" : undefined}>
-                        <td>
-                          <Checkbox celebrate checked={done.has(k)} onCheckedChange={() => setDone((d) => { const n = new Set(d); if (n.has(k)) n.delete(k); else n.add(k); return n; })} aria-label="Done" />
-                        </td>
-                        <td>
-                          <span className="inline-flex items-center gap-2">
-                            <span className="pf-side" data-side={x.side}>{x.side === "buy" ? "Buy" : "Sell"}</span>
-                            <b className="font-semibold">{ticker(x.symbol)}</b>
-                          </span>
-                        </td>
-                        <td className="text-secondary">
-                          {acct?.name ?? "—"}
-                          {acct ? <span className="text-caption text-tertiary ml-1.5">{acct.tax === "taxable" ? "taxable" : acct.tax === "deferred" ? "tax-deferred" : "tax-free"}</span> : null}
-                        </td>
-                        <td className="num"><Sensitive align="end">{fmtQty(x.qty)}</Sensitive></td>
-                        <td className="num font-medium" data-sensitive="">
-                          <RollingNumber value={num(x.amount)} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive />
-                        </td>
-                        <td className="num text-secondary">{x.estRealizedGain ? <Sensitive align="end">{fmtWhole(x.estRealizedGain, { signed: true })}</Sensitive> : "—"}</td>
-                      </m.tr>
-                    );
-                  })}
-                </AnimatePresence>
-              </tbody>
-            </table>
-          </div>
+          `${n === 1 ? "This trade brings" : `These ${n} trades bring`} you back to your targets.`
         )}
-        {plan?.trades.length && planNotes.length ? <p className="px-4 pb-3 pt-2 text-caption text-tertiary">{planNotes.join(". ")}.</p> : null}
-      </Section>
-      {cashLeft >= 1 ? (
-        <div className="fh-alert" data-tone="warning">
-          <Info size={16} />
-          <span className="text-body-sm">
-            <Sensitive>{fmtWhole(cashLeft)}</Sensitive> stays as cash. {planNotes.length ? `${planNotes.join(". ")}.` : "Lower the smallest trade or allow fractional shares to place more of it."}
-          </span>
+      </p>
+      <div className="mo-two pf-plan">
+        <Section
+          title="Trades"
+          summary={plan && n ? <>{sells > 0 ? <>sell {whole(sells)}, </> : null}buy {whole(buys)}{cashLeft >= 1 ? <>, {whole(cashLeft)} stays in cash</> : null}</> : undefined}
+          action={
+            n ? (
+              <Button size="sm" variant="link" onClick={copy}>
+                Copy list
+              </Button>
+            ) : undefined
+          }
+        >
+          {!plan ? (
+            <Skeleton height={200} radius={10} />
+          ) : !n ? (
+            <p className="mo-none">
+              {outside.length ? `Nothing to trade with these settings, although ${names} ${one ? "is" : "are"} off target. ${planNotes.length ? `${planNotes.join(". ")}. ` : ""}${taxable ? "Add new cash to move closer." : "Add new cash, or allow sales in taxable accounts."}` : "Nothing to trade: every class is close to its target. Add new cash to see where it would go."}
+            </p>
+          ) : (
+            <ul className="mo-list" {...keys.list} aria-label="Trades. Space ticks one off.">
+              {plan.trades.map((x) => {
+                const k = tradeKey(x);
+                const acct = book.accounts.get(x.accountId);
+                const gain = num(x.estRealizedGain);
+                return (
+                  <li key={k} className="mo-fact pf-trade" data-done={done.has(k) ? "" : undefined}>
+                    <Checkbox tabIndex={-1} checked={done.has(k)} onCheckedChange={() => tick(k)} aria-label={`${x.side === "buy" ? "Buy" : "Sell"} ${ticker(x.symbol)}: done`} />
+                    <button type="button" className="mo-who" {...keys.row(k)} onClick={() => tick(k)}>
+                      {x.side === "buy" ? "Buy" : "Sell"} <b>{ticker(x.symbol)}</b>
+                      <span className="mo-note">
+                        <Sensitive>{fmtQty(x.qty)}</Sensitive> shares{acct ? `, ${acct.name}` : ""}
+                      </span>
+                    </button>
+                    {/* Done at the broker is not yet recorded here: without it the holdings stay as they were. */}
+                    {recorded.has(k) ? (
+                      <span className="mo-note">Recorded</span>
+                    ) : (
+                      <Button size="sm" variant="link" className={done.has(k) ? undefined : "mo-quietkey"} onClick={() => setRecording({ key: k, start: { kind: x.side, symbol: x.symbol, accountId: x.accountId, qty: x.qty, price: num(x.qty) > 0 ? unitPrice(num(x.amount) / num(x.qty)) : undefined } })}>
+                        Record it
+                      </Button>
+                    )}
+                    {gains ? <span className="pf-trade-gain">{gain ? <>gain {whole(gain, true)}</> : null}</span> : null}
+                    <span className="mo-amt pf-trade-amt" data-sensitive="">
+                      {whole(x.amount)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {n && planNotes.length ? <p className="mo-none">{planNotes.join(". ")}.</p> : n && cashLeft >= 1 ? <p className="mo-none">Lower the smallest trade or allow fractional shares to place more of the cash.</p> : null}
+          {plan && num(plan.estRealizedGain) !== 0 ? <p className="mo-none">The sales would add about {whole(plan.estRealizedGain, true)} to this year’s gains.</p> : null}
+        </Section>
+        <div className="flex flex-col gap-8 min-w-0">
+          <section aria-label="What to plan with">
+            <MoneyField label="New cash to invest" value={cash} currency={cur} onChange={(v) => change(() => setCash(v))} />
+            <Fold scope={instanceId} name="rebalance:options" title="Options" className="pf-options">
+              <div className="flex flex-col gap-4">
+                {book.accountList.length > 1 ? <Select label="Put new cash in" value={cashTo} onValueChange={(v) => change(() => setCashAccount(v))} options={book.accountList.map((a) => ({ value: a.id, label: a.name }))} /> : null}
+                <MoneyField label="Smallest trade worth making" value={minTrade} currency={cur} onChange={(v) => change(() => setMinTrade(v))} />
+                <Switch checked={taxable} onCheckedChange={(v) => change(() => setTaxable(v))} label="Allow sales in taxable accounts" description="Losses are sold first, then the lots that cost most." />
+                <Switch checked={fractional} onCheckedChange={(v) => change(() => setFractional(v))} label="Fractional shares" description="Off rounds to whole shares." />
+              </div>
+            </Fold>
+            <p className="mo-none pf-chosen">{chosen[0].toUpperCase() + chosen.slice(1)}.</p>
+          </section>
+          <Section
+            title="After these trades"
+            action={
+              book.dbs.targets ? (
+                <Button size="sm" variant="link" onClick={() => navigate({ t: "db", id: book.dbs.targets! })}>
+                  Edit targets
+                </Button>
+              ) : undefined
+            }
+          >
+            <ul className="mo-list pf-after">
+              {classes.map((c) => (
+                <li key={c.assetClass} data-off={outside.includes(c.assetClass) ? "" : undefined} style={{ "--now-at": share(c.target, top) } as CSSProperties}>
+                  <span className="pf-after-name">{classLabel(c.assetClass)}</span>
+                  <span className="pf-after-vals tabular" title={`Target ${fmtPct(c.target / 100, 0)}`}>
+                    {Math.round(c.current) === Math.round(c.after) ? null : <>{fmtPct(c.current / 100, 0)} to </>}
+                    <b>{fmtPct(c.after / 100, 0)}</b>
+                  </span>
+                  <span className="mb-track" aria-hidden style={{ "--c": "var(--accent-solid)" } as CSSProperties}>
+                    <em style={{ "--k": share(c.current, top) } as CSSProperties} />
+                    {c.after > 0 ? <i style={{ "--k": share(c.after, top) } as CSSProperties} /> : null}
+                    <b />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Section>
         </div>
-      ) : null}
-      <div className="fh-alert" data-tone="info">
-        <Info size={16} />
-        <span className="text-body-sm">Prices move between planning and trading, so amounts are approximate. Selling in a taxable account can mean tax to pay. {basisSaleNote(book.accountList.filter((a) => a.tax === "taxable").map((a) => book.basisOf(a.id)), book.basisDefault)}</span>
       </div>
+      <p className="mo-none">
+        Amounts are approximate: prices move between planning and trading. Selling in a taxable account can mean tax to pay.{" "}
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" className="mo-inline">
+              How the tax estimate works
+            </button>
+          </PopoverTrigger>
+          <PopoverContent className="fh-figure-pop">
+            <div className="fh-figure-title">The tax estimate</div>
+            <p className="fh-figure-def">{basisSaleNote(book.accountList.filter((a) => a.tax === "taxable").map((a) => book.basisOf(a.id)), book.basisDefault)}</p>
+          </PopoverContent>
+        </Popover>
+      </p>
+      <Suspense fallback={null}>
+        {recording ? <TradeDialog instanceId={instanceId} book={book} start={recording.start} onClose={() => setRecording(null)} onDone={() => { keep({ done, recorded: new Set(recorded).add(recording.key) }); book.reload(); }} /> : null}
+      </Suspense>
+      <AlertDialog
+        open={!!asking}
+        onOpenChange={(o) => !o && setAsking(null)}
+        title="Make a new plan?"
+        description={`You have ticked ${plural(done.size, "trade")} of this one. A new plan starts from the holdings recorded here, without the ticks.`}
+        confirmLabel="Make a new plan"
+        onConfirm={() => planAgain(asking?.change)}
+      />
     </div>
   );
 }
+
+/** A length on the bars' shared scale. */
+const share = (v: number, top: number): string => `${Math.round((v / top) * 1000) / 10}%`;

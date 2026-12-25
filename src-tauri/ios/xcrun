@@ -1,0 +1,15 @@
+#!/bin/sh
+# `xcrun`, `xcodebuild` and `xcode-select` (links to this file) for iPhone builds; `ios/tauri` puts this folder first in PATH.
+#
+# On a Mac where `xcode-select` points at the Command Line Tools these need DEVELOPER_DIR, but the Tauri CLI starts them
+# with a cleaned environment that lacks it. So find Xcode here. Nothing is changed when xcode-select names an Xcode.
+set -eu
+if [ -z "${DEVELOPER_DIR:-}" ]; then
+  case "$(/usr/bin/xcode-select -p 2>/dev/null)" in
+    */CommandLineTools | '')
+      DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+      export DEVELOPER_DIR
+      ;;
+  esac
+fi
+exec "/usr/bin/$(basename "$0")" "$@"

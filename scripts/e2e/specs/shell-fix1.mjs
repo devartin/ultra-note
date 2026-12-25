@@ -1,7 +1,7 @@
 // Shell, vault and settings fixes of fix round 1, on the real Rust backend (an encrypted workspace):
 //
 //   - walk-enc#9: the strength word agrees with the time, on the scale Settings › About uses: "BlueKettle42" (~1 hour)
-//     is "Very weak" and refused (Continue stays off; Rust refuses it too), "correct horse battery" (~5 years) is
+//     is "Very weak" and refused (Continue says why; Rust refuses it too), "correct horse battery" (~5 years) is
 //     "Fair" and accepted, a long passphrase is "Strong"; About's table shows the same words for its times;
 //   - walk-enc#4: a toast raised on the first-run stage (Copy on "Save your recovery key") is painted above the stage;
 //   - walk-enc#20e: unlocking with the recovery key and a new password says the password changed (a visible toast);
@@ -53,7 +53,7 @@ async function call(s, cmd, req) {
 
 /** The meter's word and the line beside it. */
 const meter = (s) =>
-  s.exec(`const m=document.querySelector('[role=meter]');if(!m)return null;const line=m.parentElement?.parentElement?.querySelector(':scope > .text-caption');return {word:(m.getAttribute('aria-label')||'').replace(/^Password strength: ?/,''),line:line?line.textContent.trim():''}`);
+  s.exec(`const m=document.querySelector('[role=meter]');if(!m)return null;const line=m.parentElement?.parentElement?.querySelector('.emp-strength');return {word:(m.getAttribute('aria-label')||'').replace(/^Password strength: ?/,''),line:line?(line.title||line.textContent.trim()):''}`);
 
 /** Is the toast whose text matches painted (the topmost element at its centre is inside it)? */
 const toastPainted = (s, re) =>
@@ -111,9 +111,12 @@ export default async function run({ shots }) {
     const weak = await settledMeter('Very weak');
     await u.shot('01-very-weak');
     check(weak?.word === 'Very weak', `"BlueKettle42" is ${JSON.stringify((await meter(s))?.word)} (want "Very weak")`);
-    check(/Would take \d+ (minute|hour)s? to guess offline/.test(weak?.line ?? ''), `the time for "BlueKettle42": ${weak?.line}`);
+    check(/Could be guessed in \d+ (minute|hour)s?/.test(weak?.line ?? ''), `the time for "BlueKettle42": ${weak?.line}`);
     await sleep(300);
-    check(!(await continueOn()), 'Continue is on for "BlueKettle42", which falls in under an hour');
+    // Continue is never greyed out without a reason: pressing it says why this password is refused, and goes nowhere.
+    await u.click('Continue', { within: '.onb-foot' });
+    await u.waitText('This one is too easy to guess', 4000).catch(() => problems.push('Continue does not say why "BlueKettle42" is refused'));
+    check(await u.has('Keep it private?'), '"BlueKettle42" was accepted, which falls in under an hour');
     // The word comes from Rust's own estimate (guessesLog10), below the policy's month floor (≈ 10^12.43 guesses).
     const est = await call(s, 'password_strength', { password: 'BlueKettle42' }).catch((e) => ({ error: String(e) }));
     check(typeof est?.guessesLog10 === 'number' && est.guessesLog10 < 12.43 && est.score === 3, `password_strength("BlueKettle42") from Rust: ${JSON.stringify(est)}`);
@@ -122,7 +125,7 @@ export default async function run({ shots }) {
     const fair = await settledMeter('Fair');
     await u.shot('01b-fair');
     check(fair?.word === 'Fair', `"correct horse battery" is ${JSON.stringify((await meter(s))?.word)} (want "Fair")`);
-    check(/Would take \d+ years? to guess offline/.test(fair?.line ?? ''), `the time for "correct horse battery": ${fair?.line}`);
+    check(/Would take \d+ years? to guess/.test(fair?.line ?? ''), `the time for "correct horse battery": ${fair?.line}`);
     check(!!(await until(continueOn, 4000)), 'Continue is off for "correct horse battery", which is Fair (Fair is enough)');
     await refill('Password', PASSWORD);
     const strong = await until(async () => {
@@ -278,10 +281,17 @@ export default async function run({ shots }) {
     // ── walk-plain#3 (encrypted side) and walk-enc#20d: Connections says keys are encrypted here, and importing
     // from Google before it is set up explains the setup in plain words.
     await u.route('#/settings/connections');
-    await until(() => s.exec(`return !!document.querySelector('.st-dialog .st-pane .st-desc')`), 10000);
-    const encLine = await s.exec(`return document.querySelector('.st-pane .st-desc')?.textContent.trim() ?? ''`);
+    await until(() => s.exec(`return !!document.querySelector('.st-dialog .st-pane .st-more-toggle')`), 10000);
+    await u.click('More options', { within: '.st-pane' });
+    await sleep(400);
+    await u.click('Saved keys', { within: '.st-pane' });
+    await sleep(400);
+    const encLine = await s.exec(`return document.querySelector('.st-pane [data-setting="api-keys"]')?.innerText.trim() ?? ''`);
     check(/only while Ultranote is unlocked/.test(encLine) && /stored encrypted/.test(encLine), `Connections line in an encrypted workspace: ${encLine}`);
-    await u.click('Import a document', { within: '.st-pane' });
+    await s.exec(`document.querySelector('.st-pane').scrollTop=0;document.querySelector('[data-setting="google"] [aria-label="More for Google"]')?.focus()`);
+    await s.keys('\uE007');
+    await sleep(400);
+    await u.click('A document from a link', { selector: '[role=menuitem]' });
     await u.waitText('First, connect your Google account', 8000).catch(() => problems.push('Import a document did not explain the Google step'));
     const importText = await s.exec(`return document.querySelector('.st-pane')?.innerText ?? ''`);
     await u.shot('07-import-google-step');

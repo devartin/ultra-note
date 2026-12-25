@@ -393,6 +393,7 @@ pub fn parse(text: &str, opts: &ImportOptions<'_>) -> Result<ParsedStatement> {
         sections,
         warnings,
         date_ambiguity: Vec::new(),
+        unread: Vec::new(),
     })
 }
 

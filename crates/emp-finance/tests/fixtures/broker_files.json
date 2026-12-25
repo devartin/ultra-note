@@ -1,0 +1,104 @@
+[
+ {
+  "name": "fidelity",
+  "dayFirst": false,
+  "broker": "fidelity",
+  "text": "\n\nBrokerage\n\nRun Date,Action,Symbol,Description,Type,Quantity,Price ($),Commission ($),Fees ($),Accrued Interest ($),Amount ($),Cash Balance ($),Settlement Date\n06/20/2024,\"REINVESTMENT SCHWAB US DIVIDEND EQUITY ETF (SCHD) (Cash)\",SCHD,SCHWAB US DIVIDEND EQUITY ETF,Cash,0.5,80,,,,-40.00,1000,\n06/20/2024,\"DIVIDEND RECEIVED SCHWAB US DIVIDEND EQUITY ETF (SCHD) (Cash)\",SCHD,SCHWAB US DIVIDEND EQUITY ETF,Cash,0.000,,,,,40.00,1040,\n06/10/2024,\"DISTRIBUTION NVIDIA CORPORATION COM (NVDA) (Cash)\",NVDA,NVIDIA CORPORATION COM,Cash,90,,,,,0.00,1000,\n05/31/2024,\"REINVESTMENT FIDELITY GOVERNMENT MONEY MARKET (SPAXX) (Cash)\",SPAXX,FIDELITY GOVERNMENT MONEY MARKET,Cash,3.2,1,,,,-3.20,1000,\n03/04/2024,\"YOU SOLD APPLE INC (AAPL) (Cash)\",AAPL,APPLE INC,Cash,-5,180.00,,0.02,,899.98,1000,03/06/2024\n01/16/2024,\"YOU BOUGHT NVIDIA CORPORATION COM (NVDA) (Cash)\",NVDA,NVIDIA CORPORATION COM,Cash,10,1200.00,4.95,,,-12004.95,100,01/18/2024\n01/02/2024,\"Electronic Funds Transfer Received (Cash)\", ,No Description,Cash,0.000,,,,,15000.00,15000,\n\n\"The data and information in this spreadsheet is provided to you solely for your use\"\nDate downloaded 07/01/2024 9:00 am\n",
+  "lines": [
+   "2024-01-02 deposit - - - 15000 0",
+   "2024-01-16 buy NVDA 10 1200 12000 4.95",
+   "2024-03-04 sell AAPL 5 180 900 0.02",
+   "2024-05-31 ! SPAXX Cash moved inside the account.",
+   "2024-06-10 split NVDA 90 - 0 0",
+   "2024-06-20 dividend SCHD - - 40 0",
+   "2024-06-20 buy SCHD 0.5 80 40 0"
+  ]
+ },
+ {
+  "name": "schwab",
+  "dayFirst": false,
+  "broker": "schwab",
+  "text": "\"Transactions  for account Individual ...123 as of 12/24/2026\"\n\"Date\",\"Action\",\"Symbol\",\"Description\",\"Quantity\",\"Price\",\"Fees & Comm\",\"Amount\"\n\"12/20/2024 as of 12/19/2024\",\"Qualified Dividend\",\"VTI\",\"VANGUARD TOTAL STOCK MARKET ETF\",\"\",\"\",\"\",\"$96.20\"\n\"11/29/2024\",\"Bank Interest\",\"\",\"BANK INT 102924-112824\",\"\",\"\",\"\",\"$0.41\"\n\"08/08/2024\",\"Sell\",\"VTI\",\"VANGUARD TOTAL STOCK MARKET ETF\",\"1,000\",\"$265.50\",\"$7.38\",\"$265,492.62\"\n\"06/03/2024\",\"Buy\",\"BRK/B\",\"BERKSHIRE HATHAWAY\",\"2\",\"$410.10\",\"\",\"-$820.20\"\n\"05/01/2024\",\"Sell to Open\",\"SPY 06/21/2024 500.00 P\",\"PUT SPDR\",\"1\",\"$5.00\",\"$0.66\",\"$499.34\"\n\"03/01/2024\",\"MoneyLink Transfer\",\"\",\"Tfr BANK\",\"\",\"\",\"\",\"-$250.00\"\n\"Transactions Total\",\"\",\"\",\"\",\"\",\"\",\"\",\"$265,018.37\"\n",
+  "lines": [
+   "2024-03-01 withdraw - - - 250 0",
+   "2024-05-01 ! - Options are not kept in Investments.",
+   "2024-06-03 buy BRK.B 2 410.1 820.2 0",
+   "2024-08-08 sell VTI 1000 265.5 265500 7.38",
+   "2024-11-29 interest - - - 0.41 0",
+   "2024-12-20 dividend VTI - - 96.2 0"
+  ]
+ },
+ {
+  "name": "vanguard skips the holdings on top",
+  "dayFirst": false,
+  "broker": "vanguard",
+  "text": "Account Number,Investment Name,Symbol,Shares,Share Price,Total Value,\n12345678,VANGUARD 500 INDEX ADMIRAL CL,VFIAX,10.5,500.00,5250.00,\n\n\nAccount Number,Trade Date,Settlement Date,Transaction Type,Transaction Description,Investment Name,Symbol,Shares,Share Price,Principal Amount,Commission Fees,Net Amount,Accrued Interest,Account Type,\n12345678,2024-03-20,2024-03-20,Reinvestment,Dividend Reinvestment,VANGUARD 500 INDEX ADMIRAL CL,VFIAX,0.5,480.00,-240.00,0.0,-240.00,0.0,CASH,\n12345678,2024-03-20,2024-03-20,Dividend,Dividend Received,VANGUARD 500 INDEX ADMIRAL CL,VFIAX,0.0,1.0,240.00,0.0,240.00,0.0,CASH,\n12345678,2024-01-05,2024-01-05,Buy,Buy,VANGUARD 500 INDEX ADMIRAL CL,VFIAX,10,430.00,-4300.00,0.0,-4300.00,0.0,CASH,\n12345678,2024-01-05,2024-01-05,Sweep out,Sweep Out Of Settlement Fund,VANGUARD FEDERAL MONEY MARKET FUND,VMFXX,,1.0,4300.00,0.0,4300.00,0.0,CASH,\n12345678,2024-01-02,2024-01-02,Funds Received,Electronic Bank Transfer,VANGUARD FEDERAL MONEY MARKET FUND,VMFXX,,1.0,4300.00,0.0,4300.00,0.0,CASH,\n",
+  "lines": [
+   "2024-01-02 deposit - - - 4300 0",
+   "2024-01-05 ! VMFXX Cash moved inside the account.",
+   "2024-01-05 buy VFIAX 10 430 4300 0",
+   "2024-03-20 dividend VFIAX - - 240 0",
+   "2024-03-20 buy VFIAX 0.5 480 240 0"
+  ]
+ },
+ {
+  "name": "robinhood",
+  "dayFirst": false,
+  "broker": "robinhood",
+  "text": "\"Activity Date\",\"Process Date\",\"Settle Date\",\"Instrument\",\"Description\",\"Trans Code\",\"Quantity\",\"Price\",\"Amount\"\n\"8/25/2022\",\"8/25/2022\",\"8/25/2022\",\"TSLA\",\"Tesla\nCUSIP: 88160R101\nForward split\",\"SPL\",\"4\",\"\",\"\"\n\"5/2/2022\",\"5/2/2022\",\"5/4/2022\",\"TSLA\",\"Tesla\nCUSIP: 88160R101\",\"Buy\",\"2\",\"$900.00\",\"($1,800.00)\"\n\"4/29/2022\",\"4/29/2022\",\"4/29/2022\",\"\",\"ACH Deposit\",\"ACH\",\"\",\"\",\"$2,000.00\"\n\"4/1/2022\",\"4/1/2022\",\"4/1/2022\",\"\",\"Gold Subscription Fee\",\"GOLD\",\"\",\"\",\"($5.00)\"\n",
+  "lines": [
+   "2022-04-01 fee - - - 5 0",
+   "2022-04-29 deposit - - - 2000 0",
+   "2022-05-02 buy TSLA 2 900 1800 0",
+   "2022-08-25 split TSLA 4 - 0 0"
+  ]
+ },
+ {
+  "name": "trading 212 counts what was paid in the account currency",
+  "dayFirst": false,
+  "broker": "trading212",
+  "text": "Action,Time,ISIN,Ticker,Name,No. of shares,Price / share,Currency (Price / share),Exchange rate,Result,Currency (Result),Total,Currency (Total),Withholding tax,Currency (Withholding tax),Currency conversion fee,Currency (Currency conversion fee)\nDeposit,2024-03-01 09:00:00,,,,,,,,,,1000.00,GBP,,,,\nMarket buy,2024-03-05 14:30:12.123,US0378331005,AAPL,Apple,2.0000000000,170.00,USD,1.25,,,272.41,GBP,,,0.41,GBP\nLimit buy,2024-03-06 08:10:00,GB00B10RZP78,ULVR,Unilever,10,3900.00,GBX,100,,,390.00,GBP,,,,\nDividend (Ordinary),2024-05-16 10:00:00,US0378331005,AAPL,Apple,2,0.25,USD,Not available,,,0.34,GBP,0.06,USD,,\nStock split close,2024-06-10 07:00:00,US0378331005,AAPL,Apple,2,170.00,USD,1.25,,,272.00,GBP,,,,\nStock split open,2024-06-10 07:00:00,US0378331005,AAPL,Apple,8,42.50,USD,1.25,,,272.00,GBP,,,,\n",
+  "lines": [
+   "2024-03-01 deposit - - - 1000 0",
+   "2024-03-05 buy AAPL 2 136 272 0.41",
+   "2024-03-06 buy ULVR 10 39 390 0",
+   "2024-05-16 dividend AAPL - - 0.34 0",
+   "2024-06-10 split AAPL 8 - 0 0 ratio 4"
+  ]
+ },
+ {
+  "name": "interactive brokers statement",
+  "dayFirst": false,
+  "broker": "interactive_brokers",
+  "text": "Statement,Header,Field Name,Field Value\nStatement,Data,BrokerName,Interactive Brokers\nTrades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price,C. Price,Proceeds,Comm/Fee,Basis,Realized P/L,MTM P/L,Code\nTrades,Data,Order,Stocks,USD,NVDA,\"2024-03-05, 10:31:22\",10,850,859.64,-8500,-1,8501,0,96.4,O\nTrades,Data,Order,Stocks,USD,NVDA,\"2024-07-01, 15:00:00\",-50,124,124.3,6200,-1.18,-4250.5,1948.32,0,C\nTrades,SubTotal,,Stocks,USD,NVDA,,-40,,,-2300,-2.18,4250.5,1948.32,96.4,\nTrades,Data,Order,Equity and Index Options,USD,SPY 21JUN24 500 P,\"2024-05-01, 10:00:00\",-1,5,5,500,-0.7,0,0,0,O\nCorporate Actions,Header,Asset Category,Currency,Report Date,Date/Time,Description,Quantity,Proceeds,Value,Realized P/L,Code\nCorporate Actions,Data,Stocks,USD,2024-06-10,\"2024-06-07, 20:25:00\",\"NVDA(US67066G1040) Split 10 for 1 (NVDA, NVIDIA CORP, US67066G1040)\",90,0,0,0,\nDividends,Header,Currency,Date,Description,Amount\nDividends,Data,USD,2024-06-28,NVDA(US67066G1040) Cash Dividend USD 0.01 per Share (Ordinary Dividend),1\nDividends,Data,Total,,,1\nWithholding Tax,Header,Currency,Date,Description,Amount,Code\nWithholding Tax,Data,USD,2024-06-28,NVDA(US67066G1040) Cash Dividend USD 0.01 per Share - US Tax,-0.15,\nDeposits & Withdrawals,Header,Currency,Settle Date,Description,Amount\nDeposits & Withdrawals,Data,USD,2024-03-01,Electronic Fund Transfer,9000\n",
+  "lines": [
+   "2024-03-01 deposit - - - 9000 0",
+   "2024-03-05 buy NVDA 10 850 8500 1",
+   "2024-05-01 ! - Options are not kept in Investments.",
+   "2024-06-07 split NVDA 90 - 0 0 ratio 10",
+   "2024-06-28 dividend NVDA - - 1 0",
+   "2024-06-28 fee NVDA - - 0.15 0",
+   "2024-07-01 sell NVDA 50 124 6200 1.18"
+  ]
+ },
+ {
+  "name": "a plain sheet with decimal commas and the day first",
+  "dayFirst": true,
+  "broker": "other",
+  "text": "Date;Type;Ticker;Shares;Price;Fees;Amount\n05/03/2024;Buy;VWCE;12,5;110,40;1,00;1.381,00\n13/03/2024;Dividend;VWCE;;;;8,20\n03/04/2024;Shuffle;VWCE;1;1;;1\n",
+  "lines": [
+   "2024-03-05 buy VWCE 12.5 110.4 1380 1",
+   "2024-03-13 dividend VWCE - - 8.2 0",
+   "2024-04-03 ! VWCE Investments has no place for this kind of entry."
+  ]
+ },
+ {
+  "name": "a reinvestment without its cash row is a reinvested dividend",
+  "dayFirst": false,
+  "broker": "other",
+  "text": "Date,Transaction Type,Symbol,Name,Shares,Price,Amount\n2026-03-31,Reinvestment,FUND500,Plan 500 fund,2,45,90\n",
+  "lines": [
+   "2026-03-31 reinvest FUND500 2 45 90 0"
+  ]
+ }
+]

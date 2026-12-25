@@ -15,6 +15,7 @@ use crate::manifest::read_state;
 use crate::model::SecretKind;
 use crate::model::SecurityEvent;
 use crate::model::ids::new_id;
+use crate::vault::VaultPaths;
 use crate::{Progress, Result, Store, StoreError};
 
 /// Copy buffer size.
@@ -617,6 +618,24 @@ impl Store {
             Err(e) => Err(e),
         }
     }
+}
+
+/// The snapshots inside a vault directory whose database cannot be opened, newest first. (Snapshots in a folder the
+/// person chose are not known without the database; that file can be picked by hand.)
+pub fn list_unopened(vault_dir: &Path) -> Result<Vec<SnapshotInfo>> {
+    let mut out = list_dir(&VaultPaths::new(vault_dir).snapshots(), "local")?;
+    out.sort_by_key(|s| std::cmp::Reverse(s.at));
+    Ok(out)
+}
+
+/// Path of a snapshot listed by [`list_unopened`].
+pub fn path_unopened(vault_dir: &Path, id: &str) -> Result<PathBuf> {
+    if !list_unopened(vault_dir)?.iter().any(|s| s.id == id) {
+        return Err(StoreError::NotFound("snapshot"));
+    }
+    Ok(VaultPaths::new(vault_dir)
+        .snapshots()
+        .join(format!("{id}.empsnap")))
 }
 
 /// The `.empsnap` files directly in `dir` (none when it does not exist).

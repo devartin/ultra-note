@@ -25,7 +25,7 @@ export interface ReconcileCompare {
   ok: boolean;
   /** The cleared figure as the field reads it: an amount owed for debts, the balance otherwise. */
   clearedShown: number;
-  /** Where to look when it does not match, or null. */
+  /** Which way it is off, or null. */
   hint: string | null;
 }
 
@@ -38,7 +38,27 @@ export function reconcileCompare(isDebt: boolean, typed: string | null, cleared:
   if (entered && !ok) {
     // For a debt, a lower ledger value means more owed.
     const side = isDebt ? (diff < 0 ? "statement shows more owed" : "statement shows less owed") : diff > 0 ? "statement is higher" : "statement is lower";
-    hint = `${side}: look for a missing, uncleared or duplicate transaction`;
+    hint = side;
   }
   return { entered, statement, diff, ok, clearedShown: isDebt ? 0 - cleared : cleared, hint };
+}
+
+/** A row the bank may have processed by the statement date but that is not marked cleared yet. */
+export interface UnclearedRow {
+  id: string;
+  date: string;
+  amount: number;
+  cleared: string;
+}
+
+/**
+ * The rows to look through when the statement and the cleared balance differ: not cleared, dated by the statement date,
+ * newest first. `match` is the one row, or all of them together, that explains the difference to the cent.
+ */
+export function unclearedFor(rows: readonly UnclearedRow[], asOf: string, diff: number): { list: string[]; match: "all" | string | null } {
+  const open = rows.filter((r) => r.cleared === "uncleared" && r.date <= asOf);
+  const cents = (n: number) => Math.round(n * 100);
+  const one = open.filter((r) => cents(r.amount) === cents(diff));
+  const all = open.length > 1 && cents(open.reduce((a, r) => a + r.amount, 0)) === cents(diff);
+  return { list: open.map((r) => r.id), match: all ? "all" : one.length === 1 ? one[0].id : null };
 }

@@ -3,6 +3,7 @@
  * every entry carries its signature, description and an example. Argument docs are derived from the signature
  * ("[x]" = optional, "…" = repeatable).
  */
+import { MORE } from './moreFunctions';
 import type { Rect } from '@/backend/types';
 import { colName, MAX_COLS, MAX_ROWS, quoteSheet } from './addr';
 import { formatValue } from './numfmt';
@@ -28,6 +29,9 @@ import {
 } from './values';
 
 export interface FnCtx {
+  /** Place of a sheet (by id or name) among the others, −1 without one. */
+  sheetPosition?: (idOrName: string) => number;
+  formulaAt?: (sheetId: string, r: number, c: number) => string | null;
   /** Calling cell (0-based). */
   row: number;
   col: number;
@@ -1081,6 +1085,9 @@ def('Dynamic arrays', 'FILTER(array, include, [if_empty])', 'The rows of a range
   }
   return ERR.value;
 });
+// (Worked out by the engine itself, which knows the names: `Calc.evalLet`.)
+def('Logical', 'LET(name1, value1, calculation)', 'Gives names to values inside a formula.', '=LET(x, 5, x * x)', () => ERR.value, { min: 3, max: 255 });
+
 def('Dynamic arrays', 'SORT(array, [sort_index], [sort_order], [by_col])', 'Sorts the rows of a range (1 ascending, −1 descending).', '=SORT(A2:B20, 2, -1)', (a) => {
   const arr = toArr(a[0]);
   const idx = num(a[1], 1);
@@ -1819,6 +1826,8 @@ def('Information', 'ERROR.TYPE(error_val)', 'A number for an error type.', '=ERR
   return i < 0 ? ERR.na : i + 1;
 });
 
+for (const [category, signature, description, example, fn, opts] of MORE) def(category, signature, description, example, fn, opts);
+
 // ───────────────────────────────────────────────────────────────────────────── lifting
 
 /** Cells a lifted call may return (Rust `MAX_SPILL_CELLS`). */
@@ -1843,7 +1852,9 @@ const ARG_KINDS: Record<string, string> = {
   'SUMIF': 'RVR', 'SUMIFS': 'RRV@1', 'SUMPRODUCT': 'R', 'SUMSQ': 'R', 'TAKE': 'R', 'TEXTJOIN': 'VVR',
   'TEXTSPLIT': 'R', 'TRANSPOSE': 'R', 'TYPE': 'R', 'UNIQUE': 'R', 'VAR': 'R', 'VAR.P': 'R', 'VAR.S': 'R',
   'VLOOKUP': 'VRVV', 'VSTACK': 'R', 'WORKDAY': 'VVR', 'XIRR': 'RRV', 'XLOOKUP': 'VRRRVV', 'XMATCH': 'VRVV',
-  'XNPV': 'VRR', 'XOR': 'R'
+  'XNPV': 'VRR', 'XOR': 'R',
+  // moreFunctions.ts
+  'STDEVP': 'R', 'VARP': 'R', 'PERCENTRANK': 'RV', 'PERCENTRANK.INC': 'RV', 'FREQUENCY': 'R', 'TRIMMEAN': 'RV', 'HARMEAN': 'R', 'SKEW': 'R', 'DEVSQ': 'R', 'AVEDEV': 'R', 'COUNTUNIQUE': 'R', 'JOIN': 'VR', 'TOCOL': 'RV', 'TOROW': 'RV', 'WRAPROWS': 'RV', 'WRAPCOLS': 'RV', 'EXPAND': 'RV', 'MMULT': 'R', 'SHEET': 'R', 'FORMULATEXT': 'R',
 };
 
 /** Argument `i`'s kind (`V` a value, `R` passed as is) in a kinds string from `ARG_KINDS` (`''` means all values). */

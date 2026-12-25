@@ -13,14 +13,14 @@
  * and is shown whole: the frozen panes are clipped at the headings, not at the frozen line, so such a chart reaches
  * over the cells that scroll under it. Charts in the scrolling part pass under the frozen rows and columns.
  */
-import { ChevronDown, Ellipsis, Funnel, Pencil, Trash2 } from 'lucide-react';
+import { ChevronDown, Funnel, Pencil, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { api } from '@/backend';
 import type { Rect, SheetChart, SheetChartData } from '@/backend/types';
 import { isMac } from '@/lib/platform';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/ui/ContextMenu';
 import { IconButton } from '@/ui/IconButton';
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu';
+import { MenuItem, MenuSeparator } from '@/ui/Menu';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/Popover';
 import { colName } from '../engine/addr';
 import { useGridSelector, type GridController } from '../GridController';
@@ -270,7 +270,6 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
     const p = paneOf(c.anchor.r0, c.anchor.c0, fr, fc);
     byPane.set(p, [...(byPane.get(p) ?? []), c]);
   }
-  const filterPane = filter ? paneOf(filter.rect.r0, filter.rect.c0, fr, fc) : null;
   const filterCols = filter ? Array.from({ length: Math.min(filter.rect.c1 - filter.rect.c0 + 1, MAX_FILTER_KEYS) }, (_, i) => filter.rect.c0 + i) : [];
 
   return (
@@ -285,8 +284,10 @@ export default function SheetObjects({ ctrl, scrollRef }: SheetObjectsProps) {
           }}
         >
           <div className="emp-obj-inner">
-            {filter && filterPane === p
+            {filter
               ? filterCols.map((c) => {
+                  // Each column's key is where the column is: a table can start in the frozen part and go on beside it.
+                  if (paneOf(filter.rect.r0, c, fr, fc) !== p) return null;
                   const fc2 = filter.cols.find((x) => x.col === c);
                   const heading = headingOf(ctrl, filter.rect.r0, c);
                   return (
@@ -548,14 +549,6 @@ function ChartBox({ ctrl, chart, selected, editing, boxRef, onDragStart, onDragM
                 ))}
                 <div className="emp-chart-tools">
                   <IconButton size="xs" variant="secondary" icon={Pencil} label="Edit chart" onClick={() => ctrl.selectChart(chart.id, { edit: !editing })} />
-                  <Menu>
-                    <MenuTrigger asChild>
-                      <IconButton size="xs" variant="secondary" icon={Ellipsis} label="Chart options" />
-                    </MenuTrigger>
-                    <MenuContent align="end" width={200}>
-                      {menuItems(MenuItem, MenuSeparator)}
-                    </MenuContent>
-                  </Menu>
                 </div>
               </>
             ) : null}

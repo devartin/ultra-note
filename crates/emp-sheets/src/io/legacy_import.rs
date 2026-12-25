@@ -3,25 +3,28 @@
 //!
 //! Hardening (§9.16): calamine builds a dense grid per sheet (and for `.xls`, every sheet as soon as the file is
 //! opened), so the dense area is measured before calamine runs and refused above `max_cells` (`.xls`: at most
-//! [`XLS_MAX_DENSE`]). `.ods` is a zip and goes through [`prescan_zip`]; its `content.xml` is scanned for repeated
-//! rows and columns. `.xls` goes through [`biff::scan`], which also recovers number formats and re-renders the 3D
-//! (cross-sheet) references calamine decodes wrongly.
+//! [`XLS_MAX_DENSE`], which calamine is told as well). `.ods` is a zip and goes through [`prescan_zip`]; its
+//! `content.xml` is scanned for repeated rows and columns. `.xls` goes through [`biff::scan`], which also recovers
+//! number formats and finds the cross-sheet references calamine cannot resolve (other workbooks, several sheets).
 //!
 //! Dates: `.xls` cells keep their own number formats; `.ods` dates, times and durations get a date/time format by
 //! the kind of value.
 
 use super::biff::{self, BiffScan, Tok3d};
 use super::xlsx_import::{ImportResult, cap_warnings};
-use super::{ImportOptions, prescan_zip, read_entry};
+use super::{
+    ImportOptions, MAX_SHARED_FORMULA_BYTES, damaged_file, error_kind, prescan_zip, read_entry,
+    shared_formulas_too_large,
+};
 use crate::address::{col_to_letters, quote_sheet_name, sanitize_sheet_name};
 use crate::functions::is_supported;
 use crate::host::Host;
 use crate::limits::{MAX_COLS, MAX_ROWS};
-use crate::value::{ErrorKind, Value};
+use crate::value::Value;
 use crate::workbook::sheet::{Cell, CellInput};
 use crate::workbook::style::CellStyle;
 use crate::workbook::{SheetError, Workbook};
-use calamine::{Data, Ods, Reader, Xls};
+use calamine::{Data, Ods, Reader, Xls, XlsOptions};
 use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -118,59 +121,9 @@ fn data_value(d: &Data) -> (Value, Option<&'static str>) {
             Some(v) => (Value::Number(v), Some("[h]:mm:ss")),
             None => (Value::text(s), None),
         },
-        Data::Error(e) => (
-            Value::Error(match e {
-                calamine::CellErrorType::Div0 => ErrorKind::Div0,
-                calamine::CellErrorType::NA => ErrorKind::NA,
-                calamine::CellErrorType::Name => ErrorKind::Name,
-                calamine::CellErrorType::Null => ErrorKind::Null,
-                calamine::CellErrorType::Num => ErrorKind::Num,
-                calamine::CellErrorType::Ref => ErrorKind::Ref,
-                calamine::CellErrorType::Value => ErrorKind::Value,
-                calamine::CellErrorType::GettingData => ErrorKind::Fetch,
-            }),
-            None,
-        ),
+        Data::Error(e) => (Value::Error(error_kind(e)), None),
         Data::Empty => (Value::Empty, None),
     }
-}
-
-/// How calamine 0.38 renders a 3D token (its `PtgRef3d` decoder shifts the column field and reads the relative
-/// flags from the column bits; its `PtgArea3d` decoder indexes sheets by XTI number and keeps the flag bits in the
-/// columns). Used to find the token in calamine's formula text.
-fn calamine_3d(tok: &Tok3d, scan: &BiffScan, names: &[String]) -> String {
-    let mut f = String::new();
-    match *tok {
-        Tok3d::Ref { ixti, row, col } => {
-            let sh = scan
-                .xtis
-                .get(usize::from(ixti))
-                .and_then(|x| usize::try_from(x.first).ok())
-                .and_then(|i| names.get(i))
-                .map_or("#REF", String::as_str);
-            f.push_str(sh);
-            f.push('!');
-            if col & 2 != 0 {
-                f.push('$');
-            }
-            f.push_str(&col_to_letters(u32::from(col << 2)));
-            if col & 1 != 0 {
-                f.push('$');
-            }
-            f.push_str(&(u32::from(row) + 1).to_string());
-        }
-        Tok3d::Area { ixti, rows, cols } => {
-            let sh = names.get(usize::from(ixti)).map_or("#REF", String::as_str);
-            f.push_str(&format!(
-                "{sh}!${}${}:${}${}",
-                col_to_letters(u32::from(cols.0)),
-                u32::from(rows.0) + 1,
-                col_to_letters(u32::from(cols.1)),
-                u32::from(rows.1) + 1
-            ));
-        }
-    }
-    f
 }
 
 /// One cell of a `ColRelU` reference: `$` marks the absolute parts.
@@ -184,9 +137,19 @@ fn cell_ref(row: u16, col: u16) -> String {
     )
 }
 
-/// The correct text of a 3D token, or `None` when it points outside this workbook, across several sheets or at a
-/// sheet that was not imported (the formula then keeps its result).
-fn correct_3d(tok: &Tok3d, scan: &BiffScan, final_names: &[Option<String>]) -> Option<String> {
+/// The cells a 3D token names, without its sheet: `$B$2`, `B2:B$3`.
+fn cells_3d(tok: &Tok3d) -> String {
+    match *tok {
+        Tok3d::Ref { row, col, .. } => cell_ref(row, col),
+        Tok3d::Area { rows, cols, .. } => {
+            format!("{}:{}", cell_ref(rows.0, cols.0), cell_ref(rows.1, cols.1))
+        }
+    }
+}
+
+/// The sheet (`BoundSheet8` index) a 3D token points at, or `None` when it points outside this workbook, across
+/// several sheets or at a deleted sheet.
+fn sheet_3d(tok: &Tok3d, scan: &BiffScan) -> Option<usize> {
     let ixti = match tok {
         Tok3d::Ref { ixti, .. } | Tok3d::Area { ixti, .. } => *ixti,
     };
@@ -197,21 +160,12 @@ fn correct_3d(tok: &Tok3d, scan: &BiffScan, final_names: &[Option<String>]) -> O
     if xti.first != xti.last {
         return None;
     }
-    let name = final_names
-        .get(usize::try_from(xti.first).ok()?)?
-        .as_ref()?;
-    let sheet = quote_sheet_name(name);
-    Some(match *tok {
-        Tok3d::Ref { row, col, .. } => format!("{sheet}!{}", cell_ref(row, col)),
-        Tok3d::Area { rows, cols, .. } => format!(
-            "{sheet}!{}:{}",
-            cell_ref(rows.0, cols.0),
-            cell_ref(rows.1, cols.1)
-        ),
-    })
+    usize::try_from(xti.first).ok()
 }
 
-/// Rewrites the 3D references of a formula calamine decoded. `None` keeps the cell's cached result instead.
+/// Points the 3D references of a formula calamine decoded at the names the sheets got here. `None` keeps the cell's
+/// cached result instead: a reference leaves the workbook, spans several sheets (calamine shows both as references to
+/// one sheet of this workbook) or names a sheet that was not imported.
 fn fix_3d(
     formula: &str,
     f3d: &biff::Formula3d,
@@ -219,6 +173,9 @@ fn fix_3d(
     names: &[String],
     final_names: &[Option<String>],
 ) -> Option<String> {
+    if f3d.keep_result {
+        return None;
+    }
     if !f3d.complete {
         // A token the scanner does not know: later 3D references can't be checked.
         return (!formula.contains('!')).then(|| formula.to_string());
@@ -226,12 +183,21 @@ fn fix_3d(
     let mut out = String::with_capacity(formula.len() + 16);
     let mut rest = formula;
     for tok in &f3d.toks {
-        let wrong = calamine_3d(tok, scan, names);
-        let right = correct_3d(tok, scan, final_names)?;
-        let at = rest.find(&wrong)?;
+        let sheet = sheet_3d(tok, scan)?;
+        let (theirs, ours) = (names.get(sheet)?, final_names.get(sheet)?.as_ref()?);
+        let cells = cells_3d(tok);
+        // calamine quotes a sheet name when Excel would.
+        let quoted = format!("'{}'!{cells}", theirs.replace('\'', "''"));
+        let plain = format!("{theirs}!{cells}");
+        let (at, len) = [quoted, plain]
+            .iter()
+            .filter_map(|t| rest.find(t.as_str()).map(|at| (at, t.len())))
+            .min()?;
         out.push_str(&rest[..at]);
-        out.push_str(&right);
-        rest = &rest[at + wrong.len()..];
+        out.push_str(&quote_sheet_name(ours));
+        out.push('!');
+        out.push_str(&cells);
+        rest = &rest[at + len..];
     }
     out.push_str(rest);
     Some(out)
@@ -315,7 +281,7 @@ pub fn import_legacy(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         import_inner(bytes, format, host, opts)
     }))
-    .unwrap_or_else(|_| Err(SheetError::Internal("spreadsheet import panicked".into())))
+    .unwrap_or_else(|_| Err(damaged_file()))
 }
 
 /// One sheet as calamine read it: name, hidden, values, formulas, and for `.xls` its `BoundSheet8` index.
@@ -361,8 +327,18 @@ fn read_sheets(
             if dense > cap {
                 return Err(too_large(dense, cap));
             }
+            let shared = scan
+                .sheets
+                .iter()
+                .fold(0u64, |a, s| a.saturating_add(s.shared_bytes));
+            if shared > MAX_SHARED_FORMULA_BYTES as u64 {
+                return Err(shared_formulas_too_large());
+            }
             opts.check_cancel()?;
-            let mut xl: Xls<_> = Xls::new(Cursor::new(bytes)).map_err(|e| err(&e))?;
+            let mut options = XlsOptions::default();
+            options.max_cells = usize::try_from(cap).unwrap_or(usize::MAX);
+            let mut xl: Xls<_> =
+                Xls::new_with_options(Cursor::new(bytes), options).map_err(|e| err(&e))?;
             let all: Vec<(String, bool, bool)> = xl
                 .sheets_metadata()
                 .iter()
@@ -522,9 +498,9 @@ fn import_inner(
             cells.push((r, c, Cell::literal(v, style)));
         }
         if let Some(fs) = &raw.formulas {
-            // Formulas with 3D references, re-rendered from the file's own tokens.
+            // Formulas with 3D references, checked against the file's own tokens.
             let fixes: std::collections::HashMap<(u32, u32), &biff::Formula3d> = bsheet
-                .map(|b| b.formulas_3d.iter().map(|(k, f)| (*k, f)).collect())
+                .map(|b| b.formulas_3d.iter().map(|(k, f)| (*k, &**f)).collect())
                 .unwrap_or_default();
             let biff8 = book.biff.as_ref().is_some_and(|(s, _)| s.biff8);
             for (r, c, f) in fs.used_cells() {

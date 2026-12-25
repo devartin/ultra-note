@@ -2,7 +2,7 @@
   "id": "portfolio",
   "version": "1.0.0",
   "title": "Investments",
-  "tagline": "Holdings and allocation across accounts.",
+  "tagline": "What you own and how it is doing.",
   "icon": "candlestick-chart",
   "color": "ocean",
   "category": "investing",
@@ -927,22 +927,19 @@
             "name": "Price",
             "type": "money",
             "role": "inv.price",
-            "currency": "USD",
             "decimals": 4
           },
           {
             "key": "amount",
             "name": "Amount",
             "type": "money",
-            "role": "inv.amount",
-            "currency": "USD"
+            "role": "inv.amount"
           },
           {
             "key": "fees",
             "name": "Fees",
             "type": "money",
-            "role": "inv.fees",
-            "currency": "USD"
+            "role": "inv.fees"
           }
         ],
         "views": [
@@ -1387,15 +1384,13 @@
             "key": "alert_above",
             "name": "Alert above",
             "type": "money",
-            "role": "watch.alert_above",
-            "currency": "USD"
+            "role": "watch.alert_above"
           },
           {
             "key": "alert_below",
             "name": "Alert below",
             "type": "money",
-            "role": "watch.alert_below",
-            "currency": "USD"
+            "role": "watch.alert_below"
           },
           {
             "key": "alert_pct",
@@ -1463,8 +1458,7 @@
             "key": "amount",
             "name": "Amount",
             "type": "money",
-            "role": "div.amount",
-            "currency": "USD"
+            "role": "div.amount"
           },
           {
             "key": "kind",

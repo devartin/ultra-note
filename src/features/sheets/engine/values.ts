@@ -138,7 +138,8 @@ export function parseNumberText(raw: string): { n: number; kind?: 'currency' | '
   if (!Number.isFinite(n0)) return null;
   const dot = s.indexOf('.');
   const decimals = dot < 0 || /e/i.test(s) ? 0 : s.length - dot - 1;
-  let n = pct ? n0 / 100 : n0;
+  // "5.45%" is the number nearest to 0.0545 (dividing by 100 can miss it by a hair).
+  let n = pct ? (/e/i.test(s) ? n0 / 100 : Number(`${s.replace(/,/g, '')}e-2`)) : n0;
   if (neg) n = -n;
   return { n, kind: kind ?? (grouped ? 'number' : undefined), symbol, decimals, grouped };
 }
@@ -232,6 +233,57 @@ export function msToSerial(ms: number, tzOffsetMin = 0): number {
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
+/** How typed dates are read (Rust `DateRules`). */
+export interface DateRules {
+  /** `3/4/2026` is 3 April (the date setting); otherwise March 4. */
+  dayFirst: boolean;
+  /** This year, for text a person types: "Jan 5" is a date in it, "Nov 2026" is the first of that month, and
+   *  "26/11/2026" is read in the only order that makes a date. */
+  thisYear?: number;
+}
+
+/** Is this a day of the calendar (no 30 February)? */
+const isDay = (y: number, m: number, d: number): boolean => m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+/** A typed date by `rules`, with the number format of the way it was written. */
+export function parseDateWith(raw: string, rules: DateRules): { n: number; fmt: string } | null {
+  const s = raw.trim();
+  const day = (y: number, mo: number, d: number): number | null => (isDay(y, mo, d) ? dateToSerial(y, mo, d) : null);
+  const year = (t: string) => (t.length === 2 ? (Number(t) < 30 ? 2000 : 1900) + Number(t) : Number(t));
+  let m = /^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})(?:\s+(\d.*))?$/.exec(s);
+  if (m) {
+    const time = m[5] ? parseDateText(m[5]) : 0;
+    if (time === null || time >= 1) return null;
+    const read = (dayFirst: boolean) => {
+      const n = dayFirst ? day(year(m![4]), +m![3], +m![1]) : day(year(m![4]), +m![1], +m![3]);
+      const date = m![2] === '-' ? 'yyyy-mm-dd' : dayFirst ? 'd/m/yyyy' : 'm/d/yyyy';
+      return n === null ? null : { n: n + time, fmt: m![5] ? `${date} h:mm` : date };
+    };
+    return read(rules.dayFirst) ?? (rules.thisYear === undefined ? null : read(!rules.dayFirst));
+  }
+  if (rules.thisYear !== undefined) {
+    const month = (t: string) => {
+      const l = t.toLowerCase().replace(/\.$/, '');
+      return l === 'sept' ? 9 : MONTH_NAMES.findIndex((x) => x === l || x.slice(0, 3) === l) + 1;
+    };
+    m = /^([A-Za-z]{3,9}\.?),?\s+(\d{1,2}|\d{4})$/.exec(s);
+    if (m && month(m[1])) {
+      const long = m[2].length === 4;
+      const n = long ? day(+m[2], month(m[1]), 1) : day(rules.thisYear, month(m[1]), +m[2]);
+      return n === null ? null : { n, fmt: long ? 'mmm yyyy' : 'mmm d' };
+    }
+    m = /^(\d{1,2})\s+([A-Za-z]{3,9}\.?)$/.exec(s);
+    if (m && month(m[2])) {
+      const n = day(rules.thisYear, month(m[2]), +m[1]);
+      return n === null ? null : { n, fmt: 'd mmm' };
+    }
+  }
+  const n = parseDateText(s);
+  return n === null ? null : { n, fmt: '' };
+}
+
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
 /** ISO dates ("2026-01-31"), "31 Jan 2026", "Jan 31, 2026" and "1/31/2026" → serial. */
 export function parseDateText(raw: string): number | null {
   const s = raw.trim();
@@ -240,7 +292,7 @@ export function parseDateText(raw: string): number | null {
     const y = +m[1];
     const mo = +m[2];
     const d = +m[3];
-    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    if (!isDay(y, mo, d)) return null;
     let serial = dateToSerial(y, mo, d);
     if (m[4]) serial += (+m[4] * 3600 + +m[5] * 60 + (m[6] ? +m[6] : 0)) / 86400;
     return serial;
@@ -249,7 +301,7 @@ export function parseDateText(raw: string): number | null {
   if (m) {
     const mo = +m[1];
     const d = +m[2];
-    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    if (!isDay(+m[3], mo, d)) return null;
     return dateToSerial(+m[3], mo, d);
   }
   m = /^(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4})$/.exec(s);

@@ -211,7 +211,7 @@ export async function importFile(s, u, file, account, expectRows) {
   await u.waitText('Review transactions', 10000);
   await sleep(600);
   await press(s, 'Continue', { within: '[role=dialog]', ms: 15000 });
-  await u.waitText('Rules & profile', 10000);
+  await u.waitText('Finish up', 10000);
   await sleep(600);
   await press(s, 'Import', { within: '[role=dialog]', selector: 'button', ms: 15000 });
   await u.waitText('Imported', 30000);
@@ -441,7 +441,10 @@ export default async function run({ shots }) {
         if (Math.abs(left - (Number(bm.leftBudget) - Number(bm.leftSpent))) > 0.005) problems.push(`budget: left ${bm.leftToSpend} ≠ ${bm.leftBudget} − ${bm.leftSpent}`);
         for (const v of [bm.income, bm.leftBudget, bm.leftSpent]) if (!hero.includes(whole(v))) problems.push(`budget: the headline's part ${whole(v)} is missing from "${hero}"`);
         const shown = `$${Math.abs(left).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-        if (!hero.includes(shown)) problems.push(`budget: Left to spend ${shown} missing from "${hero}"`);
+        // Without any income in a category yet there is nothing to have left of: a dash and what to do, not a sum.
+        const ov = await inv('finance_overview', { instanceId: money, month });
+        const paid = Number(bm.income) > 0 || Number(ov.income3m?.amount) > 0;
+        if (paid ? !hero.includes(shown) : !/Add a paycheck to see what you can spend/.test(hero)) problems.push(`budget: Left to spend ${paid ? shown : 'without income'} missing from "${hero}"`);
         if (/Assigned to spending categories/.test(hero)) problems.push('budget: the old caption contradicts the figure');
       }
       await u.shot('budget');

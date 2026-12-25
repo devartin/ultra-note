@@ -116,7 +116,7 @@ export function JobProgress({ state, onCancel, title, doneTitle, className, done
         value={done ? 1 : pct}
         indeterminate={state.phase === "running" && state.total === 0}
         size={4}
-        color={state.phase === "error" ? "var(--loss)" : done ? "var(--gain)" : undefined}
+        color={state.phase === "error" ? "var(--late)" : undefined}
         aria-label={heading ?? "Progress"}
       />
     </div>

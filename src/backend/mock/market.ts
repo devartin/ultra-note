@@ -6,6 +6,7 @@
  *
  * Pure module: no ctx; callers pass `now` (the mock clock).
  */
+import { marketClose, marketHoliday } from './marketDays';
 import type { Bars, InstrumentType, MarketState, MarketSearchResult, Quote, SymbolKey } from '../types';
 import { createRng, hashString } from './rng';
 
@@ -30,31 +31,36 @@ export interface Instrument {
   expenseRatio?: number;
   /** Annual dividend yield (paid quarterly). */
   divYield?: number;
+  /**
+   * Prices the path passes through on other days (oldest first), so a chart over years looks like one: a free walk
+   * rescaled to one day put Bitcoin at $1.8 million. `start` on REF_DAY is always the last one.
+   */
+  anchors?: [day: string, price: number][];
   /** One-line description for the symbol page. */
   about: string;
 }
 
 export const INSTRUMENTS: Instrument[] = [
-  { key: 'EMPX:XNAS', ticker: 'EMPX', name: 'Empyrean Systems', exchange: 'NASDAQ', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Software', start: 182, mu: 0.19, sigma: 0.31, divYield: 0.004, about: 'Workflow and data-platform software for mid-market companies.' },
-  { key: 'NOVA:XNAS', ticker: 'NOVA', name: 'Nova Diagnostics', exchange: 'NASDAQ', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Healthcare', start: 64, mu: 0.07, sigma: 0.27, about: 'Point-of-care diagnostic devices and the lab software around them.' },
+  { key: 'EMPX:XNAS', ticker: 'EMPX', name: 'Empyrean Systems', exchange: 'NASDAQ', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Software', start: 182, mu: 0.19, sigma: 0.31, divYield: 0.004, anchors: [['2019-01-02', 48], ['2022-01-03', 118], ['2023-01-03', 86], ['2024-01-02', 121], ['2025-01-02', 158]], about: 'Workflow and data-platform software for mid-market companies.' },
+  { key: 'NOVA:XNAS', ticker: 'NOVA', name: 'Nova Diagnostics', exchange: 'NASDAQ', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Healthcare', start: 64, mu: 0.07, sigma: 0.27, anchors: [['2019-01-02', 38], ['2022-01-03', 62], ['2023-01-03', 51], ['2024-01-02', 56], ['2025-01-02', 60]], about: 'Point-of-care diagnostic devices and the lab software around them.' },
   { key: 'ORBT:XNYS', ticker: 'ORBT', name: 'Orbit Payments', exchange: 'NYSE', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Fintech', start: 118, mu: 0.12, sigma: 0.29, divYield: 0.009, about: 'Card acquiring, payouts and treasury tools for online merchants.' },
   { key: 'KITE:XNAS', ticker: 'KITE', name: 'Kite Robotics', exchange: 'NASDAQ', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Industrials', start: 41, mu: 0.1, sigma: 0.42, about: 'Autonomous warehouse robots and fleet orchestration.' },
   { key: 'LUMA:XNYS', ticker: 'LUMA', name: 'Luma Energy', exchange: 'NYSE', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Utilities', start: 27, mu: 0.05, sigma: 0.19, divYield: 0.034, about: 'Regulated utility building out grid-scale solar and storage.' },
   { key: 'VOLT:XNAS', ticker: 'VOLT', name: 'Volt Mobility', exchange: 'NASDAQ', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Automotive', start: 236, mu: 0.14, sigma: 0.48, about: 'Electric delivery vans and the charging network behind them.' },
-  { key: 'BRIX:XNYS', ticker: 'BRIX', name: 'Brix Realty Trust', exchange: 'NYSE', type: 'equity', currency: 'USD', assetClass: 'REIT', sector: 'Real estate', start: 52, mu: 0.04, sigma: 0.21, divYield: 0.046, about: 'Diversified REIT owning apartments and logistics warehouses.' },
+  { key: 'BRIX:XNYS', ticker: 'BRIX', name: 'Brix Realty Trust', exchange: 'NYSE', type: 'equity', currency: 'USD', assetClass: 'REIT', sector: 'Real estate', start: 52, mu: 0.04, sigma: 0.21, divYield: 0.046, anchors: [['2019-01-02', 44], ['2020-03-23', 30], ['2022-01-03', 58], ['2023-01-03', 43], ['2024-01-02', 46], ['2025-01-02', 49]], about: 'Diversified REIT owning apartments and logistics warehouses.' },
   { key: 'ZENO:XNAS', ticker: 'ZENO', name: 'Zeno Biotech', exchange: 'NASDAQ', type: 'equity', currency: 'USD', assetClass: 'US equity', sector: 'Biotech', start: 15, mu: -0.02, sigma: 0.55, about: 'Clinical-stage biotech developing gene therapies for rare diseases.' },
-  { key: 'AXIS:ARCX', ticker: 'AXIS', name: 'Axis Total US Market ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'US equity', start: 288, mu: 0.1, sigma: 0.16, expenseRatio: 0.0003, divYield: 0.013, about: 'Tracks the whole US stock market: large, mid and small caps.' },
-  { key: 'TERRA:ARCX', ticker: 'TERRA', name: 'Terra Developed Markets ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'Intl developed', start: 61, mu: 0.06, sigma: 0.15, expenseRatio: 0.0006, divYield: 0.029, about: 'Large and mid caps across Europe, Japan, Australia and Canada.' },
-  { key: 'MERI:ARCX', ticker: 'MERI', name: 'Meridian Emerging Markets ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'Emerging', start: 47, mu: 0.04, sigma: 0.19, expenseRatio: 0.0008, divYield: 0.031, about: 'Broad emerging-markets equity across 24 countries.' },
-  { key: 'LEDG:ARCX', ticker: 'LEDG', name: 'Ledger Aggregate Bond ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'Bonds', start: 76, mu: 0.012, sigma: 0.055, expenseRatio: 0.0004, divYield: 0.036, about: 'Investment-grade US bonds: Treasuries, agencies and corporates.' },
+  { key: 'AXIS:ARCX', ticker: 'AXIS', name: 'Axis Total US Market ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'US equity', start: 288, mu: 0.1, sigma: 0.16, expenseRatio: 0.0003, divYield: 0.013, anchors: [['2019-01-02', 128], ['2020-02-18', 172], ['2020-03-23', 122], ['2022-01-03', 242], ['2022-10-12', 182], ['2023-01-03', 190], ['2024-01-02', 215], ['2025-01-02', 255]], about: 'Tracks the whole US stock market: large, mid and small caps.' },
+  { key: 'TERRA:ARCX', ticker: 'TERRA', name: 'Terra Developed Markets ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'Intl developed', start: 61, mu: 0.06, sigma: 0.15, expenseRatio: 0.0006, divYield: 0.029, anchors: [['2019-01-02', 40], ['2020-03-23', 32], ['2022-01-03', 52], ['2023-01-03', 48], ['2024-01-02', 52], ['2025-01-02', 57]], about: 'Large and mid caps across Europe, Japan, Australia and Canada.' },
+  { key: 'MERI:ARCX', ticker: 'MERI', name: 'Meridian Emerging Markets ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'Emerging', start: 47, mu: 0.04, sigma: 0.19, expenseRatio: 0.0008, divYield: 0.031, anchors: [['2019-01-02', 38], ['2020-03-23', 31], ['2021-02-16', 52], ['2023-01-03', 40], ['2024-01-02', 41], ['2025-01-02', 44]], about: 'Broad emerging-markets equity across 24 countries.' },
+  { key: 'LEDG:ARCX', ticker: 'LEDG', name: 'Ledger Aggregate Bond ETF', exchange: 'NYSE Arca', type: 'etf', currency: 'USD', assetClass: 'Bonds', start: 76, mu: 0.012, sigma: 0.055, expenseRatio: 0.0004, divYield: 0.036, anchors: [['2019-01-02', 79], ['2020-08-04', 89], ['2022-01-03', 85], ['2023-01-03', 72], ['2024-01-02', 74], ['2025-01-02', 75]], about: 'Investment-grade US bonds: Treasuries, agencies and corporates.' },
   { key: 'SOLR:ARCX', ticker: 'SOLR', name: 'Solar Active Growth Fund', exchange: 'NYSE Arca', type: 'fund', currency: 'USD', assetClass: 'US equity', start: 34, mu: 0.08, sigma: 0.22, expenseRatio: 0.0085, about: 'Actively managed growth fund with a concentrated 40-stock portfolio.' },
-  { key: 'BTC:CRYPTO', ticker: 'BTC', name: 'Bitcoin', exchange: 'Crypto', type: 'crypto', currency: 'USD', assetClass: 'Crypto', start: 88000, mu: 0.22, sigma: 0.52, about: 'The first decentralised digital currency. Trades around the clock.' },
-  { key: 'ETH:CRYPTO', ticker: 'ETH', name: 'Ether', exchange: 'Crypto', type: 'crypto', currency: 'USD', assetClass: 'Crypto', start: 3100, mu: 0.16, sigma: 0.62, about: 'The native asset of the Ethereum network. Trades around the clock.' },
-  { key: 'EMP500:INDEX', ticker: 'US 500', name: 'US 500 Index', exchange: 'Index', type: 'index', currency: 'USD', assetClass: 'US equity', start: 6100, mu: 0.095, sigma: 0.15, about: 'Fictional benchmark of 500 large US companies, used for comparisons in the demo.' },
-  { key: 'EMPT100:INDEX', ticker: 'US Tech 100', name: 'US Tech 100 Index', exchange: 'Index', type: 'index', currency: 'USD', assetClass: 'US equity', start: 21500, mu: 0.14, sigma: 0.21, about: 'Fictional index of the 100 largest technology companies.' },
-  { key: 'EURUSD:FX', ticker: 'EUR/USD', name: 'Euro / US Dollar', exchange: 'FX', type: 'fx', currency: 'USD', assetClass: 'Cash', start: 1.09, mu: 0.0, sigma: 0.07, about: 'ECB reference rate, daily.' },
-  { key: 'GBPUSD:FX', ticker: 'GBP/USD', name: 'British Pound / US Dollar', exchange: 'FX', type: 'fx', currency: 'USD', assetClass: 'Cash', start: 1.27, mu: 0.0, sigma: 0.075, about: 'ECB reference rate, daily.' },
-  { key: 'USDJPY:FX', ticker: 'USD/JPY', name: 'US Dollar / Japanese Yen', exchange: 'FX', type: 'fx', currency: 'JPY', assetClass: 'Cash', start: 151, mu: 0.0, sigma: 0.08, about: 'ECB reference rate, daily.' },
+  { key: 'BTC:CRYPTO', ticker: 'BTC', name: 'Bitcoin', exchange: 'Crypto', type: 'crypto', currency: 'USD', assetClass: 'Crypto', start: 88000, mu: 0.22, sigma: 0.52, anchors: [['2019-01-02', 3900], ['2020-03-16', 5000], ['2021-04-14', 63000], ['2022-11-21', 15800], ['2023-01-03', 17000], ['2024-01-02', 43000], ['2025-01-02', 94000]], about: 'The first decentralised digital currency. Trades around the clock.' },
+  { key: 'ETH:CRYPTO', ticker: 'ETH', name: 'Ether', exchange: 'Crypto', type: 'crypto', currency: 'USD', assetClass: 'Crypto', start: 3100, mu: 0.16, sigma: 0.62, anchors: [['2019-01-02', 150], ['2020-03-16', 115], ['2021-11-10', 4600], ['2023-01-03', 1200], ['2024-01-02', 2300], ['2025-01-02', 3300]], about: 'The native asset of the Ethereum network. Trades around the clock.' },
+  { key: 'EMP500:INDEX', ticker: 'US 500', name: 'US 500 Index', exchange: 'Index', type: 'index', currency: 'USD', assetClass: 'US equity', start: 6100, mu: 0.095, sigma: 0.15, anchors: [['2019-01-02', 2510], ['2020-02-18', 3370], ['2020-03-23', 2240], ['2022-01-03', 4790], ['2022-10-12', 3580], ['2023-01-03', 3850], ['2024-01-02', 4750], ['2025-01-02', 5900]], about: 'Fictional benchmark of 500 large US companies, used for comparisons in the demo.' },
+  { key: 'EMPT100:INDEX', ticker: 'US Tech 100', name: 'US Tech 100 Index', exchange: 'Index', type: 'index', currency: 'USD', assetClass: 'US equity', start: 21500, mu: 0.14, sigma: 0.21, anchors: [['2019-01-02', 6300], ['2020-03-23', 7000], ['2022-01-03', 16500], ['2023-01-03', 10900], ['2024-01-02', 16500], ['2025-01-02', 21000]], about: 'Fictional index of the 100 largest technology companies.' },
+  { key: 'EURUSD:FX', ticker: 'EUR/USD', name: 'Euro / US Dollar', exchange: 'FX', type: 'fx', currency: 'USD', assetClass: 'Cash', start: 1.09, mu: 0.0, sigma: 0.07, anchors: [['2019-01-02', 1.14], ['2021-01-04', 1.22], ['2022-09-27', 0.96], ['2023-01-03', 1.06], ['2025-01-02', 1.03]], about: 'ECB reference rate, daily.' },
+  { key: 'GBPUSD:FX', ticker: 'GBP/USD', name: 'British Pound / US Dollar', exchange: 'FX', type: 'fx', currency: 'USD', assetClass: 'Cash', start: 1.27, mu: 0.0, sigma: 0.075, anchors: [['2019-01-02', 1.26], ['2021-06-01', 1.41], ['2022-09-27', 1.08], ['2023-01-03', 1.2], ['2025-01-02', 1.24]], about: 'ECB reference rate, daily.' },
+  { key: 'USDJPY:FX', ticker: 'USD/JPY', name: 'US Dollar / Japanese Yen', exchange: 'FX', type: 'fx', currency: 'JPY', assetClass: 'Cash', start: 151, mu: 0.0, sigma: 0.08, anchors: [['2019-01-02', 109], ['2021-01-04', 103], ['2022-10-20', 150], ['2023-01-03', 131], ['2025-01-02', 157]], about: 'ECB reference rate, daily.' },
 ];
 
 const BY_KEY = new Map(INSTRUMENTS.map((i) => [i.key, i] as const));
@@ -92,8 +98,17 @@ interface Series {
   v: number[];
   /** Unscaled, unrounded path (open, high, low, close per bar), kept so extensions continue the exact same walk. */
   raw: { o: number; h: number; l: number; c: number }[];
-  /** Factor that puts the REF_DAY close at `Instrument.start` (fixed when the series is first built). */
-  scale: number;
+  /** ln(anchor price ÷ walk) on each anchor's bar, the last one REF_DAY's (fixed when the series is first built). */
+  bend: { n: number; ln: number }[];
+}
+
+/** Factor that puts bar `n` on its instrument's price level: straight between two anchors, flat outside them. */
+function levelAt(bend: Series['bend'], n: number): number {
+  const k = bend.findIndex((b) => b.n >= n);
+  if (k < 0) return Math.exp(bend[bend.length - 1]?.ln ?? 0);
+  if (k === 0) return Math.exp(bend[0].ln);
+  const [a, b] = [bend[k - 1], bend[k]];
+  return Math.exp(a.ln + ((b.ln - a.ln) * (n - a.n)) / (b.n - a.n));
 }
 
 const seriesCache = new Map<SymbolKey, Series>();
@@ -104,7 +119,7 @@ function round(n: number, i: Instrument): number {
   return Math.round(n * f) / f;
 }
 
-/** `Instrument.start` is the close on this day; the GBM path is generated from ANCHOR and rescaled to it. */
+/** `Instrument.start` is the close on this day; the GBM path is generated from ANCHOR and bent through the anchors to it. */
 const REF_DAY = Date.UTC(2026, 5, 1);
 
 /**
@@ -119,7 +134,7 @@ function series(i: Instrument, untilDay: number): Series {
   let s = seriesCache.get(i.key);
   const fresh = !s;
   if (!s) {
-    s = { t: [], o: [], h: [], l: [], c: [], v: [], raw: [], scale: 1 };
+    s = { t: [], o: [], h: [], l: [], c: [], v: [], raw: [], bend: [] };
     seriesCache.set(i.key, s);
   }
   const lastT = s.t.length ? s.t[s.t.length - 1] : ANCHOR - DAY;
@@ -151,16 +166,19 @@ function series(i: Instrument, untilDay: number): Series {
     prev = close;
   }
   if (fresh) {
-    let k = s.t.length - 1;
-    while (k > 0 && s.t[k] > REF_DAY) k--;
-    s.scale = s.raw[k] && s.raw[k].c > 0 ? i.start / s.raw[k].c : 1;
+    for (const [day, price] of [...(i.anchors ?? []).map(([d, p]): [number, number] => [Date.parse(`${d}T00:00:00Z`), p]), [REF_DAY, i.start] as [number, number]]) {
+      let k = s.t.length - 1;
+      while (k > 0 && s.t[k] > day) k--;
+      if (s.raw[k]?.c > 0) s.bend.push({ n: k, ln: Math.log(price / s.raw[k].c) });
+    }
   }
   for (let k = first; k < s.t.length; k++) {
     const r = s.raw[k];
-    s.o.push(round(r.o * s.scale, i));
-    s.h.push(round(r.h * s.scale, i));
-    s.l.push(round(r.l * s.scale, i));
-    s.c.push(round(r.c * s.scale, i));
+    const level = levelAt(s.bend, k);
+    s.o.push(round(r.o * level, i));
+    s.h.push(round(r.h * level, i));
+    s.l.push(round(r.l * level, i));
+    s.c.push(round(r.c * level, i));
   }
   return s;
 }
@@ -175,11 +193,11 @@ const utcDay = (ts: number) => Math.floor(ts / DAY) * DAY;
 
 // ───────────────────────────────────────────────────────────────────────────── market hours
 
-function nyParts(now: number): { weekday: number; minutes: number } {
-  const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+function nyParts(now: number): { weekday: number; minutes: number; day: number } {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
   const parts = Object.fromEntries(f.formatToParts(new Date(now)).map((p) => [p.type, p.value]));
   const wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(String(parts.weekday));
-  return { weekday: wd, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+  return { weekday: wd, minutes: Number(parts.hour) * 60 + Number(parts.minute), day: Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)) };
 }
 
 export function marketState(i: Instrument, now: number): MarketState {
@@ -188,11 +206,12 @@ export function marketState(i: Instrument, now: number): MarketState {
     const { weekday } = nyParts(now);
     return weekday === 0 || weekday === 6 ? 'closed' : 'open';
   }
-  const { weekday, minutes } = nyParts(now);
-  if (weekday === 0 || weekday === 6) return 'closed';
-  if (minutes >= 570 && minutes < 960) return 'open';
+  const { minutes, day } = nyParts(now);
+  if (marketHoliday(day)) return 'closed';
+  const close = marketClose(day);
+  if (minutes >= 570 && minutes < close) return 'open';
   if (minutes >= 240 && minutes < 570) return 'pre';
-  if (minutes >= 960 && minutes < 1200) return 'post';
+  if (minutes >= close && minutes < close + 240) return 'post';
   return 'closed';
 }
 
@@ -203,7 +222,9 @@ function lastClosedIndex(i: Instrument, now: number): { s: Series; idx: number }
   let idx = s.t.length - 1;
   if (idx >= 0 && s.t[idx] === today) {
     const st = marketState(i, now);
-    const sessionDone = i.type !== 'crypto' && (st === 'post' || (st === 'closed' && nyParts(now).minutes >= 960));
+    const ny = nyParts(now);
+    // A holiday has no session to be done: the last price is the day before's.
+    const sessionDone = i.type !== 'crypto' && !(i.type !== 'fx' && marketHoliday(ny.day)) && (st === 'post' || (st === 'closed' && ny.minutes >= 960));
     if (!sessionDone) idx -= 1;
   }
   return { s, idx: Math.max(0, idx) };

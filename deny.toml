@@ -14,8 +14,13 @@ feature-depth = 1
 version = 2
 db-path = "$CARGO_HOME/advisory-dbs"
 db-urls = ["https://github.com/rustsec/advisory-db"]
-# Unmaintained / unsound / yanked are reported; vulnerabilities always fail.
+# Vulnerabilities always fail, wherever they are in the tree. "Unmaintained" and "unsound" notices fail for crates this
+# workspace depends on directly: the transitive ones (zvariant and zbus_names under zbus, proc-macro-error and glib
+# under gtk 3; Linux only) can only be replaced upstream. This is cargo-deny's default since 0.22, written down so
+# older local versions agree with CI. Yanked crates are reported.
 yanked = "warn"
+unmaintained = "workspace"
+unsound = "workspace"
 ignore = [
     # chrono / chrono-tz were declared unmaintained (chronotope/chrono#1768). These are "unmaintained"
     # notices, not vulnerabilities: no patched release exists and no known flaw affects EMP. chrono is used

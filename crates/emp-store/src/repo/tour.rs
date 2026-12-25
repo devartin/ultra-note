@@ -292,6 +292,152 @@ out of the way. Add one from **Apps** in the sidebar.
 > Estimates for planning. Check important decisions with official sources or a qualified professional.
 ";
 
+// ── The tour of a workspace made on an iPhone: the same items, in the words of that app (no keys it does not have).
+// The browser preview has the same text in `src/backend/mock/lib/phoneTour.ts` (phoneTour.test.ts compares them).
+
+const PHONE_INTRO: &str = "Ultranote keeps your notes, tasks and money in **one private place on this iPhone**. \
+The list below ticks itself as you try each thing.
+
+> [!note]
+> **Your workspace lives on this iPhone.** Ultranote has no servers and no accounts. Nothing connects to the internet \
+unless you turn on a connection.
+
+## Your first ten minutes
+";
+
+const PHONE_ITEMS: [(&str, &str); 4] = [
+    (
+        "create_page",
+        "**Write a document**: open Browse, press New, then Document.",
+    ),
+    (
+        "try_slash",
+        "**Add a heading or a list**: press Aa above the keyboard while you write.",
+    ),
+    (
+        "capture",
+        "**Add a task or a note**: press the plus key at the bottom of the screen.",
+    ),
+    (
+        "open_palette",
+        "**Find anything**: press the magnifying glass on Today, or pull a list down.",
+    ),
+];
+
+const PHONE_LOCK_ITEM: (&str, &str) = (
+    "lock",
+    "**Lock Ultranote**: open Browse, Settings, Privacy and press Lock now.",
+);
+
+const PHONE_OUTRO: &str = "
+## Find your way around
+
+- **Today** shows what is next and what is late. Press the circle beside a task when it is done.
+- **The plus key** takes a task, a note or an expense. Put the day at the end: “Call the bank tomorrow 3pm”.
+- **Browse** has your documents, projects, apps, Settings and Trash.
+
+## Read more
+
+- [[Writing in Ultranote]]
+- [[Privacy & encryption]]
+- [[Apps in Ultranote]]
+
+---
+
+*Everything here is a normal page. Change it, move it, or delete it when you’re done.*
+";
+
+const PHONE_WRITING: &str =
+    "Press a line to write in it. A row of keys stands above the keyboard for as long as you write.
+
+## The keys above the keyboard
+
+- **Aa** has everything: headings, lists, quotes, callouts, code and dividers.
+- **To-do** and **Bulleted list** change the line you are on. Press again for plain text.
+- **Photo** adds a picture, **Mention** a link to another page.
+- **Undo** takes the last change back, and **Done** puts the keyboard away.
+
+## Bold and links
+
+Select some words, and Bold and Link take their place among the keys.
+
+## Lists
+
+- Return starts the next item
+- Return on an empty item ends the list
+- [ ] Press the circle of a to-do to tick it
+
+> [!tip]
+> Everything saves by itself while you write.
+";
+
+const PHONE_PRIVACY: &str = "> [!warning]
+> Your password never leaves this iPhone, and nobody can reset it. Your recovery key is the only other way in, so \
+keep it safe.
+
+## How it works
+
+1. Your password unlocks a random key that only exists on this iPhone.
+2. That key encrypts every page, row and file before it is saved.
+3. Ultranote locks itself when you have been away for a while. You choose how long in **Settings, Privacy**.
+
+## Questions
+
+- **What if I forget my password?** Use your recovery key on the lock screen: enter the 24 words, then choose a new \
+password.
+- **Does Ultranote connect to the internet?** Only for connections you turn on, such as prices in Markets. **Work \
+offline** in Settings, Privacy stops them all.
+- **No password yet?** You can add one any time in **Settings, Privacy**.
+";
+
+const PHONE_APPS: &str = "Apps are guided set-ups that build real pages and lists for you, then get out of the way. \
+Add one from **Browse**, under Apps.
+
+## The apps
+
+- **Tasks:** to-dos, lists and what is due.
+- **Habits:** streaks and gentle check-ins.
+- **Money:** budget, spending, bills and net worth.
+- **Investments:** holdings and performance.
+- **Taxes:** documents, deductions and quarterly estimates.
+- **Spreadsheet Studio:** calculators and models with real formulas.
+
+Suggestions name their source and never sell anything. Nothing is ever bought, filed or paid for you.
+
+> [!note]
+> Estimates for planning. Check important decisions with official sources or a qualified professional.
+";
+
+/// The words of a tour: which ones depends on the device the workspace is made on.
+struct TourText {
+    intro: &'static str,
+    items: &'static [(&'static str, &'static str)],
+    lock: (&'static str, &'static str),
+    outro: &'static str,
+    /// Title, icon and text of each page under Getting Started.
+    guides: &'static [(&'static str, &'static str, &'static str)],
+}
+
+const COMPUTER_TOUR: TourText = TourText {
+    intro: INTRO,
+    items: &ITEMS,
+    lock: LOCK_ITEM,
+    outro: OUTRO,
+    guides: &GUIDES,
+};
+
+const PHONE_TOUR: TourText = TourText {
+    intro: PHONE_INTRO,
+    items: &PHONE_ITEMS,
+    lock: PHONE_LOCK_ITEM,
+    outro: PHONE_OUTRO,
+    guides: &[
+        ("Writing in Ultranote", "pen-line", PHONE_WRITING),
+        ("Privacy & encryption", "lock", PHONE_PRIVACY),
+        ("Apps in Ultranote", "compass", PHONE_APPS),
+    ],
+};
+
 /// Resolves `[[Title]]` links between the tour pages.
 struct TitleLinks<'a>(&'a BTreeMap<String, String>);
 
@@ -400,7 +546,18 @@ impl Store {
     /// Creates the starter tour in `workspace_id` (SPEC §6.2): "Getting Started" with its checklist (the lock item
     /// only in an encrypted workspace) and four guide pages under it. Runs once per vault: a second call returns
     /// the existing tour.
+    ///
+    /// On an iPhone the pages say what that app has (a plus key, Browse), not what a computer has.
     pub fn starter_tour_create(&self, workspace_id: &str) -> Result<StarterTour> {
+        let text = if cfg!(any(target_os = "ios", target_os = "android")) {
+            &PHONE_TOUR
+        } else {
+            &COMPUTER_TOUR
+        };
+        self.tour_create(workspace_id, text)
+    }
+
+    fn tour_create(&self, workspace_id: &str, text: &TourText) -> Result<StarterTour> {
         let s = self.session()?;
         if let Some(st) =
             crate::repo::kv::get_internal::<TourState>(self, &s, NS, KEY)?.filter(|st| {
@@ -428,29 +585,29 @@ impl Store {
             .meta;
         let mut links = BTreeMap::new();
         let mut guide_ids = Vec::new();
-        for (title, icon, _) in GUIDES {
+        for &(title, icon, _) in text.guides {
             let mut r = PageCreate::new(workspace_id, Some(&gs.id), PageKind::Doc, title);
             r.icon = Some(lucide(icon));
             let p = self.page_create(r)?.meta;
             links.insert(title.to_owned(), p.id.clone());
             guide_ids.push(p.id);
         }
-        for ((_, _, md), id) in GUIDES.iter().zip(&guide_ids) {
+        for ((_, _, md), id) in text.guides.iter().zip(&guide_ids) {
             let doc = render(md, &links)?;
             self.page_save_doc(id, DocOwnerKind::Page, doc, 0)?;
         }
         // Only items this workspace can do: "Lock" needs a password.
-        let mut items: Vec<(&str, &str)> = ITEMS.to_vec();
+        let mut items: Vec<(&str, &str)> = text.items.to_vec();
         if self.is_encrypted()? {
-            items.push(LOCK_ITEM);
+            items.push(text.lock);
         }
-        let mut md = String::from(INTRO);
+        let mut md = String::from(text.intro);
         for (_, label) in &items {
             md.push_str("- [ ] ");
             md.push_str(label);
             md.push('\n');
         }
-        md.push_str(OUTRO);
+        md.push_str(text.outro);
         let doc = render(&md, &links)?;
         // The checklist's to-dos, in order, are the first to-do blocks of the page.
         let mut todo_ids = Vec::new();
@@ -598,10 +755,14 @@ mod tests {
 
     #[test]
     fn tour_copy_has_no_em_dashes_or_we_voice() {
-        let all = [INTRO, OUTRO, WRITING, SHORTCUTS, PRIVACY, MONEY]
+        let all = [&COMPUTER_TOUR, &PHONE_TOUR]
             .into_iter()
-            .chain(ITEMS.iter().map(|(_, l)| *l))
-            .chain([LOCK_ITEM.1])
+            .flat_map(|t| {
+                [t.intro, t.outro, t.lock.1]
+                    .into_iter()
+                    .chain(t.items.iter().map(|(_, l)| *l))
+                    .chain(t.guides.iter().map(|(_, _, md)| *md))
+            })
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!all.contains('—'), "em dash in the tour copy");
@@ -620,6 +781,42 @@ mod tests {
         ] {
             assert!(!all.contains(banned), "{banned:?} in the tour copy");
         }
+    }
+
+    #[test]
+    fn a_workspace_made_on_a_phone_gets_the_phones_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::create(
+            &dir.path().join("data"),
+            crate::CreateOptions {
+                password: None,
+                kdf: emp_crypto::KdfParams::INSECURE_TEST,
+                auto_lock: crate::model::AutoLock::default(),
+                workspace_name: Some("Personal".into()),
+            },
+            crate::StoreOptions::new(dir.path().join("keys.json")),
+        )
+        .unwrap()
+        .store;
+        let ws = store.workspace_list().unwrap()[0].id.clone();
+        let tour = store.tour_create(&ws, &PHONE_TOUR).unwrap();
+        assert_eq!(
+            tour.pages.len(),
+            4,
+            "no page of keyboard shortcuts on a phone"
+        );
+        let state = store.getting_started_state().unwrap().unwrap();
+        for (item, _) in ITEMS {
+            assert!(state.items.contains_key(item), "{item} has a to-do");
+        }
+        let mut all = String::new();
+        for id in &tour.pages {
+            all.push_str(&serde_json::to_string(&store.page_get(id).unwrap().doc).unwrap());
+        }
+        for word in ["⌘", "Ctrl", "computer", "Home", "Enter", "type /", "[["] {
+            assert!(!all.contains(word), "{word:?} on a phone");
+        }
+        assert!(store.getting_started_tick("try_slash").unwrap());
     }
 
     #[test]

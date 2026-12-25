@@ -8,7 +8,7 @@ export interface CardProps extends Omit<HTMLAttributes<HTMLDivElement>, "title">
   actions?: ReactNode;
   icon?: ReactNode;
   pad?: "none" | "md" | "lg";
-  /** A quiet hairline frame (radius 10, no shadow). Use for the one container level a view may have. */
+  /** A hairline outline (radius 10, no shadow). Use for the one container level a view may have. */
   framed?: boolean;
   /** @deprecated alias of `framed`. */
   flat?: boolean;
@@ -24,9 +24,9 @@ export interface CardProps extends Omit<HTMLAttributes<HTMLDivElement>, "title">
 }
 
 /**
- * Card — ruled, not boxed (docs/DESIGN.md §5.6, N-CR5). By default a section with no frame and no shadow: a 14/600
- * head over a hairline, then content. `framed` gives it a quiet hairline frame (radius 10). A card inside a card or a
- * panel loses its frame automatically, so a view never nests containers.
+ * Card: a section, not a box. No frame and no shadow: a 15/20 head with a quiet summary (`subtitle`) on its baseline and
+ * the actions at the right, then content. `framed` gives it a hairline outline, radius 10. A card inside a card or a panel
+ * loses its frame automatically, so a view never nests containers.
  */
 export function Card({ title, subtitle, actions, icon, pad = "md", framed, flat, interactive, light: _l, specular: _s, tilt: _t, className, children, onClick, onKeyDown, ref, ...rest }: CardProps) {
   void _l;
@@ -36,7 +36,7 @@ export function Card({ title, subtitle, actions, icon, pad = "md", framed, flat,
     title || actions ? (
       <div className="emp-card-header">
         {icon}
-        <div className="flex flex-col min-w-0 flex-1">
+        <div className="emp-card-heads">
           {title ? <h3 className="emp-card-title truncate">{title}</h3> : null}
           {subtitle ? <span className="emp-card-sub truncate">{subtitle}</span> : null}
         </div>

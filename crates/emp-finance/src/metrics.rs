@@ -205,6 +205,22 @@ fn spend_by(
     m
 }
 
+/// Net spending per category id in `[from, to]`, by the rules of [`spending_breakdown`] but with categories where more came
+/// back than went out (below zero), so months add up. What has no category is under a key that is no category id.
+#[must_use]
+pub fn spending_by_category(
+    txns: &[Txn],
+    categories: &[Category],
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Vec<(String, Decimal)> {
+    spend_by(txns, &cat_map(categories), BreakdownBy::Category, from, to)
+        .into_iter()
+        .filter(|(_, (_, a))| !a.is_zero())
+        .map(|(key, (_, a))| (key, a))
+        .collect()
+}
+
 /// Spending breakdown for `[from, to]`, largest first. Keys with zero or negative net spending are omitted.
 pub fn spending_breakdown(
     txns: &[Txn],

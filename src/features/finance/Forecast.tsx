@@ -1,26 +1,30 @@
 /**
- * Cash-flow forecast (§15.5): scheduled flows plus discretionary spend with a p10–p90 bootstrap band, the
- * low-balance threshold and breach warnings with the outflows that cause them.
+ * Forecast (§15.5, calm plan of Money C5): the answer as a sentence ("You stay above $500 for the next 90 days."), then
+ * the chart. How it is worked out opens from the sentence; the bills and income counted are a closed section.
  */
-import { AlertTriangle, CalendarRange, CheckCircle2, ShieldCheck } from "lucide-react";
+import { FileUp, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "@/backend";
 import type { Id } from "@/backend/types";
 import { FanChart } from "@/charts/Fan";
 import { Amount } from "@/ui/Amount";
+import { Button } from "@/ui/Button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
 import { Segmented } from "@/ui/Segmented";
-import { RollingNumber } from "@/ui/motion/RollingNumber";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
-import { dayLabel, fmtMoney, todayIso, fmtWhole, toMoney } from "./shared/format";
+import { dayLabel, todayIso, fmtWhole, num, toMoney } from "./shared/format";
+import { Fold } from "./shared/Fold";
 import { useAsync, useDbChanged } from "./shared/hooks";
-import { Section } from "./shared/ui";
+import { ChartKey, Quiet } from "./shared/ui";
 import { baseCurrency } from "./shared/currency";
-import { useLedgerCtx } from "./MoneyHQ/ledger";
+import { needsBalance, useLedgerCtx } from "./MoneyHQ/ledger";
+import { useMoney } from "./MoneyHQ/MoneyHQ";
 import { occurrences } from "./MoneyHQ/recurrence";
 
 export default function Forecast({ instanceId }: { instanceId: Id }) {
   const l = useLedgerCtx();
+  const { go, openImport } = useMoney();
   const [horizon, setHorizon] = useState<"30" | "60" | "90">("90");
   const fc = useAsync(() => api.finance.forecast({ instanceId, horizonDays: Number(horizon), band: true }), [instanceId, horizon]);
   useDbChanged(l.dbIds, fc.reload, 500);
@@ -49,79 +53,136 @@ export default function Forecast({ instanceId }: { instanceId: Id }) {
   const minIdx = fc.data ? fc.data.balance.indexOf(min) : -1;
   const p10min = fc.data?.p10 ? Math.min(...fc.data.p10) : null;
   const breach = fc.data?.breaches[0];
+  const threshold = fc.data?.threshold;
+  // The cautious path may cross the line although the expected one does not: that is a risk too, said as one.
+  const tight = !breach && threshold !== undefined && p10min !== null && p10min < threshold;
   const flows = useMemo(() => {
     if (!checking) return [];
     const last = shift(today, Number(horizon));
     const list: { day: string; name: string; amount: number }[] = [];
     for (const r of l.recurring) if (!r.accountId || cashIds.has(r.accountId)) for (const d of occurrences(r.rrule, r.dtstart, shift(today, 1), last)) list.push({ day: d, name: r.name, amount: r.amount });
-    return list.sort((a, b) => (a.day < b.day ? -1 : 1)).slice(0, 14);
+    return list.sort((a, b) => (a.day < b.day ? -1 : 1));
   }, [l.recurring, checking, cashIds, today, horizon]);
 
+  // Nothing to project from yet: a flat line at zero with a low-balance alert says less than nothing.
+  if (!l.loading && ((l.counts.txns === 0 && !l.recurring.length) || !cash.length)) {
+    return (
+      <section>
+        {cash.length ? (
+          <Quiet
+            title="Where your balance is heading"
+            body="Add your bills and income, or import a file from your bank, to see the next 90 days."
+            action={
+              <div className="flex items-center gap-2">
+                <Button size="md" variant="primary" icon={Plus} onClick={() => go("recurring")}>
+                  Add bills and income
+                </Button>
+                <Button size="md" variant="secondary" icon={FileUp} onClick={openImport}>
+                  Import a file
+                </Button>
+              </div>
+            }
+          />
+        ) : (
+          <Quiet title="Where your balance is heading" body="Add a checking, savings or cash account to see it." action={<Button size="sm" variant="primary" onClick={() => go("accounts")}>Open accounts</Button>} />
+        )}
+      </section>
+    );
+  }
+  // It starts from what is in the accounts today: without that it would foretell a shortage out of nothing.
+  const unknown = cash.find(needsBalance);
+  if (unknown)
+    return <Quiet title="Where your balance is heading" body={`It starts from what is in your ${unknown.name} account today.`} action={<Button size="md" variant="primary" onClick={() => go("accounts")}>Set balance</Button>} />;
+  const cur = l.currency || baseCurrency();
+  const whole = (v: number) => <Sensitive>{fmtWhole(v, { currency: cur })}</Sensitive>;
+  const who = breach ? (l.acct.get(breach.accountId)?.name ?? checking?.name) : checking?.name;
+  const limit = breach ? (l.acct.get(breach.accountId)?.lowThreshold ?? threshold ?? 0) : (threshold ?? 0);
   return (
-    <div className="flex flex-col gap-4">
-      {breach ? (
-        <div className="fh-alert" data-tone="warn">
-          <AlertTriangle size={18} />
-          <div className="flex-1">
-            <div className="text-body-sm font-semibold">
-              {checking?.name} may dip to <Sensitive>{fmtMoney(breach.amount)}</Sensitive> around {dayLabel(breach.date)}
-            </div>
-            <div className="text-caption">
-              Below your {fmtWhole(fc.data?.threshold ?? 0)} low-balance threshold. Biggest outflows before then: {breach.topOutflows.join(", ")}.
-            </div>
-          </div>
+    <>
+      <section className="mo-stand">
+        {!fc.data ? (
+          <Skeleton width={420} height={36} radius={6} />
+        ) : (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button type="button" className="mf-said fh-figure fh-figure-block" aria-haspopup="dialog" data-over={breach ? "" : undefined}>
+                {breach ? (
+                  <>
+                    {who} may drop to {whole(num(breach.amount))} around {dayLabel(breach.date)}.
+                  </>
+                ) : min < 0 ? (
+                  <>You may run out around {dayLabel(fc.data.t[minIdx])}.</>
+                ) : (
+                  <>
+                    You stay above {whole(threshold !== undefined && min >= threshold ? threshold : Math.floor(min))} for the next {horizon} days.
+                  </>
+                )}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="fh-figure-pop">
+              <div className="fh-figure-title">How this is worked out</div>
+              <p className="fh-figure-def">What is in {cash.length === 1 ? cash[0].name : "your checking, savings and cash accounts"} today, then your scheduled bills and income on their days, and what you usually spend a day (the last 90 days, without the bills).</p>
+              <dl className="fh-figure-inputs">
+                <div><dt>Today</dt><dd className="tabular">{whole(checking?.balance ?? 0)}</dd></div>
+                <div><dt>Lowest, around {minIdx >= 0 ? dayLabel(fc.data.t[minIdx]) : ""}</dt><dd className="tabular">{whole(min)}</dd></div>
+                <div><dt>In {horizon} days</dt><dd className="tabular">{whole(end)}</dd></div>
+                {p10min !== null ? <div><dt>Lowest if spending runs high</dt><dd className="tabular">{whole(p10min)}</dd></div> : null}
+                {threshold !== undefined ? <div><dt>Low-balance limit</dt><dd className="tabular">{whole(limit)}</dd></div> : null}
+              </dl>
+              <p className="fh-figure-def">Each account keeps its own low-balance limit.</p>
+              <button type="button" className="fh-figure-action" onClick={() => go("accounts")}>
+                See accounts
+              </button>
+            </PopoverContent>
+          </Popover>
+        )}
+        <p className="mo-said">
+          {!fc.data ? (
+            "\u00a0"
+          ) : breach ? (
+            <>
+              That is below {whole(limit)}.{breach.topOutflows.length ? ` Before then: ${breach.topOutflows.join(", ")}.` : ""}
+            </>
+          ) : tight ? (
+            <>It could get tight: if spending runs high, it may drop to {whole(p10min ?? 0)}.</>
+          ) : (
+            <>
+              {whole(checking?.balance ?? 0)} today, {whole(end)} on {dayLabel(fc.data.t[fc.data.t.length - 1])}.
+            </>
+          )}
+        </p>
+      </section>
+      <section aria-label="Projected balance">
+        <div className="flex justify-end mb-2">
+          <Segmented value={horizon} onValueChange={setHorizon} options={[{ value: "30", label: "30 days" }, { value: "60", label: "60 days" }, { value: "90", label: "90 days" }]} aria-label="How far ahead" />
         </div>
-      ) : fc.data ? (
-        <div className="fh-alert" data-tone="ok">
-          <ShieldCheck size={18} />
-          <div className="flex-1 text-body-sm">
-            <b>No low-balance risk in the next {horizon} days.</b> <span className="text-secondary">Even the cautious path stays above {fmtWhole(fc.data.threshold ?? 0)}.</span>
-          </div>
+        {/* The fan reveals once, when the forecast first arrives; another range redraws in place (brief §4). */}
+        <div className="fh-fan" key={fc.data ? 1 : 0} data-reveal="">
+          <FanChart data={data} height={300} currency={cur} xFormat={(v) => dayLabel(String(v))} target={fc.data?.threshold !== undefined && p10min !== null && p10min < fc.data.threshold * 4 + 1500 ? { value: fc.data.threshold, label: "Low balance" } : undefined} loading={fc.loading && !fc.data} summaryLabel={`Projected balance, ${checking?.name ?? "cash on hand"}`} />
         </div>
-      ) : null}
-      <div className="fh-grid">
-        <Section
-          className="fh-span-8"
-          title={checking ? `${checking.name} · projected balance` : "Projected balance"}
-          subtitle="Scheduled bills and income, plus your typical everyday spending. The band covers 80% of 1,000 simulated paths."
-          actions={<Segmented size="sm" value={horizon} onValueChange={setHorizon} options={[{ value: "30", label: "30d" }, { value: "60", label: "60d" }, { value: "90", label: "90d" }]} aria-label="Horizon" />}
-        >
-          {/* The fan reveals once, when the forecast first arrives; a horizon switch redraws in place (brief §4: no
-              replayed arrival choreography). */}
-          <div className="fh-fan" key={fc.data ? 1 : 0} data-reveal="">
-          <FanChart data={data} height={300} currency={l.currency || baseCurrency()} xFormat={(v) => dayLabel(String(v))} target={fc.data?.threshold !== undefined && p10min !== null && p10min < fc.data.threshold * 4 + 1500 ? { value: fc.data.threshold, label: "Low-balance threshold" } : undefined} loading={fc.loading && !fc.data} summaryLabel={`Projected balance, ${checking?.name ?? "cash on hand"}`} />
-          </div>
-          <div className="flex items-center gap-5 mt-3 text-caption text-tertiary">
-            <span className="inline-flex items-center gap-1.5"><i className="fh-key" style={{ background: "var(--text-primary)" }} />Actual</span>
-            <span className="inline-flex items-center gap-1.5"><i className="fh-key" style={{ background: "var(--accent-solid)", height: 2 }} />Median projection</span>
-            <span className="inline-flex items-center gap-1.5"><i className="fh-key fh-key-band" />Likely range (p10–p90)</span>
-          </div>
-        </Section>
-        <div className="fh-span-4 flex flex-col gap-3">
-          <Fact label={`In ${horizon} days`} value={fc.data ? end : null} sub={checking ? `from ${fmtWhole(checking.balance)} today` : ""} />
-          <Fact label="Lowest point" value={fc.data ? min : null} sub={minIdx >= 0 && fc.data ? `around ${dayLabel(fc.data.t[minIdx])}` : ""} />
-          <Fact label="Cautious low (p10)" value={p10min} sub={p10min !== null && fc.data?.threshold !== undefined ? (p10min > fc.data.threshold ? "stays above your threshold" : "touches your threshold") : ""} icon={p10min !== null && fc.data?.threshold !== undefined && p10min > fc.data.threshold ? <CheckCircle2 size={16} absoluteStrokeWidth strokeWidth={1.25} className="text-secondary" /> : undefined} />
-        </div>
-      </div>
-      <Section title="Scheduled in this window" subtitle={checking ? `From the Recurring database, for ${checking.name}` : undefined} actions={<CalendarRange size={16} className="text-tertiary" />} pad={false}>
-        <div className="pb-1">
-          {flows.map((f, i) => (
-            <div key={i} className="fh-acct" style={{ paddingTop: 8, paddingBottom: 8 }}>
-              <span className="fh-date-chip">
-                <span>{dayLabel(f.day).split(" ")[0]}</span>
-                <b>{Number(f.day.slice(8, 10))}</b>
-              </span>
-              <span className="flex-1 truncate text-body-sm">{f.name}</span>
-              {f.amount > 0 ? <span className="text-caption text-tertiary">Income</span> : null}
-              {/* A scheduled flow is a ledger figure: ink, a true minus, cents in tertiary. Not gain/loss colour. */}
-              <span className="w-[110px] text-right">
-                <Amount value={toMoney(f.amount)} role="row" align="end" />
-              </span>
-            </div>
-          ))}
-        </div>
-      </Section>
-    </div>
+        <ChartKey items={[{ label: "So far", color: "var(--accent-solid)" }, { label: "Expected", color: "var(--accent-solid)", dashed: true }, { label: "Likely range", color: "var(--accent-soft)" }]} />
+      </section>
+      <Fold scope={instanceId} name="scheduled" title="Bills and income counted" summary={flows.length}>
+        {flows.length ? (
+          <ul className="mo-list">
+            {flows.map((f, i) => (
+              <li key={i} className="mo-due">
+                <span className="mo-when">{flows[i - 1]?.day === f.day ? "" : dayLabel(f.day)}</span>
+                <span className="mo-who">{f.name}</span>
+                <Amount value={toMoney(f.amount, cur)} signed={f.amount > 0} className={f.amount > 0 ? "mo-amt emp-gain" : "mo-amt"} align="end" />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mo-none">
+            Nothing is scheduled.{" "}
+            <button type="button" className="mo-inline" onClick={() => go("recurring")}>
+              Add bills and income
+            </button>
+          </p>
+        )}
+      </Fold>
+    </>
   );
 }
 
@@ -129,31 +190,4 @@ function shift(day: string, n: number): string {
   const d = new Date(`${day}T12:00:00`);
   d.setDate(d.getDate() + n);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function Fact({ label, value, sub, icon }: { label: string; value: number | null; sub?: string; icon?: React.ReactNode }) {
-  return (
-    <div className="fh-card">
-      <div className="flex items-center justify-between">
-        <span className="text-caption text-secondary" style={{ fontWeight: 500 }}>
-          {label}
-        </span>
-        {icon}
-      </div>
-      <div className="tabular mt-1 text-kpi">
-        {value === null ? (
-          <Skeleton width={120} height={22} />
-        ) : (
-          <span data-sensitive="">
-            <RollingNumber value={value} format={(n) => fmtWhole(Math.round(n))} countUp={false} sensitive />
-          </span>
-        )}
-      </div>
-      {sub ? (
-        <div className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
-          {sub}
-        </div>
-      ) : null}
-    </div>
-  );
 }

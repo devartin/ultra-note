@@ -10,6 +10,10 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { CONTAINER, TEXT_TYPES } from '../lib/blockTypes';
 import { blockFromResolved } from '../lib/blocks';
 import { changedRanges } from '../lib/changed';
+import { isPhone } from '@/lib/phone';
+
+/** The line being written, while it is empty. The iPhone's keyboard has "/" on its second page: there Aa does it. */
+const HERE = isPhone ? 'Write something' : 'Press / to insert something';
 
 export const placeholderKey = new PluginKey<DecorationSet>('empPlaceholder');
 
@@ -57,7 +61,7 @@ function update(old: DecorationSet, tr: Transaction): DecorationSet {
 export const Placeholders = Extension.create<{ emptyDoc: string }>({
   name: 'empPlaceholder',
   addOptions() {
-    return { emptyDoc: "Write something, or press '/' for commands…" };
+    return { emptyDoc: isPhone ? HERE : 'Write, or press / to insert something' };
   },
   addProseMirrorPlugins() {
     const editor = this.editor;
@@ -81,7 +85,7 @@ export const Placeholders = Extension.create<{ emptyDoc: string }>({
             const extra: Decoration[] = [];
             if (cur && cur.content.content.size === 0 && TEXT_TYPES.has(cur.content.type.name)) {
               if (cur.content.type.name === 'paragraph') {
-                const text = focused ? "Type '/' for commands" : cur.node === only ? emptyDoc : '';
+                const text = focused ? (cur.node === only ? emptyDoc : HERE) : cur.node === only ? emptyDoc : '';
                 if (text) extra.push(Decoration.node(cur.contentPos, cur.contentEnd, { class: 'is-empty', 'data-placeholder': text }));
               } else if (focused) {
                 extra.push(Decoration.node(cur.contentPos, cur.contentEnd, { class: 'is-current' }));

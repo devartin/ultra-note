@@ -11,39 +11,27 @@ import { IconButton } from "@/ui/IconButton";
 import { Segmented } from "@/ui/Segmented";
 import { spring } from "@/ui/motion/tokens";
 import { FieldInput, humanize } from "./fields";
+import { habitHints } from "../habits";
 import { DEFAULT_SCHEDULE } from "./RecurrencePicker";
 import { isObj, nameKeyOf, orderFields, type StepProps } from "./types";
 
 type Item = Record<string, unknown>;
+/** Suggestions shown before "N more". */
+const FIRST = 8;
 
 /** The one field shown beside an item's name, by preference (the rest sit behind "More details"). */
 const PRIMARY_PREF = ["amount", "balance", "type", "target", "frequency", "schedule", "broker", "alertAbove"];
 
-/** "duration · daily", "yes/no · 3× week" → item hints. */
-function hints(desc: string | undefined): Item {
-  if (!desc) return {};
-  const d = desc.toLowerCase();
-  const out: Item = {};
-  if (d.includes("yes/no")) out.type = "yes_no";
-  else if (d.includes("duration") || /\bmin\b/.test(d)) out.type = "duration";
-  else if (d.includes("count")) out.type = "count";
-  else if (d.includes("avoid")) out.type = "avoid";
-  else if (/\d+\s+\w+/.test(d)) out.type = "quantity";
-  if (d.includes("weekdays")) out.schedule = "weekdays";
-  else if (/(\d)×\s*week/.test(d)) {
-    out.schedule = "x_per_week";
-    out.perWeek = Number(/(\d)×/.exec(d)?.[1] ?? 3);
-  } else if (d.includes("weekly")) {
-    out.schedule = "x_per_week";
-    out.perWeek = 1;
-  } else if (d.includes("daily")) out.schedule = "daily";
-  const num = /(\d+)\s*(min|glasses)/.exec(d);
-  if (num) {
-    out.target = Number(num[1]);
-    out.unit = num[2];
-  }
-  return out;
-}
+/** Fields that only apply to some items: a target only to a counted habit, "times per week" only to that schedule. */
+const counted = (it: Item) => it.type === undefined || !["yes_no", "avoid"].includes(String(it.type));
+const FIELD_WHEN: Record<string, (it: Item) => boolean> = {
+  perWeek: (it) => it.schedule === "x_per_week",
+  everyN: (it) => it.schedule === "every_n_days",
+  unit: counted,
+  target: counted,
+};
+/** What a new item starts with where the first choice in the list is not the neutral one. */
+const BLANK_CHOICE: Record<string, string> = { timeOfDay: "anytime" };
 
 export function ListBuilder({ step, value, onChange, currency }: StepProps) {
   const schema = step.itemSchema ?? { name: "text" };
@@ -52,8 +40,10 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
   const rawItems: unknown[] = wrapped ? ((isObj(value) ? value.items : (step.default as Item).items) as unknown[]) ?? [] : Array.isArray(value) ? value : Array.isArray(step.default) ? (step.default as unknown[]) : [];
   const options = step.options ?? [];
   const library = extraKey ? [] : options;
-  const items: Item[] = rawItems.map((x) => (typeof x === "string" ? { name: options.find((o) => o.value === x)?.label ?? x, ...hints(options.find((o) => o.value === x)?.description) } : isObj(x) ? x : { name: String(x) }));
+  const items: Item[] = rawItems.map((x) => (typeof x === "string" ? { name: options.find((o) => o.value === x)?.label ?? x, ...habitHints(options.find((o) => o.value === x)?.description) } : isObj(x) ? x : { name: String(x) }));
   const [open, setOpen] = useState<number | null>(null);
+  // The first suggestions; the ones already picked beyond them stay in sight.
+  const [every, setEvery] = useState(false);
 
   const commit = (next: Item[], extra?: unknown) => {
     if (wrapped) onChange({ ...(isObj(step.default) ? step.default : {}), ...(isObj(value) ? value : {}), items: next, ...(extraKey && extra !== undefined ? { [extraKey]: extra } : {}) });
@@ -70,7 +60,7 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
     const o: Item = {};
     for (const k of keys) {
       const t = schema[k];
-      const en = /^enum\((.*)\)$/.exec(t)?.[1]?.split(",")[0];
+      const en = BLANK_CHOICE[k] ?? /^enum\((.*)\)$/.exec(t)?.[1]?.split(",")[0];
       // A schedule starts as monthly on the 1st, so a bill added in one tap still gets its reminder.
       o[k] = en ?? (t === "bool" ? false : t === "money" || t === "number" || t === "percent" ? null : t === "recurrence" ? DEFAULT_SCHEDULE : t === "multi" ? [] : "");
     }
@@ -93,7 +83,7 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
       ) : null}
       {library.length ? (
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quick add">
-          {library.map((o) => {
+          {library.filter((o, i) => every || i < FIRST || has(o.label) >= 0).map((o) => {
             const idx = has(o.label);
             const on = idx >= 0;
             return (
@@ -102,13 +92,18 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
                 type="button"
                 className="la-chip la-chip-sm slab"
                 aria-pressed={on}
-                onClick={() => (on ? commit(items.filter((_, i) => i !== idx)) : commit([...items, { ...blank(), [nameKey]: o.label, ...hints(o.description) }]))}
+                onClick={() => (on ? commit(items.filter((_, i) => i !== idx)) : commit([...items, { ...blank(), [nameKey]: o.label, ...habitHints(o.description) }]))}
               >
                 {on ? <Check size={12} strokeWidth={3} aria-hidden /> : <Plus size={12} strokeWidth={2.5} aria-hidden />}
                 {o.label}
               </button>
             );
           })}
+          {!every && library.some((o, i) => i >= FIRST && has(o.label) < 0) ? (
+            <button type="button" className="lo-link la-more-chips" onClick={() => setEvery(true)}>
+              {library.filter((o, i) => i >= FIRST && has(o.label) < 0).length} more
+            </button>
+          ) : null}
         </div>
       ) : null}
       <div className="flex flex-col gap-2">
@@ -143,7 +138,7 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
                 {open === i && rest.length ? (
                   <m.div key="more" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0, transition: spring.gentle }} exit={{ opacity: 0, y: -4, transition: { duration: 0.1, ease: [0.4, 0, 1, 1] } }}>
                     <div className="grid grid-cols-2 gap-3 pt-3">
-                      {rest.map((k) => (
+                      {rest.filter((k) => FIELD_WHEN[k]?.(it) ?? true).map((k) => (
                         <FieldInput key={k} name={k} type={schema[k]} value={it[k]} onChange={(v) => commit(items.map((x, j) => (j === i ? { ...x, [k]: v } : x)))} currency={currency} className={schema[k] === "recurrence" ? "col-span-2" : undefined} />
                       ))}
                     </div>
@@ -153,7 +148,7 @@ export function ListBuilder({ step, value, onChange, currency }: StepProps) {
             </m.div>
           ))}
         </AnimatePresence>
-        {!items.length ? <p className="la-hint">Nothing added yet. Click a suggestion above or add your own.</p> : null}
+        {!items.length ? <p className="la-hint">Pick a suggestion or add your own.</p> : null}
         <div>
           <Button variant="ghost" size="sm" icon={Plus} onClick={() => {
             commit([...items, blank()]);

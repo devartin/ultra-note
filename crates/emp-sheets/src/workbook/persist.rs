@@ -2,6 +2,7 @@
 //! encrypted) payload. Cached values are kept, so opening a workbook only evaluates volatile cells and
 //! cells that read external data (SPEC §14.2 "On open").
 
+use super::lists::ListSpec;
 use super::objects::AutoFilter;
 use super::packed::Frozen;
 use super::recalc::Seeds;
@@ -40,6 +41,30 @@ fn is_zero(x: &u32) -> bool {
     *x == 0
 }
 
+/// Neighbouring columns or rows with the same default style: `(first, last, style)`.
+pub type StyleRun = (u32, u32, u32);
+
+/// Packs a line → style map into runs.
+#[must_use]
+pub fn style_runs(map: &std::collections::BTreeMap<u32, u32>) -> Vec<StyleRun> {
+    let mut runs: Vec<StyleRun> = Vec::new();
+    for (&i, &s) in map {
+        match runs.last_mut() {
+            Some(run) if run.1 + 1 == i && run.2 == s => run.1 = i,
+            _ => runs.push((i, i, s)),
+        }
+    }
+    runs
+}
+
+/// [`style_runs`] read back (lines past `max` are dropped).
+fn styles_from_runs(runs: &[StyleRun], max: u32) -> std::collections::BTreeMap<u32, u32> {
+    runs.iter()
+        .flat_map(|&(a, b, s)| (a..=b.min(max - 1)).map(move |i| (i, s)))
+        .filter(|(_, s)| *s != 0)
+        .collect()
+}
+
 /// One stored sheet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,12 +91,21 @@ pub struct SheetFile {
     /// Custom column widths.
     #[serde(default)]
     pub col_widths: Vec<(u32, f64)>,
+    /// Default styles of whole columns, as runs `(first, last, style)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub col_styles: Vec<StyleRun>,
+    /// Default styles of whole rows, as runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_styles: Vec<StyleRun>,
     /// Merges.
     #[serde(default)]
     pub merges: Vec<Rect>,
     /// Conditional formats.
     #[serde(default)]
     pub cond_formats: Vec<CondFormatRule>,
+    /// Dropdown lists on cells.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<ListSpec>,
     /// Charts (`SheetChart`s; flat life-app specs are accepted when loading).
     #[serde(default)]
     pub charts: Vec<serde_json::Value>,
@@ -152,8 +186,11 @@ impl Workbook {
                     cells,
                     row_heights: s.row_heights.iter().map(|(k, v)| (*k, *v)).collect(),
                     col_widths: s.col_widths.iter().map(|(k, v)| (*k, *v)).collect(),
+                    col_styles: style_runs(&s.col_styles),
+                    row_styles: style_runs(&s.row_styles),
                     merges: s.merges.clone(),
                     cond_formats: s.cond_formats.clone(),
+                    lists: s.lists.iter().map(|l| self.list_spec(l)).collect(),
                     charts: s
                         .charts
                         .iter()
@@ -233,6 +270,8 @@ impl Workbook {
             s.frozen_cols = sf.frozen.cols;
             s.row_heights = sf.row_heights.iter().copied().collect();
             s.col_widths = sf.col_widths.iter().copied().collect();
+            s.col_styles = styles_from_runs(&sf.col_styles, crate::limits::MAX_COLS);
+            s.row_styles = styles_from_runs(&sf.row_styles, crate::limits::MAX_ROWS);
             s.merges = sf.merges.clone();
             s.cond_formats = sf.cond_formats.clone();
             s.filter = sf.filter.clone();
@@ -252,6 +291,18 @@ impl Workbook {
                         expr: Arc::new(e),
                     },
                 );
+            }
+        }
+        // Lists may read their choices from any sheet: they are made once all are there. One that no longer can be
+        // read is left out, the cells keep what they hold.
+        for sf in &file.sheets {
+            let lists: Vec<_> = sf
+                .lists
+                .iter()
+                .filter_map(|l| wb.list_from_spec(sf.id, l).ok())
+                .collect();
+            if let Some(s) = wb.sheet_mut(sf.id) {
+                s.lists = lists;
             }
         }
         let mut externals = Vec::new();

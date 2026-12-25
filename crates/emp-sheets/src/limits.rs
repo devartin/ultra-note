@@ -12,6 +12,8 @@ pub const MAX_COLS: u32 = 16_384;
 pub const MAX_FORMULA_LEN: usize = 8_192;
 /// Maximum parser nesting depth.
 pub const MAX_PARSE_DEPTH: usize = 256;
+/// Maximum number of operators in one formula: a worker thread's 2 MB stack takes about 3,500 in a row.
+pub const MAX_CHAIN: usize = 2_500;
 /// Maximum function-call nesting during evaluation.
 pub const MAX_CALL_DEPTH: usize = 64;
 /// Maximum number of arguments to one function call.

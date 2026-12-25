@@ -254,7 +254,13 @@ export function createPagesService(ctx: MockCtx): PagesService {
   const restore: PagesService['restore'] = (ids) => {
     const out: PageRecord[] = [];
     const byWs = new Map<Id, Id[]>();
-    for (const id of ids) {
+    // As Rust: the outer page first, or a page whose parent is still in Trash goes to the top level.
+    const depth = (id: Id) => {
+      let n = 0;
+      for (let up = get(id)?.parentId; up && n < 32; up = get(up)?.parentId) n++;
+      return n;
+    };
+    for (const id of [...ids].sort((a, b) => depth(a) - depth(b))) {
       const rec = get(id);
       if (!rec || !rec.deletedAt) continue;
       const stamp = rec.deletedAt;

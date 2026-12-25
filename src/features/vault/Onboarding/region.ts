@@ -5,6 +5,7 @@
  * from the first minute instead of Rust's defaults (en-US, UTC, Sunday).
  */
 import type { VaultSettings } from "@/backend/types";
+import { countryOf } from "@/lib/region";
 
 export type Region = Pick<VaultSettings, "locale" | "timezone" | "weekStart" | "clock">;
 
@@ -17,15 +18,6 @@ const SUNDAY = new Set([
 /** Regions whose week starts on Saturday. */
 const SATURDAY = new Set(["AE", "AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY"]);
 
-function regionOf(locale: string): string | undefined {
-  try {
-    const loc = new Intl.Locale(locale);
-    return (loc.maximize?.() ?? loc).region;
-  } catch {
-    return /[-_]([A-Za-z]{2})\b/.exec(locale)?.[1]?.toUpperCase();
-  }
-}
-
 /** First day of the week for `locale`: 1 Monday, 0 Sunday or 6 Saturday (the values settings accept). */
 export function weekStartFor(locale: string): 0 | 1 | 6 {
   try {
@@ -37,7 +29,7 @@ export function weekStartFor(locale: string): 0 | 1 | 6 {
   } catch {
     /* fall back to the table */
   }
-  const r = regionOf(locale);
+  const r = countryOf(locale);
   if (r && SATURDAY.has(r)) return 6;
   if (r && SUNDAY.has(r)) return 0;
   return 1;
@@ -53,7 +45,14 @@ export function clockFor(locale: string): 12 | 24 {
   }
 }
 
-/** A locale `Intl` accepts, preferring the OS's first language. */
+/** "de" → "de-DE": currency and tax rules need the country, which some systems leave out of the language. */
+function withCountry(tag: string): string {
+  const loc = new Intl.Locale(tag);
+  const country = loc.region ? undefined : countryOf(tag);
+  return country ? `${loc.language}-${country}` : tag;
+}
+
+/** A locale `Intl` accepts, with its country, preferring the OS's first language. */
 export function systemLocale(): string {
   const candidates = [
     ...(typeof navigator !== "undefined" ? (navigator.languages ?? []) : []),
@@ -64,7 +63,7 @@ export function systemLocale(): string {
     if (!c || c === "C" || c === "POSIX") continue;
     try {
       const [canonical] = Intl.getCanonicalLocales(c.replace(/_/g, "-").replace(/\..*$/, ""));
-      if (canonical) return canonical;
+      if (canonical) return withCountry(canonical);
     } catch {
       /* try the next one */
     }

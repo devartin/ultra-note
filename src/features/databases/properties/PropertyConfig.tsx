@@ -16,16 +16,15 @@ import { Segmented } from '@/ui/Segmented';
 import { Switch } from '@/ui/Switch';
 import { Tag, nextTagColor } from '@/ui/Tag';
 import { FormulaEditor } from '../FormulaEditor';
+import { currencyOptions } from '../engine/currencies';
 import { toDisplay } from '../engine/formula';
 import { formatNumberValue } from '../engine/format';
 import { familyOf, ROLLUP_FNS, TYPE_META } from '../engine/schema';
 import { optionsOf, STATUS_GROUPS, type SelectOption } from '../engine/values';
-import { useSchema, useSchemas } from '../store';
+import { baseCurrency, useSchema, useSchemas } from '../store';
 import { OptionEditMenu, upsertOption } from './OptionPicker';
 import { TypeIcon } from './meta';
 import { PageGlyph } from '@/ui/icons/Icon';
-
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'SEK', 'NOK', 'INR', 'BTC', 'ETH'];
 
 export interface PropertyConfigProps {
   schema: DbSchema;
@@ -124,7 +123,7 @@ function MoneyConfig({ prop, onConfig }: PropertyConfigProps) {
   return (
     <>
       <Row label="Currency">
-        <Select size="sm" searchable value={String(c.currency ?? 'USD')} onValueChange={(v) => onConfig({ currency: v })} options={CURRENCIES.map((x) => ({ value: x, label: x }))} />
+        <Select size="sm" searchable value={String(c.currency ?? 'USD')} onValueChange={(v) => onConfig({ currency: v })} options={currencyOptions(typeof c.currency === 'string' ? c.currency : undefined, baseCurrency()).map((x) => ({ value: x, label: x }))} />
       </Row>
       <Row label="Decimals">
         <Select size="sm" value={String(c.decimals ?? 2)} onValueChange={(v) => onConfig({ decimals: Number(v) })} options={[0, 2, 4, 8].map((n) => ({ value: String(n), label: String(n) }))} />
@@ -240,7 +239,7 @@ function RelationConfig({ schema, prop, onConfig, draft }: PropertyConfigProps) 
   const dual = (prop.config.dual as { propertyId?: Id } | null)?.propertyId;
   return (
     <>
-      <Row label="Related to">
+      <Row label="Linked to">
         <Select
           size="sm"
           searchable
@@ -257,7 +256,7 @@ function RelationConfig({ schema, prop, onConfig, draft }: PropertyConfigProps) 
       {draft ? (
         <Switch size="sm" label="Show on the other database" description="Two-way: links appear on both sides and stay in sync" checked={prop.config.twoWay === true} onCheckedChange={(v) => onConfig({ twoWay: v })} />
       ) : (
-        <div className="edb-hint">{dual ? 'Two-way relation. Edits sync to the linked database.' : 'One-way relation.'}</div>
+        <div className="edb-hint">{dual ? 'The links show in both databases and stay in step.' : 'Only this database shows the links.'}</div>
       )}
     </>
   );
@@ -273,12 +272,12 @@ function RollupConfig({ schema, prop, onConfig }: PropertyConfigProps) {
   const fns = ROLLUP_FNS.filter((f) => !f.family || f.family.includes(fam));
   return (
     <>
-      {!rels.length ? <div className="edb-hint">Add a relation first. Rollups summarise the rows it links to.</div> : null}
-      <Row label="Relation">
-        <Select size="sm" placeholder="Choose a relation" value={relId || null} onValueChange={(v) => onConfig({ relationPropId: v, targetPropId: null })} options={rels.map((r) => ({ value: r.id, label: r.name, icon: <TypeIcon type="relation" /> }))} />
+      {!rels.length ? <div className="edb-hint">Add a property of linked rows first. This one adds up, counts or dates the rows it links to.</div> : null}
+      <Row label="Linked rows">
+        <Select size="sm" placeholder="Choose a property" value={relId || null} onValueChange={(v) => onConfig({ relationPropId: v, targetPropId: null })} options={rels.map((r) => ({ value: r.id, label: r.name, icon: <TypeIcon type="relation" /> }))} />
       </Row>
       <Row label="Property">
-        <Select size="sm" searchable placeholder={rel ? 'Choose a property' : 'Pick a relation first'} disabled={!target} value={(prop.config.targetPropId as string) ?? null} onValueChange={(v) => onConfig({ targetPropId: v })} options={(target?.properties ?? []).filter((p) => p.type !== 'secret').map((p) => ({ value: p.id, label: p.name, icon: <TypeIcon type={p.type} /> }))} />
+        <Select size="sm" searchable placeholder={rel ? 'Choose a property' : 'Choose the linked rows first'} disabled={!target} value={(prop.config.targetPropId as string) ?? null} onValueChange={(v) => onConfig({ targetPropId: v })} options={(target?.properties ?? []).filter((p) => p.type !== 'secret').map((p) => ({ value: p.id, label: p.name, icon: <TypeIcon type={p.type} /> }))} />
       </Row>
       <Row label="Calculate">
         <Select size="sm" value={String(prop.config.fn ?? 'count_all')} onValueChange={(v) => onConfig({ fn: v })} options={fns.map((f) => ({ value: f.fn, label: f.label }))} />
@@ -361,7 +360,7 @@ export function PropertyConfig(props: PropertyConfigProps) {
         </Row>
       );
     case 'ticker':
-      return <Switch size="sm" label="Show live quote" description="When market data is on and the vault is unlocked" checked={prop.config.showQuote !== false} onCheckedChange={(v) => onConfig({ showQuote: v })} />;
+      return <Switch size="sm" label="Show live quote" description="When market data is on and the workspace is unlocked" checked={prop.config.showQuote !== false} onCheckedChange={(v) => onConfig({ showQuote: v })} />;
     case 'secret':
       return <div className="edb-hint">Values are encrypted in the secrets table. Only the last 4 characters are ever shown; revealing needs your password.</div>;
     case 'computed':

@@ -125,6 +125,7 @@ pub async fn workspace_open(app: AppHandle, req: IdReq) -> ApiResult<WorkspaceOp
             .ok()
             .flatten()
             .filter(|v| v.is_object());
+        crate::background::page_is_open();
         Ok(WorkspaceOpened {
             workspace: opened.workspace,
             pages: opened.pages,
@@ -135,6 +136,25 @@ pub async fn workspace_open(app: AppHandle, req: IdReq) -> ApiResult<WorkspaceOp
         })
     })
     .await
+}
+
+/// `workspace_delete({ id }) → void`: deletes the workspace and everything in it for good (no Trash; the app asks the
+/// person to type its name first). `INVALID` for the last one. Open windows hear `tree:changed` with its pages removed.
+#[tauri::command]
+pub async fn workspace_delete(app: AppHandle, req: IdReq) -> ApiResult<()> {
+    validate::id("id", &req.id)?;
+    #[cfg(mobile)]
+    let handle = app.clone();
+    let out = blocking(move || {
+        Ok(app
+            .state::<AppState>()
+            .session()?
+            .workspace_delete(&req.id)?)
+    })
+    .await;
+    #[cfg(mobile)]
+    crate::lifecycle::refresh_reminders(&handle);
+    out
 }
 
 /// `workspace_touch_recent` request.

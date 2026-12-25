@@ -1,16 +1,21 @@
 /**
  * Find & replace across the workbook (`sheet_find` / `sheet_replace`): a floating panel at the grid's top-right
- * with live results ("3 of 12"), ↵ / ⇧↵ to step, match case / whole cell / search formulas, and replace.
+ * with live results ("3 of 12"), ↵ / ⇧↵ to step; the caret opens replace and the options, in words.
  */
 import { AnimatePresence, m } from 'motion/react';
-import { ArrowDown, ArrowUp, CaseSensitive, ChevronRight, Replace, Sigma, WholeWord, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { cn } from '@/lib/cn';
 import { Button } from '@/ui/Button';
 import { IconButton } from '@/ui/IconButton';
-import { Tooltip } from '@/ui/Tooltip';
 import { presets } from '@/ui/motion/presets';
 import { useGridSelector, type GridController } from './GridController';
+
+const OPTIONS = [
+  ['matchCase', 'Match case'],
+  ['wholeCell', 'Whole cell'],
+  ['inFormulas', 'In formulas'],
+] as const;
 
 export function FindPanel({ ctrl }: { ctrl: GridController }) {
   // Closed: nothing to show, so selection moves don't re-render the panel.
@@ -38,6 +43,7 @@ export function FindPanel({ ctrl }: { ctrl: GridController }) {
     schedule();
   };
   const n = f.results.length;
+  const options = OPTIONS.filter(([k]) => f[k]).length;
   const close = () => {
     ctrl.setFind({ open: false, results: [], index: -1 });
     ctrl.focusGrid?.();
@@ -50,7 +56,7 @@ export function FindPanel({ ctrl }: { ctrl: GridController }) {
       {f.open ? (
         <m.div className="emp-sheet-find" role="search" {...presets.menu} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), close())}>
           <div className="emp-find-row">
-            <IconButton size="xs" icon={ChevronRight} label={f.replace ? 'Hide replace' : 'Show replace'} className={cn('emp-find-expand', f.replace && 'is-open')} onClick={() => ctrl.setFind({ replace: !f.replace })} />
+            <IconButton size="xs" icon={ChevronRight} label={f.replace ? 'Hide replace and options' : 'Replace and options'} className={cn('emp-find-expand', f.replace && 'is-open')} onClick={() => ctrl.setFind({ replace: !f.replace })} />
             <div className="emp-find-field">
               <input
                 ref={inputRef}
@@ -72,21 +78,7 @@ export function FindPanel({ ctrl }: { ctrl: GridController }) {
               <span className="emp-find-count" aria-live="polite">
                 {f.query ? (n ? `${f.index + 1} of ${n}` : f.busy ? '…' : 'No results') : ''}
               </span>
-              <Tooltip content="Match case">
-                <button type="button" className={cn('emp-find-opt', f.matchCase && 'is-on')} aria-pressed={f.matchCase} aria-label="Match case" onClick={() => toggle('matchCase')}>
-                  <CaseSensitive size={15} aria-hidden />
-                </button>
-              </Tooltip>
-              <Tooltip content="Whole cell">
-                <button type="button" className={cn('emp-find-opt', f.wholeCell && 'is-on')} aria-pressed={f.wholeCell} aria-label="Match whole cell" onClick={() => toggle('wholeCell')}>
-                  <WholeWord size={15} aria-hidden />
-                </button>
-              </Tooltip>
-              <Tooltip content="Search formulas">
-                <button type="button" className={cn('emp-find-opt', f.inFormulas && 'is-on')} aria-pressed={f.inFormulas} aria-label="Search formulas" onClick={() => toggle('inFormulas')}>
-                  <Sigma size={15} aria-hidden />
-                </button>
-              </Tooltip>
+              {!f.replace && options ? <span className="emp-find-on">{`${options} option${options > 1 ? 's' : ''} on`}</span> : null}
             </div>
             <IconButton size="xs" icon={ArrowUp} label="Previous" shortcut="shift+enter" disabled={!n} onClick={() => void ctrl.stepFind(-1)} />
             <IconButton size="xs" icon={ArrowDown} label="Next" shortcut="enter" disabled={!n} onClick={() => void ctrl.stepFind(1)} />
@@ -110,12 +102,22 @@ export function FindPanel({ ctrl }: { ctrl: GridController }) {
                   }}
                 />
               </div>
-              <Button size="xs" variant="secondary" icon={Replace} disabled={!n} onClick={() => void ctrl.replace(false)}>
+              <Button size="xs" variant="secondary" disabled={!n} onClick={() => void ctrl.replace(false)}>
                 Replace
               </Button>
               <Button size="xs" variant="ghost" disabled={!n} onClick={() => void ctrl.replace(true)}>
                 All
               </Button>
+            </div>
+          ) : null}
+          {f.replace ? (
+            <div className="emp-find-row emp-find-opts" role="group" aria-label="Find options">
+              <span className="emp-find-spacer" />
+              {OPTIONS.map(([k, label]) => (
+                <button key={k} type="button" className={cn('emp-find-word', f[k] && 'is-on')} aria-pressed={f[k]} onClick={() => toggle(k)}>
+                  {label}
+                </button>
+              ))}
             </div>
           ) : null}
           {elsewhere ? <div className="emp-find-note">On sheet “{elsewhere}”</div> : null}

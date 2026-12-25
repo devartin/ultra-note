@@ -1,11 +1,11 @@
 /**
- * Connections (1.0 brief §2.4): one Google row (connect / connected as <email> / disconnect, with the two choices),
- * calendar events kept from a disconnected account, Google Docs and Sheets import by link (sending a document,
- * spreadsheet or database to Google is in the Export menu at the top of its page), and market data in one line. More options: the Google client, the
- * calendars to show, the market data sources and their keys (EE-N06: no fallback order, rate limits or terms on the
- * first screen), and every saved key.
+ * Connections (1.0 brief §2.4): Google in one row (connect; then the account, what it may do, Import… by link, and "…" for the
+ * rare things) and market data in one line. Sending a document or spreadsheet to Google is in the Export menu of its page.
+ * Calendar events kept from a disconnected account have a row of their own while there are any. More options, a fold each:
+ * the calendars to download and the Google client, the market data sources and their keys (EE-N06: no fallback order, rate
+ * limits or terms on the first screen), and every saved key. That keys are not protected is said in sight, never folded away.
  */
-import { FileSpreadsheet, FileText, KeyRound, RefreshCw, Trash2 } from "lucide-react";
+import { CalendarDays, Ellipsis, FileSpreadsheet, FileText, KeyRound, ListChecks, Trash2, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { GoogleAccount, GoogleCalendarInfo, GoogleFeature, ProviderInfo, SecretInfo } from "@/backend/types";
@@ -27,23 +27,35 @@ import { IconButton } from "@/ui/IconButton";
 import { Skeleton } from "@/ui/Skeleton";
 import { motionMs } from "@/ui/motion/register";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
-import { Block, Group, MoreOptions, Row, SectionHeader, useSettingsUi } from "../parts";
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/ui/Menu";
+import { keyStorageOf } from "@/features/integrations/keyStorage";
+import type { FoldId } from "../meta";
+import { Block, Fold, Group, Hint, MoreOptions, Row, SectionHeader, useSettingsUi } from "../parts";
 
 const KIND: Record<SecretInfo["kind"], string> = {
   api_key: "Key",
   oauth: "Google account",
-  client: "Google client",
+  client: "Google client ID",
   field: "Secret",
 };
 
-/** Which sources give prices right now, in one sentence. */
+const usableSources = (list: ProviderInfo[]) => list.filter((p) => p.enabled && (!p.needsKey || p.configured));
+const andList = (names: string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+
+/** Whether prices come in right now, in one sentence. */
 function marketLine(list: ProviderInfo[] | null): string {
   if (!list) return "Checking…";
-  const usable = list.filter((p) => p.enabled && (!p.needsKey || p.configured));
+  const usable = usableSources(list);
   if (!usable.length) return "All sources are off, so prices don’t update.";
-  const names = usable.map((p) => (p.needsKey ? `${p.name} (your key)` : p.name));
-  const joined = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return usable.some((p) => p.needsKey) ? `Prices come from ${joined}.` : `Prices come from ${joined}. Free, no key needed.`;
+  return usable.some((p) => p.needsKey) ? "Live stock prices are on." : "Free prices are on. A key adds live stock prices.";
+}
+
+/** Opens a fold in place and brings it into view once both levels have opened (a programmatic jump never smooth-scrolls). */
+function openFold(fold: FoldId, anchor: string) {
+  const ui = useSettingsUi.getState();
+  ui.setMore("connections", true);
+  ui.setFold(fold, true);
+  window.setTimeout(() => requestAnimationFrame(() => document.querySelector(`.st-pane [data-setting="${anchor}"]`)?.scrollIntoView({ block: "start", behavior: "auto" })), motionMs("sectionExpand", isReducedMotion()));
 }
 
 /** Connect Google and Import from Google open as a step in place of this section (VIS-12), never as a second dialog on
@@ -59,11 +71,11 @@ export function ConnectionsSection() {
   // Back from a step, focus returns to the button that opened it (the row it is in, then its label).
   const returnTo = useRef<{ row: string; label: RegExp } | null>(null);
   const setSetup = useCallback((s: SetupStep | null) => {
-    if (s) returnTo.current = { row: s.changeClient ? "google-client" : "google", label: s.changeClient ? /^Change client/ : /Google/ };
+    if (s) returnTo.current = { row: "google", label: /^(Connect|Reconnect|Add client|Import|More)/ };
     setStep(s);
   }, []);
   const setImportKind = useCallback((k: LinkKind | null) => {
-    if (k) returnTo.current = { row: "google-docs-sheets", label: k === "doc" ? /^Import a document/ : /^Import a spreadsheet/ };
+    if (k) returnTo.current = { row: "google", label: /^(Import|More)/ };
     setImportStep(k);
   }, []);
   useEffect(() => {
@@ -71,10 +83,11 @@ export function ConnectionsSection() {
     if (setup || importKind || !r) return;
     returnTo.current = null;
     const row = document.querySelector(`.st-pane [data-setting="${r.row}"]`);
-    const b = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => r.label.test(x.textContent?.trim() ?? ""));
+    const b = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => r.label.test(x.getAttribute("aria-label") ?? x.textContent?.trim() ?? ""));
     b?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: "nearest" });
   }, [setup, importKind]);
+  const storage = keyStorageOf(vault);
   const { status, refresh } = useGoogleStatus(true);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const moreOpen = useSettingsUi((s) => !!s.more.connections);
@@ -123,106 +136,132 @@ export function ConnectionsSection() {
 
   return (
     <div>
-      <SectionHeader title="Connections" description={connectionsLine(vault)} />
+      <SectionHeader title="Connections" />
 
       <Group>
-        <GoogleRow status={status} onChanged={changed} onSetup={setSetup} />
+        <GoogleRow status={status} onChanged={changed} onSetup={setSetup} onImport={setImportKind} />
         {(status?.kept ?? []).map((k) => (
           <KeptEventsRow key={k.accountId} kept={k} onChanged={changed} />
         ))}
-        <DocsSheetsRow onImport={setImportKind} />
         <Row id="market-data" label="Market data" description={marketLine(providers)}>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              useSettingsUi.getState().setMore("connections", true);
-              // Once More options has opened (its 160ms expand, register sectionExpand), bring the sources into view
-              // at once: a programmatic jump never smooth-scrolls (brief §4 C0; CRT-13).
-              window.setTimeout(
-                () =>
-                  requestAnimationFrame(() =>
-                    document.querySelector('.st-pane [data-setting="market-providers"]')?.scrollIntoView({ block: "start", behavior: "auto" }),
-                  ),
-                motionMs("sectionExpand", isReducedMotion()),
-              );
-            }}
-          >
-            Sources and keys
-          </Button>
+          <Button onClick={() => openFold("sources", "market-providers")}>Sources and keys</Button>
         </Row>
       </Group>
+      {storage === "obfuscated" ? <Hint className="st-warn">{connectionsLine(vault)}</Hint> : null}
 
-      <MoreOptions section="connections">
+      <MoreOptions section="connections" hint={status && (status.clientConfigured || primaryAccount(status)) ? "calendars to download, price sources, saved keys" : "price sources, saved keys"}>
         <GoogleMore status={status} onSetup={setSetup} />
-        <Group id="market-providers" title="Market data sources" description="Free sources work without a key. A free Finnhub or Tiingo key adds live stock prices, search and dividends.">
-          <Block>
-            <ProvidersPanel compact onChange={() => setRev((r) => r + 1)} />
-          </Block>
-        </Group>
-        <SavedKeys key={rev} hidden={(status?.kept ?? []).map((k) => k.accountId)} onChanged={changed} />
+        <Fold id="sources" title="Market data sources" anchor="market-providers" summary={providers ? andList(usableSources(providers).map((p) => p.name)) || "All off" : undefined}>
+          <ProvidersPanel compact onChange={() => setRev((r) => r + 1)} />
+        </Fold>
+        <Fold id="keys" title="Saved keys" anchor="api-keys">
+          <SavedKeys key={rev} hidden={(status?.kept ?? []).map((k) => k.accountId)} onChanged={changed} />
+          {storage && storage !== "obfuscated" ? <Hint className="st-after">{connectionsLine(vault)}</Hint> : null}
+        </Fold>
       </MoreOptions>
     </div>
   );
 }
 
-/** Connect, connected as <email>, reconnect, disconnect. */
-function GoogleRow({ status, onChanged, onSetup }: { status: ReturnType<typeof useGoogleStatus>["status"]; onChanged: () => void; onSetup: (s: SetupStep) => void }) {
+/** Connect; then who is signed in and what Ultranote may use, Import…, and "…" for what is rarely needed. */
+function GoogleRow({ status, onChanged, onSetup, onImport }: { status: ReturnType<typeof useGoogleStatus>["status"]; onChanged: () => void; onSetup: (s: SetupStep) => void; onImport: (k: LinkKind) => void }) {
   const [disconnecting, setDisconnecting] = useState<GoogleAccount | null>(null);
   if (!status) {
     return (
       <Block id="google">
-        <Skeleton height={40} radius={10} />
+        <Skeleton height={32} />
       </Block>
     );
   }
   const account = primaryAccount(status);
   // A reconnect asks again for what the account already allows, nothing new.
   const connect = () => onSetup({ feature: grantedFeature(account), changeClient: false });
+  const email = account?.email || "your Google account";
   let description: string;
-  let actions;
+  let main;
+  const works = !!account && account.status === "ok" && status.clientConfigured;
   if (account && !status.clientConfigured) {
     // The client was deleted under Saved keys: the account can't reach Google until it is added again.
-    description = `Signed in as ${account.email || "your Google account"}, but Google’s sign-in client was deleted, so Ultranote can’t reach Google. Add the client again to keep using it.`;
-    actions = (
-      <>
-        <Button size="sm" variant="secondary" onClick={connect}>
-          Add client…
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => setDisconnecting(account)}>
-          Disconnect…
-        </Button>
-      </>
-    );
+    description = `Signed in as ${email}, but Google’s client ID was deleted, so Ultranote can’t reach Google. Add it again to keep using it.`;
+    main = <Button onClick={connect}>Add client ID…</Button>;
+  } else if (account && account.status !== "ok") {
+    description = `${account.email || "Your Google account"} needs to sign in again.`;
+    main = <Button onClick={connect}>Reconnect…</Button>;
   } else if (account) {
     const granted = grantedLabel(account);
-    description = account.status === "ok" ? `Connected as ${account.email || "your Google account"}${granted ? `. Ultranote can use ${granted}.` : "."}` : `${account.email || "Your Google account"} needs to sign in again.`;
-    actions = (
-      <>
-        {account.status !== "ok" ? (
-          <Button size="sm" variant="secondary" onClick={connect}>
-            Reconnect
-          </Button>
-        ) : null}
-        <Button size="sm" variant={account.status !== "ok" ? "ghost" : "secondary"} onClick={() => setDisconnecting(account)}>
-          Disconnect…
-        </Button>
-      </>
+    description = granted ? `${email}, ${granted}` : email;
+    main = (
+      <Menu>
+        <MenuTrigger asChild>
+          <Button>Import…</Button>
+        </MenuTrigger>
+        <MenuContent width={264} align="end">
+          <ImportItems onImport={onImport} />
+          <MenuSeparator />
+          <MenuLabel>To send one to Google, use “Export” on its page</MenuLabel>
+        </MenuContent>
+      </Menu>
     );
   } else {
-    description = status.clientConfigured ? "Your Google client is saved. Connect to sign in with your Google account." : "See your Google Calendar next to your tasks, and bring Google Docs and Sheets in and out of Ultranote.";
-    actions = (
-      <Button size="sm" variant="secondary" onClick={connect}>
-        {status.clientConfigured ? "Connect" : "Connect Google…"}
-      </Button>
-    );
+    description = "Your calendar beside your tasks, and Google Docs and Sheets.";
+    main = <Button onClick={connect}>Connect Google…</Button>;
   }
   return (
     <>
       <Row id="google" label="Google" description={description}>
-        <div className="flex items-center gap-2">{actions}</div>
+        {main}
+        <Menu>
+          <MenuTrigger asChild>
+            <IconButton icon={Ellipsis} label="More for Google" noTooltip />
+          </MenuTrigger>
+          <MenuContent width={264} align="end">
+            {works ? null : (
+              <>
+                <MenuLabel>Import from Google</MenuLabel>
+                <ImportItems onImport={onImport} />
+              </>
+            )}
+            {works && !hasScope(account, "calendar") ? (
+              <MenuItem icon={CalendarDays} onSelect={() => onSetup({ feature: "calendar", changeClient: false })}>
+                Allow Google Calendar…
+              </MenuItem>
+            ) : null}
+            {works && hasScope(account, "calendar") ? (
+              <MenuItem icon={ListChecks} onSelect={() => openFold("calendars", "google-calendars")}>
+                Calendars to download
+              </MenuItem>
+            ) : null}
+            {status.clientConfigured ? (
+              <MenuItem icon={KeyRound} onSelect={() => onSetup({ feature: grantedFeature(account), changeClient: true })}>
+                Change client ID…
+              </MenuItem>
+            ) : null}
+            {account ? (
+              <>
+                <MenuSeparator />
+                <MenuItem icon={Unplug} destructive onSelect={() => setDisconnecting(account)}>
+                  Disconnect…
+                </MenuItem>
+              </>
+            ) : null}
+          </MenuContent>
+        </Menu>
       </Row>
       <DisconnectDialog account={disconnecting} onClose={() => setDisconnecting(null)} onDone={onChanged} />
+    </>
+  );
+}
+
+/** Both work by a link; without an account the import asks to connect, for that one thing only. */
+function ImportItems({ onImport }: { onImport: (k: LinkKind) => void }) {
+  return (
+    <>
+      <MenuItem icon={FileText} onSelect={() => onImport("doc")}>
+        A document from a link
+      </MenuItem>
+      <MenuItem icon={FileSpreadsheet} onSelect={() => onImport("sheet")}>
+        A spreadsheet from a link
+      </MenuItem>
     </>
   );
 }
@@ -291,33 +330,12 @@ function DisconnectDialog({ account, onClose, onDone }: { account: GoogleAccount
   );
 }
 
-/** Import a document or a spreadsheet by its link (sending one to Google is on its page: Export, Google Docs/Sheets). */
-function DocsSheetsRow({ onImport: open }: { onImport: (k: LinkKind) => void }) {
-  return (
-    <>
-      {/* Stacked: actions beside the label left it a few words wide at the 800 px minimum window. */}
-      <Row id="google-docs-sheets" stacked label="Google Docs and Google Sheets" description="Bring a document or spreadsheet in by its link. To send one of yours to Google, open it and choose Export at the top.">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" icon={FileText} onClick={() => open("doc")}>
-            Import a document
-          </Button>
-          <Button size="sm" variant="secondary" icon={FileSpreadsheet} onClick={() => open("sheet")}>
-            Import a spreadsheet
-          </Button>
-        </div>
-      </Row>
-    </>
-  );
-}
-
 /** Calendar events kept from a disconnected account: still in Calendar, no longer updated, deleted from here. */
 function KeptEventsRow({ kept, onChanged }: { kept: { accountId: string; email: string }; onChanged: () => void }) {
   const [confirm, setConfirm] = useState(false);
   return (
-    <Row id="google-kept" label="Saved Google Calendar events" description={`From ${kept.email || "a Google account you disconnected"}. They show in Calendar but no longer update. Connect this Google account again to update them.`}>
-      <Button size="sm" variant="secondary" onClick={() => setConfirm(true)}>
-        Delete…
-      </Button>
+    <Row id="google-kept" label="Saved Google Calendar events" description={`From ${kept.email || "a Google account you disconnected"}. They no longer update.`}>
+      <Button onClick={() => setConfirm(true)}>Delete…</Button>
       <AlertDialog
         open={confirm}
         onOpenChange={setConfirm}
@@ -343,19 +361,19 @@ function KeptEventsRow({ kept, onChanged }: { kept: { accountId: string; email: 
   );
 }
 
-/** More options: the Google client and the calendars to show. */
+/** More options: the calendars to download, and the Google client ID. */
 function GoogleMore({ status, onSetup }: { status: ReturnType<typeof useGoogleStatus>["status"]; onSetup: (s: SetupStep) => void }) {
   const account = primaryAccount(status);
   if (!status || (!status.clientConfigured && !account)) return null;
   return (
-    <Group id="google-more" title="Google">
-      <Row id="google-client" label="Google client" description="The sign-in details you made in your Google account so Ultranote can connect to it.">
-        <Button size="sm" variant="secondary" onClick={() => onSetup({ feature: grantedFeature(account), changeClient: true })}>
-          Change client…
+    <Fold id="calendars" title="Google calendars to download">
+      {account && account.status === "ok" && hasScope(account, "calendar") ? <Calendars account={account} /> : null}
+      <Row id="google-client" label="Google client ID" description="What you made at Google so Ultranote can connect.">
+        <Button variant="ghost" onClick={() => onSetup({ feature: grantedFeature(account), changeClient: true })}>
+          Change…
         </Button>
       </Row>
-      {account && account.status === "ok" && hasScope(account, "calendar") ? <Calendars account={account} /> : null}
-    </Group>
+    </Fold>
   );
 }
 
@@ -397,28 +415,29 @@ function Calendars({ account }: { account: GoogleAccount }) {
     }
   };
   return (
-    <Row id="google-calendars" stacked label="Calendars to show" description="Shown in Calendar and on Home. Read-only, saved on this device.">
-      <div className="flex w-full flex-col gap-1">
+    <Block id="google-calendars">
+      <div className="st-cals">
         {!cals ? (
-          <Skeleton height={32} radius={10} />
+          <Skeleton height={32} />
         ) : !cals.length ? (
-          <p className="text-caption text-tertiary">No calendars yet. They appear after the first sync.</p>
+          <Hint>No calendars yet. They appear after the first sync.</Hint>
         ) : (
           cals.map((c) => <Checkbox key={c.id} checked={c.selected} onCheckedChange={(v) => void toggle(c.id, v)} label={c.summary} description={c.primary ? "Your main calendar" : undefined} />)
         )}
-        <div>
-          <Button size="sm" variant="secondary" icon={RefreshCw} loading={syncing} onClick={() => void syncNow()}>
+        <div className="st-cals-foot">
+          <Hint>Unticked calendars are not downloaded.</Hint>
+          <Button size="sm" loading={syncing} onClick={() => void syncNow()}>
             Sync now
           </Button>
         </div>
       </div>
-    </Row>
+    </Block>
   );
 }
 
 /** What deleting a saved key does, in words. */
 function deleteWhat(s: SecretInfo | null): string {
-  if (s?.provider === "google-client") return "Google stops working in Ultranote until you add the client again.";
+  if (s?.provider === "google-client") return "Google stops working in Ultranote until you add the client ID again.";
   if (s?.provider === "google" && s.kind === "oauth") return "Ultranote disconnects from this Google account and deletes its saved calendar events.";
   return "Anything using it stops working until you add it again.";
 }
@@ -438,13 +457,13 @@ function SavedKeys({ hidden, onChanged }: { hidden: string[]; onChanged: () => v
   }, []);
   useEffect(() => load(), [load]);
   return (
-    <Group id="api-keys" title="Saved keys and connections" description="A saved key is never shown again, only its last four characters.">
+    <>
       {!list ? (
         <Block>
-          <Skeleton height={40} radius={10} />
+          <Skeleton height={32} />
         </Block>
       ) : !list.filter((s) => !hidden.includes(s.id)).length ? (
-        <Row label="No keys saved" description="Keys you add for market data, and your Google connection, show here." />
+        <Hint>Keys you add for market data, and your Google connection, show here.</Hint>
       ) : (
         list
           .filter((s) => !hidden.includes(s.id))
@@ -495,6 +514,6 @@ function SavedKeys({ hidden, onChanged }: { hidden: string[]; onChanged: () => v
           }
         }}
       />
-    </Group>
+    </>
   );
 }

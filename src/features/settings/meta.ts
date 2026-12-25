@@ -11,6 +11,39 @@ import { Archive, Cable, Info, Palette, Settings2, ShieldCheck, type LucideIcon 
 
 export type SectionId = "general" | "appearance" | "security" | "data" | "connections" | "about";
 
+/** A line in a section's More options (or in About) that opens in place. */
+export type FoldId =
+  | "new-pages" | "writing" | "reading"
+  | "locking" | "checks" | "checklist" | "security-log" | "request-log" | "disk"
+  | "backup-folder" | "backup-history" | "backup-file" | "trash" | "maintenance"
+  | "calendars" | "sources" | "keys"
+  | "faq" | "password-strength" | "support" | "licences";
+
+/** Their names, as search results say where a setting is. */
+export const FOLD_TITLES: Record<FoldId, string> = {
+  "new-pages": "New pages",
+  writing: "Writing",
+  reading: "Numbers and reading",
+  locking: "Locking and screen",
+  checks: "Encryption and checks",
+  checklist: "Security checklist",
+  "security-log": "Security log",
+  "request-log": "Request log",
+  disk: "What’s visible on disk",
+  "backup-folder": "Folder and how many to keep",
+  "backup-history": "Backup history",
+  "backup-file": "Backup file and password",
+  trash: "Trash",
+  maintenance: "Maintenance",
+  calendars: "Google calendars to download",
+  sources: "Market data sources",
+  keys: "Saved keys",
+  faq: "How encryption works",
+  "password-strength": "How strong is my password?",
+  support: "Files and support",
+  licences: "Open-source licenses",
+};
+
 export interface SectionMeta {
   id: SectionId;
   title: string;
@@ -23,11 +56,11 @@ export interface SectionMeta {
 
 export const SECTIONS: SectionMeta[] = [
   { id: "general", title: "General", icon: Settings2, description: "Your name, region, currency and start page.", keywords: ["profile", "name", "region", "language", "locale", "currency", "time zone", "timezone", "date format", "week", "clock", "start page"] },
-  { id: "appearance", title: "Appearance", icon: Palette, description: "Theme, accent, text size and motion.", keywords: ["theme", "dark mode", "light", "midnight", "accent", "colour", "color", "text size", "font", "motion", "animation", "reduce motion", "density", "contrast", "editor", "spell check"] },
+  { id: "appearance", title: "Appearance", icon: Palette, description: "Theme, accent color, text size and motion.", keywords: ["theme", "dark mode", "light", "midnight", "accent", "colour", "color", "text size", "font", "motion", "animation", "reduce motion", "density", "contrast", "editor", "spell check"] },
   { id: "security", title: "Privacy & security", icon: ShieldCheck, description: "Encryption, password, recovery key, auto-lock and privacy.", keywords: ["encryption", "password", "recovery key", "lock", "auto-lock", "privacy", "hide numbers", "offline", "network", "clipboard", "security log"] },
   { id: "data", title: "Backups & data", icon: Archive, description: "Automatic backups, restore, import, export and Trash.", keywords: ["backup", "snapshot", "restore", "import", "export", "trash", "notion", "markdown", "csv", "zip", "search index"] },
   { id: "connections", title: "Connections", icon: Cable, description: "Google and market data.", keywords: ["google", "calendar", "docs", "sheets", "market data", "quotes", "api keys", "providers", "integrations"] },
-  { id: "about", title: "About Ultranote", icon: Info, description: "Version, updates, licences, data folder and help.", keywords: ["version", "update", "licences", "licenses", "credits", "data folder", "logs", "diagnostics", "faq", "help"], foot: true },
+  { id: "about", title: "About Ultranote", icon: Info, description: "Version, updates, licenses, data folder and help.", keywords: ["version", "update", "licences", "licenses", "credits", "data folder", "logs", "diagnostics", "faq", "help"], foot: true },
 ];
 
 /** Pre-1.0 section ids and friendly words → the section that holds them now. */
@@ -71,6 +104,8 @@ export interface SettingEntry {
   keywords?: string[];
   /** Inside the section's More options. */
   more?: boolean;
+  /** Inside this fold (in More options, or in About). */
+  fold?: FoldId;
   /** Only shown on an encrypted workspace; otherwise search lands on the Encryption status, which turns it on. */
   needs?: "encryption";
   /** Only shown sometimes (e.g. after a restore); when absent, deep links land on this row instead. */
@@ -81,27 +116,29 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   // General
   { id: "profile-name", section: "general", title: "Your name", keywords: ["profile", "greeting"] },
   { id: "locale", section: "general", title: "Region", keywords: ["locale", "language", "number format", "decimal", "date format"] },
-  { id: "timezone", section: "general", title: "Time zone" },
-  { id: "week-start", section: "general", title: "First day of the week", keywords: ["monday", "sunday"] },
+  { id: "timezone", section: "general", title: "Time zone", more: true },
+  { id: "week-start", section: "general", title: "First day of the week", keywords: ["monday", "sunday"], more: true },
   { id: "currency", section: "general", title: "Currency", keywords: ["money", "usd", "eur", "base currency"] },
   { id: "start-page", section: "general", title: "Start page", keywords: ["open on launch", "home"] },
   { id: "date-format", section: "general", title: "Date format", more: true },
   { id: "clock", section: "general", title: "Clock", keywords: ["24-hour", "12-hour", "time format"], more: true },
   // Appearance
   { id: "theme", section: "appearance", title: "Theme", keywords: ["dark", "light", "midnight", "system"] },
-  { id: "accent", section: "appearance", title: "Accent colour", keywords: ["color", "iris", "jade", "graphite"] },
+  { id: "accent", section: "appearance", title: "Accent color", keywords: ["colour", "iris", "jade", "graphite"] },
   { id: "text-size", section: "appearance", title: "Text size", keywords: ["font size", "bigger", "smaller", "zoom"] },
-  { id: "motion", section: "appearance", title: "Reduce motion", keywords: ["animation", "motion"] },
-  { id: "density", section: "appearance", title: "Density", keywords: ["compact", "comfortable"], more: true },
-  { id: "page-font", section: "appearance", title: "New page style", keywords: ["serif", "mono", "font", "full width", "small text"], more: true },
-  { id: "spellcheck", section: "appearance", title: "Spell check", keywords: ["spelling", "dictionary"], more: true },
-  { id: "typography", section: "appearance", title: "Smart quotes and dashes", keywords: ["typography"], more: true },
-  { id: "markdown-shortcuts", section: "appearance", title: "Markdown shortcuts", more: true },
-  { id: "number-colors", section: "appearance", title: "Gain and loss colours", keywords: ["colour blind", "cvd", "east asian", "red green", "numbers"], more: true },
-  { id: "contrast", section: "appearance", title: "Contrast", keywords: ["accessibility", "borders"], more: true },
-  { id: "readable-font", section: "appearance", title: "Readable font", keywords: ["atkinson", "dyslexia", "accessibility"], more: true },
-  { id: "letter-spacing", section: "appearance", title: "Wider letter spacing", keywords: ["accessibility", "spacing"], more: true },
-  { id: "celebrations", section: "appearance", title: "Celebrations", keywords: ["confetti"], more: true },
+  { id: "motion", section: "appearance", title: "Motion", keywords: ["animation", "reduce motion", "reduced"] },
+  { id: "density", section: "appearance", title: "Density", keywords: ["compact", "comfortable"], more: true, fold: "reading" },
+  { id: "page-font", section: "appearance", title: "New page style", keywords: ["serif", "mono", "font"], more: true, fold: "new-pages" },
+  { id: "full-width", section: "appearance", title: "Full width", keywords: ["wide pages", "page width"], more: true, fold: "new-pages" },
+  { id: "small-text", section: "appearance", title: "Small text", keywords: ["smaller page text"], more: true, fold: "new-pages" },
+  { id: "spellcheck", section: "appearance", title: "Spell check", keywords: ["spelling", "dictionary"], more: true, fold: "writing" },
+  { id: "typography", section: "appearance", title: "Smart quotes and dashes", keywords: ["typography"], more: true, fold: "writing" },
+  { id: "markdown-shortcuts", section: "appearance", title: "Markdown shortcuts", more: true, fold: "writing" },
+  { id: "number-colors", section: "appearance", title: "Gain and loss colors", keywords: ["colours", "color blind", "colour blind", "cvd", "east asian", "red green", "numbers"], more: true, fold: "reading" },
+  { id: "contrast", section: "appearance", title: "Contrast", keywords: ["accessibility", "borders"], more: true, fold: "reading" },
+  { id: "readable-font", section: "appearance", title: "Readable font", keywords: ["atkinson", "dyslexia", "accessibility"], more: true, fold: "reading" },
+  { id: "letter-spacing", section: "appearance", title: "Wider letter spacing", keywords: ["accessibility", "spacing"], more: true, fold: "reading" },
+  { id: "celebrations", section: "appearance", title: "Celebrations", keywords: ["confetti"], more: true, fold: "reading" },
   // Privacy & security
   { id: "encryption", section: "security", title: "Encryption", keywords: ["encrypt", "decrypt", "password"] },
   { id: "change-password", section: "security", title: "Password", keywords: ["change password"], needs: "encryption" },
@@ -109,43 +146,55 @@ export const SETTING_ENTRIES: SettingEntry[] = [
   { id: "auto-lock", section: "security", title: "Lock when idle", keywords: ["auto-lock", "idle", "lock now"], needs: "encryption" },
   { id: "hide-numbers", section: "security", title: "Hide numbers on launch", keywords: ["privacy", "mask", "amounts"] },
   { id: "offline", section: "security", title: "Offline mode", keywords: ["network", "internet"] },
-  { id: "security-checklist", section: "security", title: "Security checklist", keywords: ["score"], more: true },
-  { id: "lock-triggers", section: "security", title: "Lock on sleep and screen lock", keywords: ["sleep", "screen lock", "background", "session"], more: true, needs: "encryption" },
-  { id: "blur-inactive", section: "security", title: "Blur when inactive", more: true },
-  { id: "clipboard", section: "security", title: "Clear copied secrets", keywords: ["clipboard", "copy"], more: true },
-  { id: "remote-images", section: "security", title: "Images from the web", keywords: ["remote", "tracking"], more: true },
-  { id: "network-log", section: "security", title: "Request log", keywords: ["network", "requests", "log"], more: true },
-  { id: "security-log", section: "security", title: "Security log", keywords: ["history", "events"], more: true },
-  { id: "integrity", section: "security", title: "Integrity check", keywords: ["tamper", "damaged"], more: true },
-  { id: "key-strength", section: "security", title: "Key strength", keywords: ["benchmark", "strengthen", "kdf"], more: true, needs: "encryption" },
-  { id: "disk-visibility", section: "security", title: "What’s visible on disk", keywords: ["metadata", "full-disk encryption", "filevault", "bitlocker"], more: true },
+  { id: "security-checklist", section: "security", title: "Security checklist", keywords: ["score"], more: true, fold: "checklist" },
+  { id: "lock-triggers", section: "security", title: "Lock on sleep", keywords: ["sleep", "lid"], more: true, needs: "encryption", fold: "locking" },
+  { id: "lock-screen", section: "security", title: "Lock when the screen locks", keywords: ["screen lock", "switch users"], more: true, needs: "encryption", fold: "locking" },
+  { id: "lock-background", section: "security", title: "Lock in the background", keywords: ["minimized", "another app"], more: true, needs: "encryption", fold: "locking" },
+  { id: "lock-session", section: "security", title: "Lock after a long session", keywords: ["session limit", "hours"], more: true, needs: "encryption", fold: "locking" },
+  { id: "blur-inactive", section: "security", title: "Blur when inactive", more: true, fold: "locking" },
+  { id: "clipboard", section: "security", title: "Clear copied secrets", keywords: ["clipboard", "copy"], more: true, fold: "locking" },
+  { id: "remote-images", section: "security", title: "Images from the web", keywords: ["remote", "tracking"], more: true, fold: "locking" },
+  { id: "network-log", section: "security", title: "Request log", keywords: ["network", "requests", "log"], more: true, fold: "request-log" },
+  { id: "security-log", section: "security", title: "Security log", keywords: ["history", "events"], more: true, fold: "security-log" },
+  { id: "integrity", section: "security", title: "Integrity check", keywords: ["tamper", "damaged"], more: true, fold: "checks" },
+  { id: "key-strength", section: "security", title: "Key strength", keywords: ["benchmark", "strengthen", "kdf"], more: true, needs: "encryption", fold: "checks" },
+  { id: "encryption-off", section: "security", title: "Turn off encryption", keywords: ["decrypt", "remove password"], more: true, needs: "encryption", fold: "checks" },
+  { id: "disk-visibility", section: "security", title: "What’s visible on disk", keywords: ["metadata", "full-disk encryption", "filevault", "bitlocker"], more: true, fold: "disk" },
   // Backups & data
   { id: "snapshots", section: "data", title: "Automatic backups", keywords: ["snapshot", "backup password", "daily"] },
-  { id: "backup-location", section: "data", title: "Backup folder", keywords: ["where", "location", "synced folder"] },
-  { id: "backup-keep", section: "data", title: "Backups to keep", keywords: ["retention", "how many"] },
-  { id: "backup-now", section: "data", title: "Back up now", keywords: ["snapshot now"] },
+  { id: "backup-location", section: "data", title: "Backup folder", keywords: ["where", "location", "synced folder"], more: true, fold: "backup-folder" },
+  { id: "backup-keep", section: "data", title: "Backups to keep", keywords: ["retention", "how many"], more: true, fold: "backup-folder" },
+  { id: "backup-now", section: "data", title: "Back up now", keywords: ["backup", "backup now", "snapshot now"] },
   { id: "restore", section: "data", title: "Restore from a backup", keywords: ["restore"] },
   { id: "other-workspaces", section: "data", title: "Other workspaces on this computer", keywords: ["switch workspace", "restored", "original workspace", "go back"], fallback: "restore" },
   { id: "import", section: "data", title: "Import", keywords: ["notion", "markdown", "csv", "excel", "calendar", "ics", "bank", "ofx"] },
   { id: "export-everything", section: "data", title: "Export everything", keywords: ["archive", "take out", "folder"] },
-  { id: "trash-retention", section: "data", title: "Keep items in Trash", keywords: ["delete", "purge"] },
-  { id: "snapshot-list", section: "data", title: "Backup history", keywords: ["verify", "snapshots"], more: true },
-  { id: "backup-file", section: "data", title: "Save a backup file", keywords: ["empbackup", "manual backup", "move computer"], more: true },
-  { id: "search-index", section: "data", title: "Search index", keywords: ["rebuild", "reindex"], more: true },
-  { id: "jobs", section: "data", title: "Background jobs", more: true },
-  { id: "reset-layout", section: "data", title: "Reset window layout", keywords: ["sidebar width", "zoom"], more: true },
+  { id: "trash-retention", section: "data", title: "Keep items in Trash", keywords: ["delete", "purge"], more: true, fold: "trash" },
+  { id: "snapshot-list", section: "data", title: "Backup history", keywords: ["verify", "snapshots"], more: true, fold: "backup-history" },
+  { id: "backup-file", section: "data", title: "Save a backup file", keywords: ["empbackup", "manual backup", "move computer"], more: true, fold: "backup-file" },
+  { id: "backup-password", section: "data", title: "Backup password", keywords: ["change backup password", "remove backup password"], more: true, fold: "backup-file", fallback: "backup-file" },
+  { id: "search-index", section: "data", title: "Search index", keywords: ["rebuild", "reindex"], more: true, fold: "maintenance" },
+  { id: "jobs", section: "data", title: "Background jobs", keywords: ["running", "progress"], more: true, fold: "maintenance", fallback: "search-index" },
+  { id: "reset-layout", section: "data", title: "Reset window layout", keywords: ["sidebar width", "zoom"], more: true, fold: "maintenance" },
   // Connections
   { id: "google", section: "connections", title: "Google", keywords: ["calendar", "drive", "docs", "sheets"] },
+  { id: "google-docs-sheets", section: "connections", title: "Google Docs and Sheets", keywords: ["import from google", "google link", "gdoc", "gsheet"], fallback: "google" },
+  { id: "google-kept", section: "connections", title: "Saved Google Calendar events", keywords: ["disconnected account"], fallback: "google" },
+  { id: "google-calendars", section: "connections", title: "Google calendars", keywords: ["which calendars", "sync google calendar", "calendars to show"], more: true, fold: "calendars", fallback: "google" },
+  { id: "google-client", section: "connections", title: "Google client ID", keywords: ["client secret", "oauth client"], more: true, fold: "calendars", fallback: "google" },
   { id: "market-data", section: "connections", title: "Market data", keywords: ["quotes", "stocks", "prices"] },
-  { id: "market-providers", section: "connections", title: "Market data providers", keywords: ["finnhub", "tiingo", "api key"], more: true },
-  { id: "api-keys", section: "connections", title: "Saved keys and connections", keywords: ["secrets", "credentials"], more: true },
+  { id: "market-providers", section: "connections", title: "Market data providers", keywords: ["finnhub", "tiingo", "api key"], more: true, fold: "sources" },
+  { id: "api-keys", section: "connections", title: "Saved keys and connections", keywords: ["secrets", "credentials"], more: true, fold: "keys" },
   // About
+  { id: "report", section: "about", title: "Report a problem", keywords: ["bug", "support", "contact", "feedback"] },
   { id: "updates", section: "about", title: "Check for updates", keywords: ["github", "version", "new version"] },
-  { id: "data-folder", section: "about", title: "Data folder", keywords: ["show in folder", "files"] },
-  { id: "logs", section: "about", title: "Logs", keywords: ["log files", "bug report"] },
-  { id: "diagnostics", section: "about", title: "Copy diagnostics", keywords: ["support", "bug report"] },
-  { id: "faq", section: "about", title: "Questions about encryption", keywords: ["how encryption works", "password strength", "faq"] },
-  { id: "licences", section: "about", title: "Open-source licences", keywords: ["licenses", "credits"] },
+  { id: "update-auto", section: "about", title: "Check automatically", keywords: ["automatic updates"] },
+  { id: "data-folder", section: "about", title: "Data folder", keywords: ["show in folder", "files"], fold: "support", fallback: "diagnostics" },
+  { id: "logs", section: "about", title: "Logs", keywords: ["log files", "bug report"], fold: "support", fallback: "diagnostics" },
+  { id: "diagnostics", section: "about", title: "Copy diagnostics", keywords: ["support", "bug report"], fold: "support" },
+  { id: "faq", section: "about", title: "Questions about encryption", keywords: ["how encryption works", "password strength", "faq"], fold: "faq" },
+  { id: "password-strength", section: "about", title: "How strong is my password?", keywords: ["time to guess", "crack"], fold: "password-strength" },
+  { id: "licences", section: "about", title: "Open-source licenses", keywords: ["licences", "credits"], fold: "licences" },
 ];
 
 /** Pre-1.0 anchors → the row that replaced them. */
@@ -153,16 +202,20 @@ export const ANCHOR_ALIASES: Record<string, string> = {
   "security-score": "security-checklist",
   "image-location": "remote-images",
   export: "export-everything",
-  "full-width": "page-font",
-  "small-text": "page-font",
   transparency: "motion",
   effects: "motion",
 };
 
 /** The row an entry lands on in this workspace: `encryption` for rows that come with encryption when it is off. */
-export function landingFor(entry: SettingEntry, encrypted: boolean): { anchor: string; more: boolean } {
+export function landingFor(entry: SettingEntry, encrypted: boolean): { anchor: string; more: boolean; fold?: FoldId } {
   if (entry.needs === "encryption" && !encrypted) return { anchor: "encryption", more: false };
-  return { anchor: entry.id, more: !!entry.more };
+  return { anchor: entry.id, more: !!entry.more, fold: entry.fold };
+}
+
+/** Where a setting is, for a search result: "Privacy & security, Request log". */
+export function placeOf(entry: SettingEntry): string {
+  const section = SECTIONS.find((x) => x.id === entry.section)?.title ?? "";
+  return entry.fold ? `${section}, ${FOLD_TITLES[entry.fold]}` : entry.more ? `${section}, More options` : section;
 }
 
 /** Whether an entry's row is shown in this workspace (the palette can hide the others). */
@@ -175,6 +228,8 @@ export interface SettingsTarget {
   anchor?: string;
   /** The anchor sits in More options. */
   more: boolean;
+  /** …and in this fold. */
+  fold?: FoldId;
   /** The old id meant the keyboard shortcuts overlay. */
   shortcuts?: boolean;
   /** The entry behind the anchor (for `needs` / `fallback`). */
@@ -191,5 +246,5 @@ export function resolveTarget(raw: string | undefined): SettingsTarget {
   const anchorId = rawAnchor ? (ANCHOR_ALIASES[rawAnchor] ?? rawAnchor) : direct?.id;
   const entry = anchorId ? SETTING_ENTRIES.find((e) => e.id === anchorId) : undefined;
   const section = entry?.section ?? (direct ? direct.section : resolveSection(lower));
-  return { section, anchor: anchorId, more: !!entry?.more, entry };
+  return { section, anchor: anchorId, more: !!entry?.more, fold: entry?.fold, entry };
 }

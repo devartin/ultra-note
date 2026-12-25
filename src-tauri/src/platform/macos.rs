@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -30,10 +31,12 @@ use core_foundation_sys::runloop::{
 };
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, Imp, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::sel;
 use objc2_app_kit::{
-    NSWorkspace, NSWorkspaceScreensDidSleepNotification,
-    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
+    NSApplication, NSPasteboard, NSPasteboardTypeString, NSWorkspace,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName,
@@ -347,4 +350,122 @@ fn power_thread(
         iokit::IONotificationPortDestroy(port);
         drop(Box::from_raw(ctx));
     }
+}
+
+// ── Quitting ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Asked when the app is about to end; `true` makes macOS wait for [`end_now`].
+type AskToWait = Box<dyn Fn() -> bool + Send + Sync>;
+static ASK_TO_WAIT: OnceLock<AskToWait> = OnceLock::new();
+
+/// `NSTerminateNow` / `NSTerminateLater`.
+const TERMINATE_NOW: usize = 1;
+const TERMINATE_LATER: usize = 2;
+
+extern "C-unwind" fn should_terminate(_this: &AnyObject, _cmd: Sel, _app: &AnyObject) -> usize {
+    let wait = std::panic::catch_unwind(|| ASK_TO_WAIT.get().is_some_and(|ask| ask()));
+    if wait.unwrap_or(false) {
+        TERMINATE_LATER
+    } else {
+        TERMINATE_NOW
+    }
+}
+
+/// Puts `ask` in front of every way macOS ends the app: Cmd+Q, Quit in the menu and the Dock, logging out. Without it
+/// `terminate:` goes straight to `applicationWillTerminate:` and the page never gets to save what was just typed.
+/// tao's delegate does not implement `applicationShouldTerminate:`, so the method is added to its class. Main thread.
+pub(super) fn before_quit(ask: AskToWait) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    let app = NSApplication::sharedApplication(mtm);
+    let delegate = app.delegate().ok_or("the app has no delegate")?;
+    let object: &AnyObject = (*delegate).as_ref();
+    let class = object.class();
+    let selector = sel!(applicationShouldTerminate:);
+    if class.instance_method(selector).is_some() {
+        return Err("the delegate already answers applicationShouldTerminate:".into());
+    }
+    ASK_TO_WAIT
+        .set(ask)
+        .map_err(|_| "already installed".to_owned())?;
+    // SAFETY: `should_terminate` has the signature of `-applicationShouldTerminate:` (`NSUInteger` result, `self`,
+    // `_cmd` and one object), which the type string "Q@:@" describes; the class is a live, registered class that does
+    // not have the method yet; IMPs are called with the C-unwind convention.
+    let added = unsafe {
+        let imp: Imp = std::mem::transmute::<
+            extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize,
+            Imp,
+        >(should_terminate);
+        objc2::ffi::class_addMethod(
+            std::ptr::from_ref(class).cast_mut(),
+            selector,
+            imp,
+            c"Q@:@".as_ptr(),
+        )
+    };
+    if added != Bool::YES {
+        return Err("class_addMethod failed".into());
+    }
+    // AppKit asks which methods the delegate has when it is set: set it again.
+    app.setDelegate(None);
+    app.setDelegate(Some(&delegate));
+    Ok(())
+}
+
+mod dispatch {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        pub static _dispatch_main_q: c_void;
+        pub fn dispatch_async_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+    }
+}
+
+extern "C" fn reply_yes(_: *mut c_void) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
+    }
+}
+
+/// Lets macOS go on ending the app after [`before_quit`] asked it to wait. Any thread. The main queue also runs while
+/// AppKit waits (it waits in a modal run loop).
+pub(super) fn end_now() {
+    // SAFETY: `_dispatch_main_q` is libdispatch's main queue, valid for the life of the process; `reply_yes` ignores
+    // its context.
+    unsafe {
+        dispatch::dispatch_async_f(
+            &raw const dispatch::_dispatch_main_q,
+            std::ptr::null_mut(),
+            reply_yes,
+        );
+    }
+}
+
+// ── Copied secrets ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Clipboard managers leave out what carries this type (nspasteboard.org).
+const CONCEALED: &str = "org.nspasteboard.ConcealedType";
+
+/// Puts a secret on the clipboard. Returns the clipboard's change count, which says later whether it is still there
+/// without reading the clipboard (macOS asks the person before an app may read it).
+pub(super) fn copy_concealed(text: &str) -> Option<isize> {
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    // SAFETY: an immutable `NSString` constant exported by AppKit.
+    let plain = unsafe { NSPasteboardTypeString };
+    let ok = board.setString_forType(&NSString::from_str(text), plain);
+    board.setString_forType(&NSString::from_str(""), &NSString::from_str(CONCEALED));
+    ok.then(|| board.changeCount())
+}
+
+/// Empties the clipboard if nothing was copied since `count`. Returns whether it did.
+pub(super) fn clear_copied(count: isize) -> bool {
+    let board = NSPasteboard::generalPasteboard();
+    if board.changeCount() != count {
+        return false;
+    }
+    board.clearContents();
+    true
 }

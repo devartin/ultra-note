@@ -101,5 +101,6 @@ export function blockLabel(content: ContentLike): string {
 
 export const BLOCK_COLOR_NAMES = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'] as const;
 export const COLOR_LABEL: Record<string, string> = {
-  default: 'Default', gray: 'Gray', brown: 'Brown', orange: 'Orange', yellow: 'Yellow', green: 'Green', blue: 'Blue', purple: 'Purple', pink: 'Pink', red: 'Red',
+  // What a stored name looks like (LOOK.md §2, ui/ColorPicker.tsx): nine names, seven colours.
+  default: 'Default', gray: 'Slate', brown: 'Amber', orange: 'Amber', yellow: 'Amber', green: 'Green', blue: 'Blue', purple: 'Teal', pink: 'Rose', red: 'Coral',
 };

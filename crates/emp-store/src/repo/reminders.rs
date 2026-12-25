@@ -12,23 +12,33 @@
 //!   reminds again); one whose new time has passed stays fired, at its new time.
 //! * **Target checks.** A reminder whose page or row is in Trash neither fires nor lists (it comes back with a
 //!   restore); one whose target was deleted for good is removed.
+//! * **Repeating reminders** (`repeat`): when one fires it moves on to the next time of its rule, at the same clock time.
+//!   One on a row says the row's current title. One on a habit fires only while that habit is still open today.
+//! * **Done tasks** are quiet: a reminder on a task that is ticked neither lists nor fires (it comes back when the task
+//!   is reopened in time), and the next occurrence of a repeating task gets a reminder of its own.
+//! * **Repeating events** (a row of a person's own table with a Repeat): an anchored reminder rings before every time. It
+//!   is armed for the next one that is not in "Skipped days", follows the series when it moves, and is over at its end.
 //! * `event` targets: reminders on read-only calendar events (imported .ics, Google). Their id is the event id.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use chrono::{
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike,
+};
 use chrono_tz::Tz;
 use emp_crypto::TableTag;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{Codec, RecordLoc};
+use crate::life::recurrence::{MAX_HORIZON_DAYS, Rule, next_after_ms};
 use crate::model::ids::{is_block_id, is_record_id, new_id};
 use crate::model::settings::VaultSettings;
 use crate::model::{Id, Ts};
 use crate::query::cells::plain_text;
-use crate::query::model::{CellValue, DateValue};
+use crate::query::config::HasConfig;
+use crate::query::model::{CellValue, DateValue, PropType, RecurrenceMode, StatusGroup};
 use crate::{Result, Store, StoreError};
 
 /// Allowed snooze durations in minutes.
@@ -37,10 +47,14 @@ pub const SNOOZE_MINUTES: [u32; 4] = [5, 15, 60, 1440];
 pub const MAX_LIST: usize = 1_000;
 /// Longest id of an `event` target (calendar event ids are provider strings, not record ids).
 pub const MAX_EVENT_ID: usize = 512;
+/// How many times of one repeating reminder are planned ahead on a phone.
+const AHEAD_EACH: usize = 7;
 /// Most unfired reminders examined per pass (target checks and anchors).
 const MAX_SCAN: usize = 5_000;
 /// How far back fired reminders are checked for a moved anchor (their row's date moved after they fired).
 const REARM_LOOKBACK_MS: i64 = 30 * 86_400_000;
+/// How far back the reminders of a repeating task are found when it is done (one that comes once a year, done late).
+const CARRY_LOOKBACK_MS: i64 = 400 * 86_400_000;
 
 /// Reminder target kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,11 +91,36 @@ pub struct ReminderPayload {
 struct Anchor {
     /// Date property of the target row.
     prop: Id,
-    /// Its start (`YYYY-MM-DD` or an RFC 3339 time) when the reminder was set or last moved.
+    /// Its start (`YYYY-MM-DD` or an RFC 3339 time) when the reminder was set or last moved. Of a repeating event: the
+    /// start of the time it rings for.
     at: String,
+    /// A repeating event: when it rings for `at`. A snooze moves `fire_at` only, so the times after it stay right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    each: Option<i64>,
 }
 
-/// The stored payload: [`ReminderPayload`] plus the optional anchor (an extra JSON field older readers ignore).
+/// The rule of a repeating reminder. Its time of day is read in the workspace's time zone, so 7:30 stays 7:30.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReminderRepeat {
+    /// An RFC 5545 rule (`FREQ=WEEKLY;BYDAY=MO`).
+    pub rrule: String,
+    /// The first time, as a local date-time (`2026-12-24T07:30`).
+    pub dtstart: String,
+}
+
+impl ReminderRepeat {
+    fn rule(&self, tz: Tz) -> std::result::Result<Rule, String> {
+        Rule::parse(&self.rrule, &self.dtstart, Some(tz.name()))
+    }
+
+    /// The first time after `after` (unix ms), or `None` when the rule has ended.
+    fn next(&self, after: i64, tz: Tz) -> Option<i64> {
+        next_after_ms(&self.rule(tz).ok()?, after, RecurrenceMode::Schedule)
+    }
+}
+
+/// The stored payload: [`ReminderPayload`] plus the optional anchor and rule (extra JSON fields older readers ignore).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
@@ -89,6 +128,8 @@ struct Stored {
     base: ReminderPayload,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anchor: Option<Anchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeat: Option<ReminderRepeat>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -115,12 +156,15 @@ pub struct Reminder {
     pub text: String,
     /// Already fired.
     pub fired: bool,
-    /// Repeats (a life-app ritual or bill, re-armed after it fires): removing it ends the series.
+    /// Repeats (a rule of its own, or a life-app ritual or bill re-armed after it fires): removing it ends the series.
     #[serde(skip_serializing_if = "is_false")]
     pub recurring: bool,
     /// Anchored reminders: the start of the row's date it follows (moves when that date moves).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<String>,
+    /// The rule of a reminder a person made repeat (a life app's rituals have none here: the app keeps theirs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<ReminderRepeat>,
 }
 
 /// `reminder_upsert` request.
@@ -145,6 +189,9 @@ pub struct ReminderUpsert {
     /// that date when it moves. Ignored for other targets or when the row has no matching date.
     #[serde(default)]
     pub anchor: Option<String>,
+    /// Repeats by this rule. It then keeps its own times: no `anchor`.
+    #[serde(default)]
+    pub repeat: Option<ReminderRepeat>,
 }
 
 /// One stored reminder.
@@ -209,6 +256,8 @@ enum TargetState {
     Live,
     /// In Trash (the page, the row, or the row's database): the reminder waits.
     Trashed,
+    /// A task that is done: nothing to remind of. Its time passes without a word.
+    Done,
     /// Deleted for good: the reminder goes too.
     Missing,
 }
@@ -243,31 +292,247 @@ fn target_state(c: &Connection, kind: ReminderTarget, id: &str) -> Result<Target
     })
 }
 
-/// The row's current title and the value of its anchored date property.
+/// The workspace of a page, or of the database a row is in.
+fn target_workspace(c: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(c.prepare_cached(
+        "SELECT workspace_id FROM pages WHERE id = ?1 \
+         UNION ALL SELECT p.workspace_id FROM db_rows r JOIN pages p ON p.id = r.database_id WHERE r.id = ?1 LIMIT 1",
+    )?
+    .query_row([id], |r| r.get(0))
+    .optional()?)
+}
+
+/// What a database's rows are, for the reminders on them.
+#[derive(Default)]
+struct DbFacts {
+    title: String,
+    /// Tasks: the status column, and its options that mean done.
+    done: Option<(String, Vec<String>)>,
+    /// Habits: the app they belong to.
+    habits: Option<String>,
+    /// A person's own table: its repeat column and its "Skipped days".
+    repeat: Option<(String, Option<String>)>,
+}
+
+/// The facts of each database, read once per pass.
+type Facts = BTreeMap<String, DbFacts>;
+
+fn read_facts(c: &Connection, codec: &Codec, db_id: &str) -> Result<DbFacts> {
+    let db = match crate::repo::databases::load_db(c, codec, db_id) {
+        Ok(db) => db,
+        Err(StoreError::NotFound(_) | StoreError::Damaged { .. }) => return Ok(DbFacts::default()),
+        Err(e) => return Err(e),
+    };
+    let mut out = DbFacts {
+        title: db.payload.primary_prop_id.clone(),
+        ..DbFacts::default()
+    };
+    let (page, _) = crate::repo::databases::page_info(c, codec, db_id)?;
+    let props = crate::repo::databases::live_properties(c, codec, db_id)?;
+    // Only an app's own tables have tasks and habits: every other row is just a row, or an event that repeats.
+    if page.app_instance_id.is_none() {
+        out.repeat = props
+            .iter()
+            .find(|p| p.kind == PropType::Recurrence)
+            .map(|p| {
+                let skipped = props.iter().find(|p| {
+                    p.kind == PropType::Text && p.name.eq_ignore_ascii_case(SKIPPED_NAME)
+                });
+                (p.id.clone(), skipped.map(|p| p.id.clone()))
+            });
+        return Ok(out);
+    }
+    let by_role = |role: &str| {
+        db.payload
+            .roles
+            .get(role)
+            .and_then(|id| props.iter().find(|p| &p.id == id))
+            .or_else(|| props.iter().find(|p| p.role.as_deref() == Some(role)))
+    };
+    if let Some(p) = by_role("task.status") {
+        let done = p
+            .select_options()
+            .iter()
+            .filter(|o| o.id == "done" || o.group == Some(StatusGroup::Complete))
+            .map(|o| o.id.clone())
+            .collect();
+        out.done = Some((p.id.clone(), done));
+    }
+    if by_role("habit.schedule").is_some() {
+        out.habits = page.app_instance_id;
+    }
+    Ok(out)
+}
+
+/// A row as a reminder needs it: its title, one of its dates, whether it is a finished task, the Habits app it is in, and
+/// how it repeats.
+struct RowNow {
+    title: String,
+    date: Option<DateValue>,
+    done: bool,
+    habits: Option<String>,
+    series: Option<Series>,
+}
+
+/// The name of the text property that holds the days a repeating event leaves out (the Calendar writes it).
+const SKIPPED_NAME: &str = "Skipped days";
+
+/// How an event repeats: its rule and the days taken out (deleted, or changed into an event of their own).
+struct Series {
+    rrule: String,
+    skipped: BTreeSet<NaiveDate>,
+}
+
+impl Series {
+    /// The first time whose reminder comes after `after`: when it rings and the start it rings for. `rang` rings for `at`,
+    /// and every other time has the same way to go. `None`: the series is over.
+    fn next(
+        &self,
+        first: &DateValue,
+        rang: i64,
+        at: &str,
+        after: i64,
+        tz: Tz,
+    ) -> Option<(i64, String)> {
+        let day_start = |d: NaiveDate| d.and_time(NaiveTime::MIN);
+        let begins = if timed(&first.start) {
+            instant(&first.start, tz)?.naive_local()
+        } else {
+            day_start(day_of(&first.start, tz)?)
+        };
+        let start_on = |t: NaiveDateTime| {
+            if !timed(&first.start) {
+                return Some(t.date().to_string());
+            }
+            let utc = local_time(t, tz)?.with_timezone(&chrono::Utc);
+            Some(utc.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        };
+        // The first start that can matter: the lead is that of `at`, give or take a change of the clocks.
+        let own = if timed(at) {
+            instant(at, tz)?.timestamp_millis()
+        } else {
+            local_time(day_start(day_of(at, tz)?), tz)?.timestamp_millis()
+        };
+        let from = tz
+            .timestamp_millis_opt(after + (own - rang))
+            .single()?
+            .naive_local()
+            - Duration::days(2);
+        let rule = Rule::parse(
+            &self.rrule,
+            &begins.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            Some(tz.name()),
+        )
+        .ok();
+        let mut low = from.max(begins);
+        for ahead in [70, 800, MAX_HORIZON_DAYS] {
+            let high = from.max(begins) + Duration::days(ahead);
+            let mut times = rule
+                .as_ref()
+                .map(|r| r.between(low, high))
+                .unwrap_or_default();
+            // The first day counts also when the rule would not fall on it.
+            if low <= begins && !times.contains(&begins) {
+                times.insert(0, begins);
+            }
+            let hit = times
+                .into_iter()
+                .filter(|t| !self.skipped.contains(&t.date()))
+                .filter_map(|t| {
+                    let start = start_on(t)?;
+                    Some((shifted(rang, at, &start, tz)?, start))
+                })
+                .find(|(fire, _)| *fire > after);
+            if hit.is_some() {
+                return hit;
+            }
+            low = high;
+        }
+        None
+    }
+}
+
 fn row_now(
     c: &Connection,
     codec: &Codec,
+    facts: &mut Facts,
     row_id: &str,
-    prop: &str,
-) -> Result<Option<(String, Option<DateValue>)>> {
+    prop: Option<&str>,
+) -> Result<Option<RowNow>> {
     let Some((row, db_id, _)) = crate::repo::rows::load_row(c, codec, row_id)? else {
         return Ok(None);
     };
-    let title = match crate::repo::databases::load_db(c, codec, &db_id) {
-        Ok(db) => row
-            .payload
-            .values
-            .get(&db.payload.primary_prop_id)
-            .map(plain_text)
-            .unwrap_or_default(),
-        Err(StoreError::NotFound(_) | StoreError::Damaged { .. }) => String::new(),
-        Err(e) => return Err(e),
+    if !facts.contains_key(&db_id) {
+        let f = read_facts(c, codec, &db_id)?;
+        facts.insert(db_id.clone(), f);
+    }
+    let Some(f) = facts.get(&db_id) else {
+        return Ok(None);
     };
-    let date = match row.payload.values.get(prop) {
+    let values = &row.payload.values;
+    let title = values.get(&f.title).map(plain_text).unwrap_or_default();
+    let date = match prop.and_then(|p| values.get(p)) {
         Some(CellValue::Date { v }) => v.clone(),
         _ => None,
     };
-    Ok(Some((title.trim().to_owned(), date)))
+    let done = f.done.as_ref().is_some_and(|(status, done)| {
+        matches!(values.get(status), Some(CellValue::Status { v: Some(o) } | CellValue::Select { v: Some(o) }) if done.contains(o))
+    });
+    let series = f.repeat.as_ref().and_then(|(repeat, skipped)| {
+        let Some(CellValue::Recurrence { v: Some(rule) }) = values.get(repeat) else {
+            return None;
+        };
+        let days = skipped.as_ref().and_then(|p| values.get(p));
+        Some(Series {
+            rrule: rule.rrule.clone(),
+            skipped: days
+                .map(plain_text)
+                .unwrap_or_default()
+                .split(|c: char| !(c.is_ascii_digit() || c == '-'))
+                .filter_map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                .collect(),
+        })
+    });
+    Ok(Some(RowNow {
+        title: title.trim().to_owned(),
+        date,
+        done,
+        habits: f.habits.clone(),
+        series,
+    }))
+}
+
+/// Where a reminder on a repeating event goes after `after`: its next time, anchored to that time of the event.
+fn next_of_series(
+    c: &Connection,
+    codec: &Codec,
+    facts: &mut Facts,
+    r: &Rec,
+    after: i64,
+    tz: Tz,
+) -> Result<Option<(i64, Anchor)>> {
+    let Some(a) =
+        r.p.anchor
+            .as_ref()
+            .filter(|_| r.p.base.target_kind == ReminderTarget::Row)
+    else {
+        return Ok(None);
+    };
+    let row = row_now(c, codec, facts, &r.p.base.target_id, Some(&a.prop))?;
+    let Some((first, series)) = row.and_then(|n| Some((n.date?, n.series?))) else {
+        return Ok(None);
+    };
+    let rang = a.each.unwrap_or(r.fire_at);
+    Ok(series
+        .next(&first, rang, &a.at, after, tz)
+        .map(|(fire_at, at)| {
+            let anchor = Anchor {
+                prop: a.prop.clone(),
+                at,
+                each: Some(fire_at),
+            };
+            (fire_at, anchor)
+        }))
 }
 
 // ───────────────────────────────────────────────────────────────────────────── dates
@@ -285,6 +550,13 @@ fn instant(s: &str, tz: Tz) -> Option<DateTime<Tz>> {
         .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M"))
         .ok()?;
     tz.from_local_datetime(&naive).earliest()
+}
+
+/// A local time as an instant; one that does not exist that day (the clocks went forward) is an hour later.
+fn local_time(t: NaiveDateTime, tz: Tz) -> Option<DateTime<Tz>> {
+    tz.from_local_datetime(&t)
+        .earliest()
+        .or_else(|| tz.from_local_datetime(&(t + Duration::hours(1))).earliest())
 }
 
 /// The local day a value falls on.
@@ -308,13 +580,8 @@ fn shifted(fire_at: i64, old: &str, new: &str, tz: Tz) -> Option<i64> {
         return Some(fire_at);
     }
     let local = tz.timestamp_millis_opt(fire_at).single()?.naive_local();
-    let moved = local.checked_add_signed(chrono::Duration::days(days))?;
-    let back = tz.from_local_datetime(&moved).earliest().or_else(|| {
-        // A local time that does not exist on the new day (DST gap): an hour later.
-        tz.from_local_datetime(&(moved + chrono::Duration::hours(1)))
-            .earliest()
-    })?;
-    Some(back.timestamp_millis())
+    let moved = local.checked_add_signed(Duration::days(days))?;
+    Some(local_time(moved, tz)?.timestamp_millis())
 }
 
 /// Two starts that mean the same moment (or day).
@@ -392,6 +659,11 @@ enum Fix {
         fire_at: i64,
         p: Stored,
     },
+    /// Its time passed with nothing to say (the task is done): on to its next time, or over.
+    Pass {
+        id: String,
+        next: Option<i64>,
+    },
 }
 
 /// A fired anchored reminder whose row's date has moved since: its new time, and whether that is still ahead.
@@ -440,18 +712,83 @@ impl Store {
         let (out, fixes) = self.read(|c| {
             let mut out = Vec::with_capacity(recs.len());
             let mut fixes = Vec::new();
+            let mut facts = Facts::new();
             for mut r in recs {
-                match target_state(c, r.p.base.target_kind, &r.p.base.target_id)? {
+                let mut state = target_state(c, r.p.base.target_kind, &r.p.base.target_id)?;
+                let row =
+                    if state == TargetState::Live && r.p.base.target_kind == ReminderTarget::Row {
+                        let prop = r.p.anchor.as_ref().map(|a| a.prop.as_str());
+                        row_now(c, &s.codec, &mut facts, &r.p.base.target_id, prop)?
+                    } else {
+                        None
+                    };
+                if row.as_ref().is_some_and(|n| n.done) {
+                    state = TargetState::Done;
+                }
+                match state {
                     TargetState::Missing => {
                         fixes.push(Fix::Delete(r.id));
                         continue;
                     }
                     TargetState::Trashed => continue,
+                    TargetState::Done => {
+                        if follow && !r.fired && r.fire_at <= ctx.now {
+                            let next = r.p.repeat.as_ref().and_then(|x| x.next(ctx.now, ctx.tz));
+                            fixes.push(Fix::Pass { id: r.id, next });
+                        }
+                        continue;
+                    }
                     TargetState::Live => {}
                 }
                 let mut text = r.p.base.text.clone();
-                if let Some(a) = r.p.anchor.clone()
-                    && let Some((title, date)) = row_now(c, &s.codec, &r.p.base.target_id, &a.prop)?
+                if r.p.repeat.is_some()
+                    && let Some(n) = row.as_ref().filter(|n| !n.title.is_empty())
+                {
+                    // It says what the row is called now; its own times say the rest.
+                    text = n.title.chars().take(1_024).collect();
+                } else if let Some(a) = r.p.anchor.clone()
+                    && let Some(RowNow {
+                        title,
+                        date: Some(d),
+                        series: Some(series),
+                        ..
+                    }) = &row
+                {
+                    // It rings for the next time there is, but one that is due or snoozed rings first.
+                    let rang = a.each.unwrap_or(r.fire_at);
+                    let mut at = a.at.clone();
+                    if follow && !r.fired && r.fire_at > ctx.now && r.fire_at == rang {
+                        let Some((fire_at, start)) = series.next(d, rang, &a.at, ctx.now, ctx.tz)
+                        else {
+                            fixes.push(Fix::Pass {
+                                id: r.id,
+                                next: None,
+                            });
+                            continue;
+                        };
+                        if a.each != Some(fire_at) || a.at != start {
+                            r.fire_at = fire_at;
+                            r.p.anchor = Some(Anchor {
+                                prop: a.prop.clone(),
+                                at: start.clone(),
+                                each: Some(fire_at),
+                            });
+                            fixes.push(Fix::Move {
+                                id: r.id.clone(),
+                                rev: r.rev,
+                                fire_at,
+                                p: r.p.clone(),
+                            });
+                            at = start;
+                        }
+                    }
+                    let day = DateValue {
+                        start: at,
+                        ..d.clone()
+                    };
+                    text = anchored_text(title, &r.p.base.text, Some(&day), &ctx);
+                } else if let Some(a) = r.p.anchor.clone()
+                    && let Some(RowNow { title, date, .. }) = row
                 {
                     if let Some(d) = date.as_ref().filter(|d| d.start != a.at)
                         && follow
@@ -462,6 +799,7 @@ impl Store {
                         r.p.anchor = Some(Anchor {
                             prop: a.prop.clone(),
                             at: d.start.clone(),
+                            each: None,
                         });
                         fixes.push(Fix::Move {
                             id: r.id.clone(),
@@ -473,8 +811,9 @@ impl Store {
                     text = anchored_text(&title, &r.p.base.text, date.as_ref(), &ctx);
                 }
                 out.push(Reminder {
-                    recurring: rec_ids.contains(&r.id),
+                    recurring: r.p.repeat.is_some() || rec_ids.contains(&r.id),
                     anchor: r.p.anchor.as_ref().map(|a| a.at.clone()),
+                    repeat: r.p.repeat,
                     id: r.id,
                     fire_at: r.fire_at,
                     target_kind: r.p.base.target_kind,
@@ -488,12 +827,20 @@ impl Store {
         })?;
         if !fixes.is_empty() {
             let sess = Arc::clone(&s);
+            let now = ctx.now;
             self.write(move |tx| {
                 for f in fixes {
                     match f {
                         Fix::Delete(id) => {
                             tx.prepare_cached("DELETE FROM reminders WHERE id = ?1")?
                                 .execute([id])?;
+                        }
+                        Fix::Pass { id, next } => {
+                            tx.prepare_cached(
+                                "UPDATE reminders SET fire_at = coalesce(?2, fire_at), \
+                                 fired_at = CASE WHEN ?2 IS NULL THEN ?3 END WHERE id = ?1 AND fired_at IS NULL",
+                            )?
+                            .execute(params![id, next, now])?;
                         }
                         Fix::Move {
                             id,
@@ -541,6 +888,7 @@ impl Store {
         let tz = self.reminder_ctx()?.tz;
         let fixes = self.read(|c| {
             let mut fixes = Vec::new();
+            let mut facts = Facts::new();
             for r in recs {
                 let Some(a) = r.p.anchor.clone() else {
                     continue;
@@ -548,17 +896,29 @@ impl Store {
                 if target_state(c, ReminderTarget::Row, &r.p.base.target_id)? != TargetState::Live {
                     continue;
                 }
-                let Some((_, Some(d))) = row_now(c, &s.codec, &r.p.base.target_id, &a.prop)? else {
+                let row = row_now(c, &s.codec, &mut facts, &r.p.base.target_id, Some(&a.prop))?;
+                let Some((d, series)) = row.and_then(|n| Some((n.date?, n.series))) else {
                     continue;
                 };
-                if d.start == a.at {
+                let (fire_at, at, each) = if let Some(series) = series {
+                    // It was over; it has times ahead again (its end was moved, or it began to repeat).
+                    let rang = a.each.unwrap_or(r.fire_at);
+                    let Some((fire_at, at)) = series.next(&d, rang, &a.at, now, tz) else {
+                        continue;
+                    };
+                    (fire_at, at, Some(fire_at))
+                } else if d.start == a.at {
                     continue;
-                }
-                let fire_at = shifted(r.fire_at, &a.at, &d.start, tz).unwrap_or(r.fire_at);
+                } else {
+                    let rang = a.each.unwrap_or(r.fire_at);
+                    let fire_at = shifted(rang, &a.at, &d.start, tz).unwrap_or(rang);
+                    (fire_at, d.start, None)
+                };
                 let mut p = r.p.clone();
                 p.anchor = Some(Anchor {
                     prop: a.prop,
-                    at: d.start,
+                    at,
+                    each,
                 });
                 fixes.push(Rearm {
                     id: r.id,
@@ -606,6 +966,101 @@ impl Store {
     /// `reminder_list`: reminders firing in `[from, to]`, by time. Reminders of pages or rows in Trash are left out
     /// (they return with a restore); anchored ones have followed their row's date first.
     pub fn reminder_list(&self, from: Ts, to: Ts) -> Result<Vec<Reminder>> {
+        self.reminder_list_in(None, from, to)
+    }
+
+    /// What a phone hands to the system ahead of time, since the app will not be running then: the reminders until `to`,
+    /// each repeating one with its next times (at most [`AHEAD_EACH`]), without today's of a habit that is done.
+    pub fn reminders_ahead(&self, from: Ts, to: Ts) -> Result<Vec<Reminder>> {
+        let ctx = self.reminder_ctx()?;
+        let tz = ctx.tz;
+        let mut out = Vec::new();
+        for r in self.reminder_list(from, to)? {
+            let Some(rule) = r.repeat.clone().filter(|_| !r.fired) else {
+                let later = if r.fired || r.anchor.is_none() {
+                    Vec::new()
+                } else {
+                    self.series_ahead(&r, to, &ctx)?
+                };
+                out.push(r);
+                out.extend(later);
+                continue;
+            };
+            let day = |ms: i64| tz.timestamp_millis_opt(ms).single().map(|d| d.date_naive());
+            let today = day(from);
+            let mut at = Some(r.fire_at);
+            for n in 0..AHEAD_EACH {
+                let Some(t) = at.filter(|t| *t <= to) else {
+                    break;
+                };
+                let quiet = r.target_kind == ReminderTarget::Row
+                    && day(t) == today
+                    && !self.habit_wants(&r.target_id, t)?;
+                if !quiet {
+                    out.push(Reminder {
+                        id: if n == 0 {
+                            r.id.clone()
+                        } else {
+                            format!("{}@{n}", r.id)
+                        },
+                        fire_at: t,
+                        ..r.clone()
+                    });
+                }
+                at = rule.next(t, tz);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The times after `r` of a reminder on a repeating event, until `to`; none for any other reminder.
+    fn series_ahead(&self, r: &Reminder, to: Ts, ctx: &Ctx) -> Result<Vec<Reminder>> {
+        let s = self.session()?;
+        self.read(|c| {
+            let sql = format!("SELECT {COLS} FROM reminders WHERE id = ?1");
+            let Some(mut rec) = query(c, &s.codec, &sql, [&r.id])?.pop() else {
+                return Ok(Vec::new());
+            };
+            let mut facts = Facts::new();
+            let mut out = Vec::new();
+            for n in 1..AHEAD_EACH {
+                let after = rec.fire_at;
+                let Some((fire_at, anchor)) =
+                    next_of_series(c, &s.codec, &mut facts, &rec, after, ctx.tz)?
+                        .filter(|(at, _)| *at <= to)
+                else {
+                    break;
+                };
+                let row = row_now(c, &s.codec, &mut facts, &r.target_id, Some(&anchor.prop))?;
+                let text = row.map_or_else(String::new, |row| {
+                    let day = row.date.map(|d| DateValue {
+                        start: anchor.at.clone(),
+                        ..d
+                    });
+                    anchored_text(&row.title, &rec.p.base.text, day.as_ref(), ctx)
+                });
+                out.push(Reminder {
+                    id: format!("{}@{n}", r.id),
+                    fire_at,
+                    anchor: Some(anchor.at.clone()),
+                    text,
+                    ..r.clone()
+                });
+                rec.fire_at = fire_at;
+                rec.p.anchor = Some(anchor);
+            }
+            Ok(out)
+        })
+    }
+
+    /// `reminder_list` of one workspace: reminders on its pages and the rows of its databases, plus those on calendar
+    /// events (imported and Google calendars belong to every workspace).
+    pub fn reminder_list_in(
+        &self,
+        workspace_id: Option<&str>,
+        from: Ts,
+        to: Ts,
+    ) -> Result<Vec<Reminder>> {
         let s = self.session()?;
         let mut out: Vec<Reminder> = self
             .unfired_resolved(true)?
@@ -621,6 +1076,19 @@ impl Store {
             )
         })?;
         out.extend(self.resolve(fired, false, true)?);
+        if let Some(ws) = workspace_id {
+            out = self.read(|c| {
+                let mut kept = Vec::with_capacity(out.len());
+                for r in out {
+                    if r.target_kind == ReminderTarget::Event
+                        || target_workspace(c, &r.target_id)?.as_deref() == Some(ws)
+                    {
+                        kept.push(r);
+                    }
+                }
+                Ok(kept)
+            })?;
+        }
         out.sort_by(|a, b| a.fire_at.cmp(&b.fire_at).then_with(|| a.id.cmp(&b.id)));
         out.truncate(MAX_LIST);
         Ok(out)
@@ -676,11 +1144,22 @@ impl Store {
         }
         let s = self.session()?;
         let tz = self.reminder_ctx()?.tz;
+        if let Some(r) = &req.repeat
+            && (r.dtstart.len() > 64
+                || !timed(&r.dtstart)
+                || r.rule(tz).is_err()
+                || r.next(req.fire_at - 1, tz).is_none())
+        {
+            return Err(StoreError::invalid_field("repeat", "invalid rule"));
+        }
         let sess = Arc::clone(&s);
         self.write(move |tx| {
             // The row's date property this reminder follows: the one whose start is the anchor (or the only dated one).
             let anchor = match (&req.anchor, req.target_kind) {
-                (Some(a), ReminderTarget::Row) => {
+                (Some(a), ReminderTarget::Row) if req.repeat.is_none() => {
+                    let mut facts = Facts::new();
+                    let series = row_now(tx, &sess.codec, &mut facts, &req.target_id, None)?
+                        .is_some_and(|n| n.series.is_some());
                     crate::repo::rows::load_row(tx, &sess.codec, &req.target_id)?.and_then(
                         |(row, _, _)| {
                             let dated: Vec<(&String, &DateValue)> = row
@@ -698,7 +1177,9 @@ impl Store {
                                 .or_else(|| dated.first().filter(|_| dated.len() == 1))
                                 .map(|(k, d)| Anchor {
                                     prop: (*k).clone(),
-                                    at: d.start.clone(),
+                                    // A repeating event: the time it was set on, which may be a later one.
+                                    at: if series { a.clone() } else { d.start.clone() },
+                                    each: series.then_some(req.fire_at),
                                 })
                         },
                     )
@@ -714,6 +1195,7 @@ impl Store {
                     text: req.text,
                 },
                 anchor,
+                repeat: req.repeat,
             };
             let existing: Option<i64> = match &req.id {
                 Some(id) => tx
@@ -819,15 +1301,139 @@ impl Store {
             .filter(|r| r.fire_at <= now)
             .collect();
         due.truncate(MAX_LIST);
-        Ok(due)
+        // A habit that is done, resting or not for today says nothing: its reminder goes on to the next time.
+        let mut quiet = Vec::new();
+        let mut kept = Vec::with_capacity(due.len());
+        for r in due {
+            let wanted = r.repeat.is_none()
+                || r.target_kind != ReminderTarget::Row
+                || self.habit_wants(&r.target_id, r.fire_at)?;
+            if wanted {
+                kept.push(r);
+            } else {
+                quiet.push(r.id);
+            }
+        }
+        if !quiet.is_empty() {
+            self.reminders_mark_fired(&quiet, now)?;
+        }
+        Ok(kept)
     }
 
-    /// Marks reminders as fired.
+    /// Whether a reminder due at `fire_at` on this row still has a point. Only habits can say no: when today's is done,
+    /// skipped or not scheduled, when the habit is put away, or when the reminder was for a day that is over.
+    fn habit_wants(&self, row_id: &str, fire_at: Ts) -> Result<bool> {
+        let s = self.session()?;
+        let mut facts = Facts::new();
+        let row = self.read(|c| row_now(c, &s.codec, &mut facts, row_id, None))?;
+        let Some(app) = row.and_then(|n| n.habits) else {
+            return Ok(true);
+        };
+        let ctx = self.reminder_ctx()?;
+        let day = |ms: i64| {
+            ctx.tz
+                .timestamp_millis_opt(ms)
+                .single()
+                .map(|d| d.date_naive())
+        };
+        let (Some(today), at) = (day(ctx.now), day(fire_at)) else {
+            return Ok(true);
+        };
+        if at != Some(today) {
+            return Ok(false);
+        }
+        let view = self.habits_view(&app, today, 0)?;
+        Ok(view.habits.iter().any(|h| {
+            h.id == row_id && h.due && h.today.as_ref().is_none_or(|e| e.status != "done")
+        }))
+    }
+
+    /// The next occurrence of a repeating task gets the reminders of the one just done: as long before its date as they
+    /// were before the old one. One whose new time has already passed is kept, so that the occurrence after it has it.
+    pub(crate) fn reminders_carry_over(&self, from: &str, to: &str) -> Result<()> {
+        let s = self.session()?;
+        let ctx = self.reminder_ctx()?;
+        let recs = self.read(|c| {
+            query(
+                c,
+                &s.codec,
+                &format!("SELECT {COLS} FROM reminders WHERE fire_at >= ?1 ORDER BY fire_at, id"),
+                [ctx.now - CARRY_LOOKBACK_MS],
+            )
+        })?;
+        let recs: Vec<Rec> = recs
+            .into_iter()
+            .filter(|r| r.p.base.target_kind == ReminderTarget::Row && r.p.base.target_id == from)
+            .filter(|r| r.p.anchor.is_some() || r.p.repeat.is_some())
+            .collect();
+        if recs.is_empty() {
+            return Ok(());
+        }
+        let to = to.to_owned();
+        self.write(move |tx| {
+            let mut facts = Facts::new();
+            for mut r in recs {
+                let mut at = r.fire_at;
+                if let Some(a) = r.p.anchor.clone() {
+                    let row = row_now(tx, &s.codec, &mut facts, &to, Some(&a.prop))?;
+                    let Some(d) = row.and_then(|n| n.date) else {
+                        continue;
+                    };
+                    at = shifted(at, &a.at, &d.start, ctx.tz).unwrap_or(at);
+                    r.p.anchor = Some(Anchor {
+                        prop: a.prop,
+                        at: d.start,
+                        each: None,
+                    });
+                }
+                r.p.base.target_id.clone_from(&to);
+                let id = new_id();
+                let e = s.codec.encode(&loc(&id, 1), &r.p)?;
+                let fired = (at <= ctx.now).then_some(ctx.now);
+                tx.prepare_cached("INSERT INTO reminders (id, fire_at, fired_at, rev, enc, payload) VALUES (?1, ?2, ?3, 1, ?4, ?5)")?
+                    .execute(params![id, at, fired, e.enc, e.payload])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Marks reminders as fired. One that repeats goes on to its next time after `at` instead.
     pub fn reminders_mark_fired(&self, ids: &[String], at: Ts) -> Result<()> {
-        self.session()?;
+        let s = self.session()?;
+        let tz = self.reminder_ctx()?.tz;
         let ids = ids.to_vec();
         self.write(move |tx| {
+            let mut facts = Facts::new();
             for id in ids {
+                let rec = query(
+                    tx,
+                    &s.codec,
+                    &format!("SELECT {COLS} FROM reminders WHERE id = ?1 AND fired_at IS NULL"),
+                    [&id],
+                )?
+                .pop();
+                if let Some(next) = rec
+                    .as_ref()
+                    .and_then(|r| r.p.repeat.as_ref())
+                    .and_then(|r| r.next(at, tz))
+                {
+                    tx.prepare_cached("UPDATE reminders SET fire_at = ?2 WHERE id = ?1")?
+                        .execute(params![id, next])?;
+                    continue;
+                }
+                if let Some(mut r) = rec
+                    && r.p.repeat.is_none()
+                    && let Some((fire_at, anchor)) =
+                        next_of_series(tx, &s.codec, &mut facts, &r, at, tz)?
+                {
+                    r.p.anchor = Some(anchor);
+                    let e = s.codec.encode(&loc(&id, r.rev + 1), &r.p)?;
+                    tx.prepare_cached(
+                        "UPDATE reminders SET fire_at = ?2, rev = ?3, enc = ?4, payload = ?5 WHERE id = ?1",
+                    )?
+                    .execute(params![id, fire_at, r.rev + 1, e.enc, e.payload])?;
+                    continue;
+                }
                 tx.prepare_cached(
                     "UPDATE reminders SET fired_at = ?2 WHERE id = ?1 AND fired_at IS NULL",
                 )?
@@ -844,6 +1450,17 @@ impl Store {
                 c.prepare_cached("SELECT min(fire_at) FROM reminders WHERE fired_at IS NULL")?
                     .query_row([], |r| r.get::<_, Option<i64>>(0))?,
             )
+        })
+    }
+
+    /// When the first reminder that has not fired is due after `after`. Works while the vault is locked, as
+    /// [`Store::reminder_next_at`] does: only the time is readable then, never the text.
+    pub fn reminder_next_after(&self, after: Ts) -> Result<Option<Ts>> {
+        self.read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT min(fire_at) FROM reminders WHERE fired_at IS NULL AND fire_at > ?1",
+            )?
+            .query_row([after], |r| r.get::<_, Option<i64>>(0))?)
         })
     }
 
@@ -965,7 +1582,9 @@ mod tests {
             anchor: Some(Anchor {
                 prop: "p".into(),
                 at: "2026-12-03".into(),
+                each: None,
             }),
+            repeat: None,
         };
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(json["anchor"]["at"], "2026-12-03");

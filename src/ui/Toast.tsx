@@ -8,6 +8,7 @@ import { motionMs, motionSeconds, REGISTER } from "./motion/register";
 import { ease } from "./motion/tokens";
 import { useReducedMotionPref } from "./motion/useReducedEffects";
 import { toasterSpot, type Box, type Footer, type ToasterSpot } from "./toasterPlacement";
+import { isPhone } from "@/lib/phone";
 
 /* ───────────────────────── store ───────────────────────── */
 
@@ -62,7 +63,12 @@ function upsert(o: ToastOptions): string {
     createdAt: existing?.createdAt ?? Date.now(),
     version: (existing?.version ?? 0) + 1,
   };
-  toasts = existing ? toasts.map((t) => (t.id === id ? rec : t)) : [...toasts, rec];
+  // One at a time on the iPhone: a second Undo sliding into the place of the first is pressed by the same thumb. Only
+  // one that waits for an answer outlives the next.
+  const gone = isPhone ? toasts.filter((t) => t.id !== id && Number.isFinite(t.duration)) : [];
+  const kept = gone.length ? toasts.filter((t) => !gone.includes(t)) : toasts;
+  toasts = existing ? kept.map((t) => (t.id === id ? rec : t)) : [...kept, rec];
+  gone.forEach((t) => t.onDismiss?.());
   emit();
   return id;
 }
@@ -177,8 +183,8 @@ const ICONS: Record<ToastType, ReactNode> = {
 const MAX_VISIBLE = 3;
 const GAP = 8;
 
-/** Footers the toaster keeps clear of: an open sheet's or dialog's action row (sh-mo#3). */
-const FOOTERS = ".emp-sheet-footer, .emp-dialog-footer";
+/** Bars the toaster keeps clear of: an open sheet's or dialog's action row (sh-mo#3), a database's selection bar. */
+const FOOTERS = ".emp-sheet-footer, .emp-dialog-footer, .edb-bulk";
 const boxOf = (el: Element): Box => {
   const r = el.getBoundingClientRect();
   return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
@@ -285,7 +291,8 @@ export function Toaster() {
         className="emp-toaster"
         data-moved={spot ? "" : undefined}
         style={{ height: stackHeight, listStyle: "none", margin: 0, padding: 0, ...(spot ? { left: spot.x, bottom: spot.bottom } : null) }}
-        onMouseEnter={() => setExpanded(true)}
+        // A finger has no hover: on the iPhone a press would hold the toast for good.
+        onMouseEnter={isPhone ? undefined : () => setExpanded(true)}
         onMouseLeave={() => setExpanded(false)}
         onFocus={(e) => {
           setFocusWithin(true);
@@ -360,7 +367,7 @@ function ToastCard({
     remaining.current = t.duration;
   }, [t.version, t.duration]);
 
-  // Auto-dismiss timer with pause/resume. The progress bar is a CSS animation that pauses with it.
+  // Auto-dismiss timer with pause/resume. Nothing counts down on screen: pointing at a toast holds it.
   useEffect(() => {
     if (!Number.isFinite(t.duration)) return;
     if (paused) return;
@@ -431,11 +438,6 @@ function ToastCard({
         ) : null}
         <IconButton icon={X} label="Dismiss" size="xs" noTooltip onClick={() => dismiss(t.id)} />
       </div>
-      {Number.isFinite(t.duration) && !hiddenBehind ? (
-        <span className="emp-toast-track" aria-hidden>
-          <span key={t.version} className="emp-toast-progress" style={{ animationDuration: `${t.duration}ms`, animationPlayState: paused ? "paused" : "running" }} />
-        </span>
-      ) : null}
     </m.li>
   );
 }

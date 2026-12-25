@@ -85,12 +85,12 @@ async function quickAdd(s, text, title) {
   await s.keys(KEY.enter);
   return waitFor(() => s.exec(`return window.__seen`), 6000, `"${title}" in the list`);
 }
-/** Settings › Appearance › Reduce motion: `On` or `Match system`. */
+/** Settings › Appearance › Motion: `Reduced` or `Match system`. */
 async function setMotion(s, u, label) {
   await u.route('#/settings/appearance');
-  await waitFor(() => s.exec(`return !!document.querySelector('[aria-label="Reduce motion"]')`), 8000, 'the Reduce motion setting');
-  await s.exec(`[...document.querySelectorAll('[aria-label="Reduce motion"] button,[aria-label="Reduce motion"] [role=radio]')].find(e=>e.textContent.trim()===arguments[0])?.click()`, [label]);
-  await waitFor(() => s.exec(`return (document.documentElement.getAttribute('data-motion')==='reduced')===arguments[0]`, [label === 'On']), 5000, `Reduce motion ${label}`);
+  await waitFor(() => s.exec(`return !!document.querySelector('[aria-label="Motion"]')`), 8000, 'the Reduce motion setting');
+  await s.exec(`[...document.querySelectorAll('[aria-label="Motion"] button,[aria-label="Motion"] [role=radio]')].find(e=>e.textContent.trim()===arguments[0])?.click()`, [label]);
+  await waitFor(() => s.exec(`return (document.documentElement.getAttribute('data-motion')==='reduced')===arguments[0]`, [label === 'Reduced']), 5000, `Reduce motion ${label}`);
 }
 const subtitle = (s) => s.exec(`const e=document.querySelector('.la-hero-row .text-secondary');return e?e.textContent.replace(/\\s+/g,' ').trim():''`);
 
@@ -366,8 +366,8 @@ export default async function run({ shots }) {
     await call(s, 'settings_set_vault', { patch: { timezone: zone } });
     await reloadTasks();
 
-    // Reduced motion (Settings › Appearance › Reduce motion: On): the completed row goes at once (no exit travel).
-    await setMotion(s, u, 'On');
+    // Reduced motion (Settings › Appearance › Motion: Reduced): the completed row goes at once (no exit travel).
+    await setMotion(s, u, 'Reduced');
     await u.route(`#/app/${lo}`);
     await waitFor(async () => (await rowTitles(s)).includes('Plant tulips'), 8000, '"Plant tulips" in the Inbox');
     const rm = await s.execAsync(

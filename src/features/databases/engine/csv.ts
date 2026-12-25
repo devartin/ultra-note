@@ -1,7 +1,7 @@
 /**
  * CSV parsing/serialising and cell parsers for imports (§8, §9.16 import hardening: bounded sizes, no formula
  * evaluation, CSV-injection-safe export). Column types are inferred by the port of Rust's `infer_type`
- * (backend/mock/lib/tableImport.ts).
+ * (tableImport.ts).
  */
 
 export const IMPORT_MAX_ROWS = 100_000;

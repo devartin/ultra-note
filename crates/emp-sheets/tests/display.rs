@@ -20,8 +20,8 @@ fn date_functions_show_dates_and_times_edit_as_times() {
     w.set_input(s, 3, 0, "3:30 PM").unwrap();
     assert_eq!(w.display(s, 0, 0), "2026-11-27");
     assert_eq!(w.display(s, 1, 0), "2026-12-27");
-    // Arithmetic on a date stays a number unless formatted (as in Excel).
-    assert_ne!(w.display(s, 2, 0), "2026-11-28");
+    // A day after a date is a date, never the serial number 46354.
+    assert_eq!(w.display(s, 2, 0), "2026-11-28");
     let cell = w.sheet(s).and_then(|sh| sh.cell(3, 0)).cloned().unwrap();
     assert_eq!(w.input_text(&cell), "15:30");
 }

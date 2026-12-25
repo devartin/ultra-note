@@ -1,21 +1,31 @@
 /**
- * The shared database surface used by the full page, inline blocks and linked views: view tabs, toolbar, row
- * counts ("142 rows · 37 shown"), and the active layout. Owns the ViewController for the visible view.
+ * The shared database surface used by the full page, inline blocks and linked views: one line with the name, the view
+ * tabs and the three keys, then the open layout. Owns the ViewController for the visible view.
  */
-import { AnimatePresence, m } from 'motion/react';
+import { m } from 'motion/react';
 import { Database } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, listen } from '@/backend';
 import type { CellValue, DbSchema, Id, Property, View } from '@/backend/types';
+import { getWeekStart } from '@/lib/dates';
 import { navigate } from '@/app/router';
 import { cn } from '@/lib/cn';
+import { useTree } from '@/stores/tree';
 import { useUi } from '@/stores/ui';
 import { EmptyState } from '@/ui/EmptyState';
 import { Skeleton } from '@/ui/Skeleton';
-import { ease } from '@/ui/motion/tokens';
-import { DbViewContext, type DbViewCtx } from './context';
+import { transitions } from '@/ui/motion/presets';
+import { pressedIn } from '@/ui/lists/keys';
+import { useScreenKeys, type ScreenKeys } from '@/ui/lists/useScreenKeys';
+import { DbViewContext, type DbViewCtx, type PanelPage } from './context';
+import { exportView } from './exportView';
+import { ImportDialog } from './ImportDialog';
+import { AddPropertyMenu } from './properties/PropertyMenu';
+import { TemplatesDialog } from './TemplatesDialog';
+import { useDbCommands } from './view/useDbCommands';
+import { viewActions } from './view/viewActions';
 import { normalizeRoot, defaultCondition } from './filter/FilterBuilder';
-import { groupChildren } from './engine/filter';
+import { evalFilter, groupChildren, matchesSearch, searchTerms } from './engine/filter';
 import { setPeekOrder, useSchema, useSchemas } from './store';
 import { Toolbar } from './Toolbar';
 import { ViewController } from './ViewController';
@@ -34,10 +44,10 @@ export interface DatabaseViewProps {
   viewId?: Id;
   inline?: boolean;
   readOnly?: boolean;
-  /** Rendered above the tabs (full-page title block). */
-  header?: (schema: DbSchema, counts: { total: number; shown: number | null }) => ReactNode;
-  /** Inline blocks show the database title in the tab row. */
-  titleSlot?: (schema: DbSchema) => ReactNode;
+  /** The name, at the start of the header line. `shown`: how many rows a filter or search leaves, when one is on. */
+  title?: (schema: DbSchema, counts: { total: number; shown: number | null }) => ReactNode;
+  /** Under the header line (the description). */
+  below?: (schema: DbSchema) => ReactNode;
   onViewChange?: (viewId: Id) => void;
 }
 
@@ -67,14 +77,6 @@ function useTotalRows(databaseId: Id, enabled: boolean): number | null {
   return enabled ? n : null;
 }
 
-type Bez = [number, number, number, number];
-/** Lateral view switch (S21 / §5.4.3 "lateral"): out −16px·sign in 90ms ease-in, in from +16px·sign over 220ms ease-out. */
-const switchVariants = {
-  enter: (sign: number) => ({ opacity: 0, x: sign * 16 }),
-  center: { opacity: 1, x: 0, transition: { duration: 0.22, ease: [...ease.out] as Bez } },
-  exit: (sign: number) => ({ opacity: 0, x: sign * -16, transition: { duration: 0.09, ease: [...ease.in] as Bez } }),
-};
-
 function Body({ layout }: { layout: View['layout'] }) {
   switch (layout) {
     case 'board':
@@ -92,7 +94,7 @@ function Body({ layout }: { layout: View['layout'] }) {
   }
 }
 
-export function DatabaseView({ databaseId, viewId, inline = false, readOnly = false, header, titleSlot, onViewChange }: DatabaseViewProps) {
+export function DatabaseView({ databaseId, viewId, inline = false, readOnly = false, title, below, onViewChange }: DatabaseViewProps) {
   const { schema, error } = useSchema(databaseId);
   const [activeId, setActiveId] = useState<Id | undefined>(viewId);
   useEffect(() => {
@@ -122,11 +124,37 @@ export function DatabaseView({ databaseId, viewId, inline = false, readOnly = fa
     if (started.current && grouped) controller.reset();
   }, [groupKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const [filterSignal, setFilterSignal] = useState(0);
-  const select = (id: Id) => {
+  // The search field's text, for this visit to the view (a view stores its filter, not a search).
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    controller.configure({ override: search ? { search } : {} });
+  }, [search, controller]);
+  // Rows added in this view stay on screen even when its filter or search hides them, until either changes.
+  const filter = view?.filter;
+  const properties = schema?.properties;
+  useEffect(() => {
+    const props = new Map((properties ?? []).map((p) => [p.id, p] as const));
+    const terms = searchTerms(search);
+    controller.setMatcher(
+      filter || terms.length
+        ? (row) => evalFilter(row, filter, { props, now: Date.now(), weekStart: getWeekStart() }) && matchesSearch(row, properties ?? [], terms)
+        : null,
+    );
+  }, [controller, properties, filter, search]);
+  const filterKey = filter ? JSON.stringify(filter) : '';
+  useEffect(() => controller.forgetNew(), [controller, filterKey]);
+
+  const [panel, openPanel] = useState<PanelPage | null>(null);
+  const [renaming, setRenaming] = useState<Id | null>(null);
+  const [dialog, setDialog] = useState<'import' | 'templates' | 'property' | null>(null);
+  const head = useRef<HTMLDivElement>(null);
+  const changed = useRef(onViewChange);
+  changed.current = onViewChange;
+  const select = useCallback((id: Id) => {
     setActiveId(id);
-    onViewChange?.(id);
-  };
+    changed.current?.(id);
+  }, []);
+  const views = useMemo(() => viewActions(databaseId, select), [databaseId, select]);
 
   const propsById = useMemo(() => new Map<Id, Property>((schema?.properties ?? []).map((p) => [p.id, p] as const)), [schema?.properties]);
   const patchView = useCallback((patch: Partial<View>) => {
@@ -141,22 +169,21 @@ export function DatabaseView({ databaseId, viewId, inline = false, readOnly = fa
         navigate({ t: 'row', id: rowId });
         return;
       }
-      setPeekOrder(databaseId, controller.orderedIds());
+      setPeekOrder(databaseId, controller.orderedIds(), view?.id);
       useUi.getState().openPeek({ t: 'row', id: rowId });
     },
-    [view?.openIn, databaseId, controller],
+    [view?.openIn, view?.id, databaseId, controller],
   );
 
   const newRow = useCallback(
-    async (values?: Record<Id, CellValue>, opts: { group?: string; afterId?: Id; open?: boolean; templateId?: Id } = {}) => {
+    async (values?: Record<Id, CellValue>, opts: { group?: string; afterId?: Id; open?: boolean; templateId?: Id; hold?: boolean } = {}) => {
       // What the user types while the row is created and opened names it (the row page takes it).
       if (opts.open) startTypeAhead();
-      const row = await controller.createRow({ values, group: opts.group, afterId: opts.afterId, templateId: opts.templateId }).catch((e: unknown) => {
-        stopTypeAhead();
-        throw e;
-      });
-      if (row && opts.open) openRow(row.id);
-      else stopTypeAhead();
+      const row = await controller.createRow({ values, group: opts.group, afterId: opts.afterId, templateId: opts.templateId, hold: opts.hold });
+      if (opts.open) {
+        if (row) openRow(row.id);
+        else stopTypeAhead();
+      }
       return row?.id ?? null;
     },
     [controller, openRow],
@@ -172,7 +199,7 @@ export function DatabaseView({ databaseId, viewId, inline = false, readOnly = fa
           patchView({ filter: 'or' in root ? { or: kids } : { and: kids } });
         }
       }
-      setFilterSignal((n) => n + 1);
+      openPanel('find');
     },
     [view, schema, patchView],
   );
@@ -184,22 +211,57 @@ export function DatabaseView({ databaseId, viewId, inline = false, readOnly = fa
     return () => void off();
   }, [controller]);
 
-  // S21: the view area switches laterally in the direction of the tab move; rows / cards then rise in (16ms, cap 12)
-  const viewIndex = schema && view ? schema.views.findIndex((v) => v.id === view.id) : 0;
-  const prevIndex = useRef(viewIndex);
-  const navSign = viewIndex === prevIndex.current ? 0 : viewIndex > prevIndex.current ? 1 : -1;
-  useEffect(() => {
-    prevIndex.current = viewIndex;
-  }, [viewIndex]);
+  // A tab switch fades the new view in; the first view is simply there.
+  const firstView = useRef(view?.id);
+  if (!firstView.current) firstView.current = view?.id;
+  const switched = useRef(false);
+  if (view && view.id !== firstView.current) switched.current = true;
+
+  const ctx: DbViewCtx | null =
+    schema && view
+      ? {
+          databaseId,
+          schema,
+          view,
+          controller,
+          propsById,
+          inline,
+          readOnly,
+          patchView,
+          openRow,
+          openFilter,
+          newRow,
+          search,
+          setSearch,
+          panel,
+          openPanel,
+          views,
+          exportView: (format) => exportView({ databaseId, title: useTree.getState().byId.get(databaseId)?.title ?? schema.database.title, view, format }),
+          addProperty: () => setDialog('property'),
+          openImport: () => setDialog('import'),
+          openTemplates: () => setDialog('templates'),
+        }
+      : null;
+  useDbCommands(ctx, () => view && setRenaming(view.id));
+  const keys: ScreenKeys = {
+    'mod+f': () => openPanel('find'),
+    'alt+shift+v': () => openPanel('view'),
+    'alt+shift+s': () => openPanel('sort'),
+    'alt+shift+g': () => openPanel('group'),
+    'alt+shift+p': () => openPanel('props'),
+    'alt+shift+n': () => (readOnly ? false : void newRow(undefined, { open: true })),
+  };
+  // On its own page the keys work wherever the focus is; in a document only inside the table (its own ⌘F stays).
+  useScreenKeys(keys, { enabled: !inline && !!ctx });
 
   if (error && !schema) {
     return (
       <div className="edb-error-state">
-        <EmptyState icon={Database} title="This database couldn’t be opened" body="It may have been deleted, or it’s still loading from the vault." />
+        <EmptyState icon={Database} title="This database couldn’t be opened" body="It may have been deleted. Check the Trash, or go back and try again." />
       </div>
     );
   }
-  if (!schema || !view) {
+  if (!schema || !view || !ctx) {
     return (
       <div className={cn('edb-root', inline && 'is-inline')} aria-busy>
         <div className="flex items-center gap-3 py-2">
@@ -220,22 +282,7 @@ export function DatabaseView({ databaseId, viewId, inline = false, readOnly = fa
     );
   }
 
-  const ctx: DbViewCtx = {
-    databaseId,
-    schema,
-    view,
-    controller,
-    propsById,
-    inline,
-    readOnly,
-    patchView,
-    openRow,
-    openFilter,
-    newRow,
-    editProperty: () => undefined,
-  };
-
-  const filtered = !!view.filter;
+  const narrowed = (!!view.filter || !!search) && shown !== null && total !== null && shown < total;
 
   return (
     <DbViewContext.Provider value={ctx}>
@@ -243,32 +290,37 @@ export function DatabaseView({ databaseId, viewId, inline = false, readOnly = fa
         className={cn('edb-root', inline && 'is-inline')}
         data-layout={view.layout}
         onKeyDown={(e) => {
-          // ⌥⇧N — new row from anywhere in the database (§8.7); the table grid handles its own keys first.
-          if (e.altKey && e.shiftKey && e.code === 'KeyN' && !readOnly && !e.defaultPrevented) {
+          if (!inline || e.defaultPrevented || (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) return;
+          const run = pressedIn(e.nativeEvent, keys);
+          if (run && run(e.nativeEvent) !== false) {
             e.preventDefault();
-            void newRow(undefined, { open: true });
+            e.stopPropagation();
           }
         }}
       >
-        {header ? header(schema, { total: total ?? shown ?? 0, shown: filtered ? shown : null }) : null}
-        <div className="edb-bar">
-          {titleSlot ? titleSlot(schema) : null}
-          <ViewTabs schema={schema} activeId={view.id} onSelect={select} readOnly={readOnly} compact={inline} />
-          <Toolbar filterSignal={filterSignal} />
+        <div className="edb-head" ref={head}>
+          <div className="edb-bar" data-bare={schema.views.length === 1 ? '' : undefined}>
+            {title ? <div className="edb-title">{title(schema, { total: total ?? shown ?? 0, shown: narrowed ? shown : null })}</div> : null}
+            <ViewTabs schema={schema} activeId={view.id} actions={views} onSelect={select} readOnly={readOnly} renaming={renaming} onRenaming={setRenaming} />
+            <Toolbar />
+          </div>
+          {below?.(schema)}
         </div>
         <div className="edb-body-host">
-          <AnimatePresence mode="wait" initial={false} custom={navSign}>
-            <m.div key={view.id + view.layout} className="edb-body" custom={navSign} variants={switchVariants} initial="enter" animate="center" exit="exit">
-              <Body layout={view.layout} />
-            </m.div>
-          </AnimatePresence>
+          {/* The old view leaves at once. Kept for an exit animation, it went on rendering with the new view's settings
+              (a board regrouping itself while it faded) and its layout animations never let it finish: a blank view. */}
+          <m.div key={view.id + view.layout} className="edb-body" initial={switched.current ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={transitions.skeleton}>
+            <Body layout={view.layout} />
+          </m.div>
         </div>
-        {inline && total !== null ? (
+        {inline && narrowed ? (
           <div className="edb-inline-foot tabular-nums">
-            {total} {total === 1 ? 'row' : 'rows'}
-            {filtered && shown !== null ? ` · ${shown} shown` : ''}
+            {shown} of {total} rows
           </div>
         ) : null}
+        {dialog === 'import' ? <ImportDialog open onOpenChange={(o) => !o && setDialog(null)} /> : null}
+        {dialog === 'templates' ? <TemplatesDialog open onOpenChange={(o) => !o && setDialog(null)} /> : null}
+        {dialog === 'property' ? <AddPropertyMenu schema={schema} view={view} patchView={patchView} anchor={head.current?.querySelector<HTMLElement>('.edb-view-key') ?? head.current} open onOpenChange={(o) => !o && setDialog(null)} /> : null}
       </div>
     </DbViewContext.Provider>
   );

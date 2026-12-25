@@ -37,7 +37,8 @@ export const handlers: MockHandlers = {
     const started = performance.now();
     if (typeof req.q !== 'string' || req.q.length > QUERY_MAX) throw new BackendError('INVALID', 'Search is too long', { field: 'q' });
     const limit = Math.max(1, Math.min(200, req.limit || 20));
-    const hits = (ctx.search as SearchEngine).query(req.q, req.filters, limit);
+    // As Rust `search_query_in`: another workspace's pages and rows are left out; calendar events are everyone's.
+    const hits = (ctx.search as SearchEngine).query(req.q, req.filters, limit, req.workspaceId);
     return {
       reqId: req.reqId,
       hits,

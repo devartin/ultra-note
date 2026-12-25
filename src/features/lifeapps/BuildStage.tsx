@@ -2,7 +2,7 @@
  * S6 — "Life-app install builds the workspace" (docs/DESIGN.md §7). A layer-3 veil covers the content area and the
  * plan builds itself in front of the user: the app tile flies in from the wizard header, then every plan item drops in
  * as a wireframe slab (`settle`) and fills with its real content (crossfade). Cadence is 90ms per item, capped at
- * 2.4s, and the reveal can never run ahead of the real install progress. The progress groove is driven by real
+ * 0.7s, and the reveal can never run ahead of the real install progress. The progress groove is driven by real
  * progress events. On finish the tile pops a check with the mini-slab burst (1.0: no edge-light sweep, and the
  * dashboard bars grow together, not one after another), and the stage hands off to the app page (handoff.ts) — the veil lifts off the new hub and the tile lands in its
  * header. Skippable at any time; under reduced motion everything crossfades in place.
@@ -35,9 +35,9 @@ const ORDER: GenerationPlanItem["kind"][] = ["dashboard", "page", "database", "s
 const PRIMARY = new Set<GenerationPlanItem["kind"]>(["dashboard", "page", "database", "sheet", "goal"]);
 const MAX_CARDS = 8;
 const CADENCE = 90;
-const CAP = 2400;
+const CAP = 700;
 const FILL_DELAY = 420;
-const HOLD = 1150;
+const HOLD = 240;
 
 export interface BuildStageProps {
   appId: string;
@@ -147,7 +147,8 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
       const shown = list.filter((i) => (indexOf.get(i.key) ?? 0) < revealed).reduce((s, i) => s + (i.count ?? 1), 0);
       return { kind: k, shown, total: list.reduce((s, i) => s + (i.count ?? 1), 0) };
     })
-    .filter((g) => g.total > 0);
+    // Never "0 reminders": a count appears when there is something to count.
+    .filter((g) => g.shown > 0);
 
   const pct = done ? 1 : Math.max(0.04, progress);
   const current = revealed > 0 ? ordered[Math.min(revealed, total) - 1] : null;
@@ -177,7 +178,7 @@ export function BuildStage({ appId, title, items, progress, label, done, error, 
       <div className="la-stage-inner">
         <m.header className="la-stage-head panel" initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { ...spring.settle, delay: 0.06 } }}>
           <span ref={flyRef} className="relative inline-flex flex-none">
-            <AppTile ref={tileRef} appId={appId} size="hero" />
+            <AppTile ref={tileRef} appId={appId} size="xl" />
             <AnimatePresence>
               {ready ? (
                 <m.span key="ok" className="la-stage-check" initial={reduced ? { opacity: 0 } : { scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1, transition: spring.pop }}>

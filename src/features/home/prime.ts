@@ -1,20 +1,22 @@
 /**
  * Home's first-frame reads, asked ahead by `enterShell` (src/app/firstReads.ts, r5-perf-unlock): the Getting started
- * state (three kv reads, then the tour page), today's events, Tasks' and Habits' views of today, Money's glance and
+ * state (three kv reads, then the tour page), today's events (in the evening tomorrow's too), Tasks' and Habits' views of today, Money's glance and
  * today's note. Home's hooks ask the same questions under the same keys and take these answers; anything they do not
  * take is simply asked again by them. Kept small (no React, no feature code): it is part of the boot chunk; Money's
  * code is only asked for here (a dynamic import), never bundled with it.
  */
 import { api } from "@/backend";
 import type { Id, PageMeta } from "@/backend/types";
+import type { CalPrefs } from "@/features/calendar/prefs";
 import { firstReadKey, primeFirstRead } from "@/app/firstReads";
 import { zonedDay } from "@/lib/dates";
 import { mark } from "@/lib/perf";
-import { useTree } from "@/stores/tree";
+import { keepCalendarTables, useTree } from "@/stores/tree";
 import { useWorkspace } from "@/stores/workspace";
-import { CHECK_KEYS, tickedOnPage } from "./checklist";
+import { HOME_KEYS, tickedOnPage } from "./checklist";
+import { dayAfter, EVENING_HOUR } from "./hours";
 
-/** Home's own kv namespace (Start here, the checklist). */
+/** Home's own kv namespace (Start here, the checklist, hidden blocks, today's ticks). */
 export const HOME_NS = "ui.home" as const;
 
 /** What the Getting started block is made from (firstRun.tsx `useFirstRun`). */
@@ -29,10 +31,29 @@ export interface FirstRunReads {
 export async function readFirstRun(): Promise<FirstRunReads> {
   const [onboarding, home, got] = await Promise.all([
     api.kv.getMany({ ns: "ui.onboarding", keys: ["completedAt", "plan"] }),
-    api.kv.getMany({ ns: HOME_NS, keys: ["startHere", "checklist"] }),
-    api.kv.getMany({ ns: "ui.gettingStarted", keys: [...CHECK_KEYS, "tour"] }),
+    api.kv.getMany({ ns: HOME_NS, keys: ["startHere", "checklist", "hidden", "recentOpen", "done"] }),
+    api.kv.getMany({ ns: "ui.gettingStarted", keys: [...HOME_KEYS, "tour"] }),
   ]);
   return { onboarding, home, got, onPage: await tickedOnPage(got.tour ?? null) };
+}
+
+/**
+ * What the Calendar remembers that Home follows (calendar/prefs.ts `CalPrefs`): the databases your own events are in,
+ * the calendars you switched off and the colours you gave them, by "source:id".
+ */
+export type CalendarPrefs = Pick<CalPrefs, "eventsDb" | "eventsDbs" | "hidden" | "colors">;
+
+/** The days of a habit's week marks (SideBlocks.tsx), asked with its first read. */
+export const HABIT_DAYS = 7;
+
+/** Home's own first-read key for them (src/app/firstReads.ts). */
+export const CALENDAR_PREFS = "home:calendar-prefs";
+
+export async function readCalendarPrefs(): Promise<CalendarPrefs> {
+  const v = await api.kv.get({ ns: "ui.calendar", key: "prefs" }).catch(() => null);
+  const prefs = v && typeof v === "object" ? (v as CalendarPrefs) : {};
+  keepCalendarTables(prefs);
+  return prefs;
 }
 
 /** The title both backends give today's note ("Thursday, Nov 26, 2026", en-US), under the "Journal" page. */
@@ -77,10 +98,15 @@ export function primeHome(firstRun: Promise<unknown> = primeFirstRun()): void {
   const answers: Promise<unknown>[] = [firstRun];
   const ask = <T>(key: string, read: () => Promise<T>) => answers.push(primeFirstRead(key, read));
   ask(firstReadKey.events(today), () => api.calendar.events({ from: today, to: today }));
+  ask(CALENDAR_PREFS, readCalendarPrefs);
+  if (new Date().getHours() >= EVENING_HOUR) {
+    const next = dayAfter(today);
+    ask(firstReadKey.events(next), () => api.calendar.events({ from: next, to: next }));
+  }
   const tasks = app("life-os");
   if (tasks) ask(firstReadKey.lifeosToday(tasks, today), () => api.lifeos.today({ instanceId: tasks, today }));
   const habits = app("habits");
-  if (habits) ask(firstReadKey.habitsView(habits, today, 0), () => api.habits.view({ instanceId: habits, today, heatDays: 0 }));
+  if (habits) ask(firstReadKey.habitsView(habits, today, HABIT_DAYS), () => api.habits.view({ instanceId: habits, today, heatDays: HABIT_DAYS }));
   const note = todayNoteIn(useTree.getState().byId, today);
   if (note) ask(firstReadKey.page(note.id), () => api.page.get({ id: note.id }));
   const money = app("money-hq");

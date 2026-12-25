@@ -1,19 +1,23 @@
 //! A small BIFF (Excel 97–2003 `.xls`) record scanner that runs before and alongside calamine.
 //!
-//! calamine materialises every sheet of an `.xls` file as dense grids when the reader is created, and reserves
-//! whatever area a sheet's `DIMENSIONS` record claims. Two cells at `A1` and `IV65536` are 16.7 million slots, about
-//! 2 GB of memory, from a 6 KB file. [`scan`] walks the records first (no allocation proportional to the claimed
-//! area) so the importer can refuse such files before calamine sees them.
+//! calamine materialises every sheet of an `.xls` file as dense grids when the reader is created. Two cells at `A1`
+//! and `IV65536` are 16.7 million slots, about 2 GB of memory, from a 6 KB file. [`scan`] walks the records first
+//! (no allocation proportional to the claimed area) so the importer can refuse such files, and files whose shared
+//! formulas expand without bound, before calamine sees them.
 //!
-//! The same pass collects what calamine drops or gets wrong:
+//! The same pass collects what calamine drops or cannot tell apart:
 //! * the number format of every value cell (XF → FORMAT), so dates, percentages and currency keep their formats;
-//! * the 3D reference tokens (`PtgRef3d`, `PtgArea3d`) of each formula. calamine 0.38 decodes their column field
-//!   and sheet index incorrectly (`=Budget!B4` comes out as `=Budget!E$4`); the importer re-renders them.
+//! * the 3D reference tokens (`PtgRef3d`, `PtgArea3d`) of each formula. calamine shows a reference into another
+//!   workbook, or across several sheets, as one into a sheet of this workbook; the importer keeps such formulas as
+//!   their results, and points the others at the names the sheets got here;
+//! * the cells of an array formula that covers several cells. calamine gives each of them the whole formula.
 //!
 //! Every read is bounds-checked: a malformed record ends the scan of its substream, never panics.
 
 use crate::workbook::SheetError;
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 
 /// One `XTI` entry of the `EXTERNSHEET` record.
 #[derive(Clone, Copy, Debug)]
@@ -46,18 +50,23 @@ pub(crate) struct Formula3d {
     pub toks: Vec<Tok3d>,
     /// False when a token the scanner does not know stopped it: later tokens are unknown.
     pub complete: bool,
+    /// The cell keeps its result instead of a formula: it is one of several cells of an array formula (each would
+    /// spill over the others), or its shared formula is not where the cell says it is.
+    pub keep_result: bool,
 }
 
 /// What the scan learnt about one `BoundSheet8` entry.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BiffSheet {
-    /// Cells calamine allocates for this sheet: the `DIMENSIONS` reservation or the value grid (whichever is
-    /// larger), plus the formula grid.
+    /// Cells calamine allocates for this sheet: the value grid plus the formula grid.
     pub dense: u64,
     /// `(row, col, xf)` of the value cells whose XF has a number format other than General.
     pub cell_xfs: Vec<(u32, u32, u16)>,
-    /// `(row, col)` → the formula's 3D tokens (only formulas that have some, or that could not be scanned).
-    pub formulas_3d: Vec<((u32, u32), Formula3d)>,
+    /// `(row, col)` → the formula's 3D tokens (only formulas that have some, that could not be scanned or that are
+    /// kept as their results). The cells of a shared formula share theirs.
+    pub formulas_3d: Vec<((u32, u32), Arc<Formula3d>)>,
+    /// At most this many bytes of formula tokens are decoded for the cells that use a shared or array formula.
+    pub shared_bytes: u64,
 }
 
 /// The result of [`scan`].
@@ -249,38 +258,49 @@ impl Bbox {
     }
 }
 
-/// The area calamine reserves for a `DIMENSIONS` record (mirrors its arithmetic, wrap-around included).
-fn dimensions_area(d: &[u8]) -> u64 {
-    let (rf, rl, mut cf, cl) = match d.len() {
-        10 => (
-            u32::from(u16_at(d, 0).unwrap_or(0)),
-            u32::from(u16_at(d, 2).unwrap_or(0)),
-            u32::from(u16_at(d, 4).unwrap_or(0)),
-            u32::from(u16_at(d, 6).unwrap_or(0)),
-        ),
-        14 | 16 => (
-            u32_at(d, 0).unwrap_or(0),
-            u32_at(d, 4).unwrap_or(0),
-            u32::from(u16_at(d, 8).unwrap_or(0)),
-            u32::from(u16_at(d, 10).unwrap_or(0)),
-        ),
-        _ => return 0,
-    };
-    if cf > 0xFF || cl < cf {
-        cf = 0;
+/// A `ShrFmla` or `Array` record: the cells it covers and its formula.
+struct SharedFormula {
+    rows: (u32, u32),
+    cols: (u32, u32),
+    f3d: Arc<Formula3d>,
+    len: u64,
+}
+
+impl SharedFormula {
+    fn covers(&self, (r, c): (u32, u32)) -> bool {
+        (self.rows.0..=self.rows.1).contains(&r) && (self.cols.0..=self.cols.1).contains(&c)
     }
-    let (start, end) = if rl >= 1 && cl >= 1 {
-        ((rf, cf), (rl - 1, cl - 1))
+
+    /// Cells in its range.
+    fn area(&self) -> u64 {
+        let span = |(a, b): (u32, u32)| u64::from(b.saturating_sub(a)) + 1;
+        span(self.rows) * span(self.cols)
+    }
+}
+
+/// Reads a `ShrFmla` or `Array` record: `RefU` (first/last row, first/last column), then the formula at `offset`.
+fn shared_formula(d: &[u8], offset: usize, array: bool, biff8: bool) -> Option<SharedFormula> {
+    let rows = (u32::from(u16_at(d, 0)?), u32::from(u16_at(d, 2)?));
+    let cols = (u32::from(*d.get(4)?), u32::from(*d.get(5)?));
+    let cce = usize::from(u16_at(d, offset)?);
+    let start = offset + 2;
+    let rgce = d.get(start..(start + cce).min(d.len())).unwrap_or(&[]);
+    // Before BIFF8 the tokens have another layout: the importer keeps formulas with sheet references as results.
+    let mut f3d = if biff8 {
+        scan_rgce(rgce)
     } else {
-        ((rf, cf), (rf, cf))
+        Formula3d {
+            complete: true,
+            ..Formula3d::default()
+        }
     };
-    let rows = u64::from(end.0.wrapping_sub(start.0).wrapping_add(1));
-    let cols = u64::from(end.1.wrapping_sub(start.1).wrapping_add(1));
-    if rows == 0 || cols == 0 {
-        // Wrapped to zero: calamine computes 2^32 here.
-        return u64::MAX;
-    }
-    rows.saturating_mul(cols)
+    f3d.keep_result = array && (rows.0 != rows.1 || cols.0 != cols.1);
+    Some(SharedFormula {
+        rows,
+        cols,
+        f3d: Arc::new(f3d),
+        len: rgce.len() as u64,
+    })
 }
 
 fn scan_sheet(stream: &[u8], pos: usize, scan: &BiffScan, sheet: &mut BiffSheet) {
@@ -289,7 +309,12 @@ fn scan_sheet(stream: &[u8], pos: usize, scan: &BiffScan, sheet: &mut BiffSheet)
     };
     let mut values = Bbox::default();
     let mut formulas = Bbox::default();
-    let mut reserved = 0u64;
+    // Shared and array formulas by the cell whose record they follow, and the cells that use one: `(cell, that cell)`.
+    let mut shared: HashMap<(u32, u32), SharedFormula> = HashMap::new();
+    let mut shared_cells: Vec<((u32, u32), (u32, u32))> = Vec::new();
+    // `(cells covered, formula length)` of every such record.
+    let mut repeats: Vec<(u64, u64)> = Vec::new();
+    let mut last_formula = (0, 0);
     let mut seen_bof = false;
     let mut depth = 0usize;
     let fmt_of = |xf: u16| {
@@ -322,7 +347,6 @@ fn scan_sheet(stream: &[u8], pos: usize, scan: &BiffScan, sheet: &mut BiffSheet)
                 }
             }
             0x000A => break,
-            0x0200 => reserved = reserved.max(dimensions_area(d)),
             // Number, Label, RString, BoolErr, Rk, LabelSst.
             0x0203 | 0x0204 | 0x00D6 | 0x0205 | 0x027E | 0x00FD => {
                 if let Some((r, c, xf)) = rc() {
@@ -355,28 +379,60 @@ fn scan_sheet(stream: &[u8], pos: usize, scan: &BiffScan, sheet: &mut BiffSheet)
                     if fmt_of(xf) {
                         sheet.cell_xfs.push((r, c, xf));
                     }
-                    if scan.biff8
-                        && let Some(cce) = u16_at(d, 20)
-                    {
-                        let end = (22 + usize::from(cce)).min(d.len());
-                        let f = scan_rgce(d.get(22..end).unwrap_or(&[]));
+                    last_formula = (r, c);
+                    let cce = usize::from(u16_at(d, 20).unwrap_or(0));
+                    let rgce = d.get(22..(22 + cce).min(d.len())).unwrap_or(&[]);
+                    if rgce.first() == Some(&0x01) {
+                        // PtgExp: the formula is in the record that follows the named cell's.
+                        let at = |i| u32::from(u16_at(rgce, i).unwrap_or(u16::MAX));
+                        shared_cells.push(((r, c), (at(1), at(3))));
+                    } else if scan.biff8 && !rgce.is_empty() {
+                        let f = scan_rgce(rgce);
                         if !f.toks.is_empty() || !f.complete {
-                            sheet.formulas_3d.push(((r, c), f));
+                            sheet.formulas_3d.push(((r, c), Arc::new(f)));
                         }
                     }
+                }
+            }
+            // ShrFmla, Array.
+            0x04BC | 0x0221 => {
+                let array = typ == 0x0221;
+                let offset = if array { 12 } else { 8 };
+                if let Some(f) = shared_formula(d, offset, array, scan.biff8) {
+                    repeats.push((f.area(), f.len));
+                    shared.insert(last_formula, f);
                 }
             }
             _ => {}
         }
     }
-    sheet.dense = reserved.max(values.area()).saturating_add(formulas.area());
+    let kept = Arc::new(Formula3d {
+        keep_result: true,
+        ..Formula3d::default()
+    });
+    // calamine takes any record whose range holds the cell, whatever the cell says: count each record for every cell
+    // it could be used by.
+    let users = shared_cells.len() as u64;
+    sheet.shared_bytes = repeats.iter().fold(0, |sum: u64, (area, len)| {
+        sum.saturating_add((*area).min(users).saturating_mul(*len))
+    });
+    for (cell, anchor) in shared_cells {
+        match shared.get(&anchor).filter(|f| f.covers(cell)) {
+            Some(f) if f.f3d.keep_result || !f.f3d.toks.is_empty() || !f.f3d.complete => {
+                sheet.formulas_3d.push((cell, f.f3d.clone()));
+            }
+            Some(_) => {}
+            None => sheet.formulas_3d.push((cell, kept.clone())),
+        }
+    }
+    sheet.dense = values.area().saturating_add(formulas.area());
 }
 
 /// Scans an `.xls` file: sheets, number formats, the dense area calamine would allocate and 3D formula tokens.
 pub(crate) fn scan(bytes: &[u8]) -> Result<BiffScan, SheetError> {
     let stream = workbook_stream(bytes)?;
     let mut out = BiffScan::default();
-    let mut formats: std::collections::HashMap<u16, String> = std::collections::HashMap::new();
+    let mut formats: HashMap<u16, String> = HashMap::new();
     let mut xf_ifmt: Vec<u16> = Vec::new();
     let mut positions: Vec<usize> = Vec::new();
     let mut supbooks = 0u16;
@@ -483,25 +539,6 @@ mod tests {
         assert_eq!(f.toks.len(), 1);
         // Truncated data never panics.
         assert!(!scan_rgce(&[0x3B, 0x01]).complete);
-    }
-
-    #[test]
-    fn dimensions_area_mirrors_calamine() {
-        let mut d = Vec::new();
-        d.extend_from_slice(&0u32.to_le_bytes());
-        d.extend_from_slice(&65536u32.to_le_bytes());
-        d.extend_from_slice(&0u16.to_le_bytes());
-        d.extend_from_slice(&256u16.to_le_bytes());
-        d.extend_from_slice(&0u16.to_le_bytes());
-        assert_eq!(dimensions_area(&d), 65536 * 256);
-        // rwMic above rwMac wraps around in calamine: refused as huge.
-        let mut bad = Vec::new();
-        bad.extend_from_slice(&10u32.to_le_bytes());
-        bad.extend_from_slice(&2u32.to_le_bytes());
-        bad.extend_from_slice(&0u16.to_le_bytes());
-        bad.extend_from_slice(&1u16.to_le_bytes());
-        bad.extend_from_slice(&0u16.to_le_bytes());
-        assert!(dimensions_area(&bad) > 1_000_000_000);
     }
 
     #[test]

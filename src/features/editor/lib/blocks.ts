@@ -189,6 +189,16 @@ export function emptyParagraphBlock(schema: Schema): PMNode {
   return makeContainer(schema, schema.nodes.paragraph.create());
 }
 
+/** Put the caret in the paragraph below a block: the next one when it is empty, a new one otherwise. */
+export function caretBelow(tr: Transaction, info: BlockInfo): Transaction {
+  let next = nextSibling(tr.doc, info);
+  if (!next || next.content.type.name !== 'paragraph' || next.content.content.size) {
+    tr.insert(info.end, emptyParagraphBlock(tr.doc.type.schema));
+    next = infoAt(tr.doc, info.end);
+  }
+  return next ? tr.setSelection(TextSelection.create(tr.doc, next.contentPos + 1)) : tr;
+}
+
 /** Rebuild a container with new content and/or children (null removes the child group). */
 export function rebuildContainer(schema: Schema, info: BlockInfo, content: PMNode, children: Fragment | null | 'keep' = 'keep'): PMNode {
   const kids = children === 'keep' ? info.group?.content ?? null : children;
@@ -803,16 +813,35 @@ export function insertBlock(state: EditorState, dispatch: Dispatch, content: PMN
     else tr.setSelection(TextSelection.create(tr.doc, inserted.contentEnd - 1));
   } else if (focus === 'node') {
     tr.setSelection(NodeSelection.create(tr.doc, inserted.contentPos));
-  } else {
-    let after = nextSibling(tr.doc, inserted);
-    if (!after || !isEmptyParagraph(after)) {
-      tr.insert(inserted.end, emptyParagraphBlock(schema));
-      after = infoAt(tr.doc, inserted.end);
-    }
-    if (after) tr.setSelection(TextSelection.create(tr.doc, after.contentPos + 1));
-  }
+  } else caretAfter(tr, inserted);
   dispatch?.(tr.scrollIntoView());
   return pos;
+}
+
+/** The caret on the empty line under a block, made if there is none. */
+function caretAfter(tr: Transaction, block: BlockInfo): void {
+  let after = nextSibling(tr.doc, block);
+  if (!after || !isEmptyParagraph(after)) {
+    tr.insert(block.end, emptyParagraphBlock(tr.doc.type.schema));
+    after = infoAt(tr.doc, block.end);
+  }
+  if (after) tr.setSelection(TextSelection.create(tr.doc, after.contentPos + 1));
+}
+
+/**
+ * Puts a chosen photo or file into its empty block at `contentPos`. With `moveOn` the caret goes to the line under it,
+ * so what is typed next is written down. One step to undo.
+ */
+export function placeAsset(state: EditorState, contentPos: number, attrs: Record<string, unknown>, moveOn: boolean): Transaction | null {
+  const node = state.doc.nodeAt(contentPos);
+  if (!node || !('assetId' in node.attrs)) return null;
+  const tr = state.tr.setNodeMarkup(contentPos, undefined, { ...node.attrs, ...attrs });
+  const block = moveOn ? infoAt(tr.doc, contentPos - 1) : null;
+  if (block) {
+    caretAfter(tr, block);
+    tr.scrollIntoView();
+  }
+  return tr;
 }
 
 /** Toggle a to-do / expand-collapse a toggle at the given block. */

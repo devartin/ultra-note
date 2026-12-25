@@ -1,10 +1,10 @@
 /**
- * Privacy & security (1.0 brief §2.4): a plain status line with at most one next action, then password, recovery key,
+ * Privacy & security (1.0 brief §2.4): a plain status with at most one next action, then password, recovery key,
  * lock when idle and lock now (all of which come with encryption), hide numbers on launch and offline mode.
  *
- * More options: the security checklist, the other lock triggers, blur when inactive, clipboard clearing, images from
- * the web, key strength, the integrity check, turning encryption off, the security and request logs, and what stays
- * visible on disk. An unencrypted workspace is a choice: the status is neutral, never red, and nothing is scored.
+ * More options, a fold each: locking and screen, encryption and checks, the security checklist, the security and request
+ * logs, and what stays visible on disk; the logs load when they are opened. An unencrypted workspace is a choice: the
+ * status is neutral, never red, and nothing is scored.
  */
 import { CheckCircle2, Circle, Lock, LockOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -22,7 +22,7 @@ import { Kbd } from "@/ui/Kbd";
 import { Ring } from "@/ui/Ring";
 import { Select } from "@/ui/Select";
 import { Switch } from "@/ui/Switch";
-import { Block, Group, MoreOptions, Row, SectionHeader } from "../parts";
+import { Fold, Group, Hint, MoreOptions, Row, SectionHeader, Status } from "../parts";
 import { ensureReauth } from "../reauth";
 import { ChangePasswordDialog, DisableEncryptionDialog, EnableEncryptionDialog, RecoveryKeyDialog, StrengthenDialog } from "./dialogs";
 import { DiskDisclosure, SecurityLog } from "./panels";
@@ -84,6 +84,8 @@ export function SecuritySection() {
     return () => window.clearTimeout(t);
   }, [checking, status]);
 
+  const lastCheck = useSecurityInfo((i) => i.lastIntegrity);
+
   if (!status) return null;
   const enc = status.encrypted;
   const a = status.autoLock;
@@ -94,96 +96,84 @@ export function SecuritySection() {
   // One next action at most: turn on encryption, or confirm the recovery key.
   const next = !enc ? { label: "Turn on encryption", run: () => setDialog("enable") } : !status.recoveryConfirmed ? { label: "Confirm recovery key", run: () => setDialog("view") } : null;
 
+  const locksOn = [a.onSleep && !noSleep ? "sleep" : "", a.onScreenLock && !noScreen ? "screen lock" : ""].filter(Boolean).join(" and ");
+  const checked = lastCheck ? `Checked ${formatRelative(lastCheck)}` : undefined;
+
   return (
     <div>
-      <SectionHeader title="Privacy & security" description="How your workspace is protected on this computer." />
+      <SectionHeader title="Privacy & security" />
 
-      <div className="st-status" data-setting="encryption" data-encrypted={enc ? "" : undefined}>
-        <span className="st-status-icon" aria-hidden>
-          {enc ? <Lock size={18} /> : <LockOpen size={18} />}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="st-status-title">{enc ? (status.recoveryConfirmed ? "Your workspace is encrypted." : "Your workspace is encrypted. Your recovery key isn’t confirmed yet.") : "Your workspace isn’t encrypted."}</div>
-          <div className="st-status-desc">{enc ? "Only your password or your recovery key can open it." : "It’s stored as plain files on this computer. You can turn on encryption at any time."}</div>
-        </div>
+      <Status
+        id="encryption"
+        icon={enc ? Lock : LockOpen}
+        title={enc ? (status.recoveryConfirmed ? "Your workspace is encrypted." : "Your workspace is encrypted. Your recovery key isn’t confirmed yet.") : "Your workspace isn’t encrypted."}
+        description={enc ? "Only your password or your recovery key can open it." : "It’s stored as plain files on this computer. Encryption adds a password, a recovery key and locking."}
+      >
         {next ? (
-          <Button size="sm" variant={enc ? "secondary" : "primary"} icon={enc ? undefined : Lock} onClick={next.run}>
+          <Button variant={enc ? "secondary" : "primary"} onClick={next.run}>
             {next.label}
           </Button>
         ) : null}
-      </div>
-
-      {enc ? (
-        <Group>
-          <Row id="change-password" label="Password" description="It never leaves this computer, and nobody can reset it.">
-            <Button size="sm" variant="secondary" onClick={() => setDialog("password")}>
-              Change password
-            </Button>
-          </Row>
-          <Row id="recovery-key" label="Recovery key" description={status.recoveryConfirmed ? "24 words that open your workspace if you forget your password." : "24 words that open your workspace if you forget your password. Confirm you saved them."}>
-            {!status.recoveryConfirmed ? (
-              <Button size="sm" variant="secondary" onClick={() => setDialog("view")}>
-                View and confirm
-              </Button>
-            ) : null}
-            <Button size="sm" variant={status.recoveryConfirmed ? "secondary" : "ghost"} onClick={() => setDialog("regen")}>
-              Create a new key…
-            </Button>
-          </Row>
-          <Row id="auto-lock" label="Lock when idle" description="Locking wipes the key from memory; you’ll need your password again.">
-            <Select size="sm" value={a.idleMinutes === null ? "never" : String(a.idleMinutes)} onValueChange={(v) => void setAutoLock({ ...a, idleMinutes: v === "never" ? null : Number(v) })} options={IDLE} aria-label="Lock when idle" className="w-[180px]" />
-            <Button size="sm" variant="secondary" icon={Lock} onClick={() => void useVault.getState().lock().catch((e) => notify.fromError(e, "Couldn’t lock"))}>
-              Lock now <Kbd keys="mod+shift+l" size="xs" className="ml-1" />
-            </Button>
-          </Row>
-        </Group>
-      ) : (
-        <p className="st-hint st-note">A password, a recovery key and locking come with encryption.</p>
-      )}
+      </Status>
 
       <Group>
-        <Row id="hide-numbers" label="Hide numbers on launch" description={`Start with balances and amounts masked. ${shortcutLabel("mod+shift+h")} shows or hides them any time.`}>
+        {enc ? (
+          <>
+            <Row id="change-password" label="Password" description="It never leaves this computer. Nobody can reset it.">
+              <Button onClick={() => setDialog("password")}>Change password…</Button>
+            </Row>
+            <Row id="recovery-key" label="Recovery key" description={status.recoveryConfirmed ? "24 words that open your workspace if you forget your password." : "24 words that open your workspace if you forget your password. Confirm you saved them."}>
+              {!status.recoveryConfirmed ? <Button onClick={() => setDialog("view")}>View and confirm…</Button> : null}
+              <Button variant={status.recoveryConfirmed ? "secondary" : "ghost"} onClick={() => setDialog("regen")}>
+                Create a new key…
+              </Button>
+            </Row>
+            <Row id="auto-lock" label="Lock when idle">
+              <Select value={a.idleMinutes === null ? "never" : String(a.idleMinutes)} onValueChange={(v) => void setAutoLock({ ...a, idleMinutes: v === "never" ? null : Number(v) })} options={IDLE} aria-label="Lock when idle" className="st-control-sm" />
+              <Button onClick={() => void useVault.getState().lock().catch((e) => notify.fromError(e, "Couldn’t lock"))}>
+                Lock now <Kbd keys="mod+shift+l" size="xs" className="ml-1" />
+              </Button>
+            </Row>
+          </>
+        ) : null}
+        <Row id="hide-numbers" label="Hide numbers on launch" description={`${shortcutLabel("mod+shift+h")} shows them.`}>
           <Switch checked={vault.hideNumbersOnLaunch} onCheckedChange={(v) => void setVault({ hideNumbersOnLaunch: v })} aria-label="Hide numbers on launch" />
         </Row>
         <OfflineRow />
       </Group>
 
-      <MoreOptions section="security">
-        <Checklist onEnable={() => setDialog("enable")} onConfirmKey={() => setDialog("view")} />
-
-        <Group title="Locking and screen">
+      <MoreOptions section="security" hint="locking, checks, logs">
+        <Fold id="locking" title="Locking and screen" summary={enc && locksOn ? `Locks on ${locksOn}` : undefined}>
           {enc ? (
             <>
-              <Row id="lock-triggers" label="When your computer sleeps" description={noSleep ? "Not available on this computer: it doesn’t tell Ultranote when it goes to sleep. Lock when idle still works." : undefined}>
+              <Row id="lock-triggers" label="Lock when your computer sleeps" description={noSleep ? "Not available on this computer: it doesn’t tell Ultranote when it goes to sleep. Lock when idle still works." : undefined}>
                 <Switch checked={a.onSleep && !noSleep} disabled={noSleep} onCheckedChange={(v) => void setAutoLock({ ...a, onSleep: v })} aria-label="Lock when your computer sleeps" />
               </Row>
-              <Row id="lock-screen" label="When you lock your screen or switch users" description={noScreen ? "Not available on this computer: it doesn’t tell Ultranote when the screen locks. Lock when idle still works." : undefined}>
+              <Row id="lock-screen" label="Lock when the screen locks" description={noScreen ? "Not available on this computer: it doesn’t tell Ultranote when the screen locks. Lock when idle still works." : "Or when you switch users."}>
                 <Switch checked={a.onScreenLock && !noScreen} disabled={noScreen} onCheckedChange={(v) => void setAutoLock({ ...a, onScreenLock: v })} aria-label="Lock when you lock your screen" />
               </Row>
-              <Row label="When Ultranote is in the background" description="The window is minimised or another app is in front.">
-                <Select size="sm" value={a.onBlurMinutes === null ? "off" : String(a.onBlurMinutes)} onValueChange={(v) => void setAutoLock({ ...a, onBlurMinutes: v === "off" ? null : Number(v) })} options={BLUR} aria-label="Lock in the background" className="w-[180px]" />
+              <Row id="lock-background" label="Lock in the background" description="While another app is in front.">
+                <Select value={a.onBlurMinutes === null ? "off" : String(a.onBlurMinutes)} onValueChange={(v) => void setAutoLock({ ...a, onBlurMinutes: v === "off" ? null : Number(v) })} options={BLUR} aria-label="Lock in the background" className="st-control-sm" />
               </Row>
-              <Row label="After a long session" description="Ask for the password again even while you’re working.">
-                <Select size="sm" value={a.maxSessionHours === null ? "off" : String(a.maxSessionHours)} onValueChange={(v) => void setAutoLock({ ...a, maxSessionHours: v === "off" ? null : Number(v) })} options={SESSION} aria-label="Longest session" className="w-[180px]" />
+              <Row id="lock-session" label="Lock after a long session" description="Even while you’re working.">
+                <Select value={a.maxSessionHours === null ? "off" : String(a.maxSessionHours)} onValueChange={(v) => void setAutoLock({ ...a, maxSessionHours: v === "off" ? null : Number(v) })} options={SESSION} aria-label="Longest session" className="st-control-sm" />
               </Row>
             </>
           ) : null}
-          <Row id="blur-inactive" label="Blur when inactive" description="Blur Ultranote while another app is in front. Money, Investments and Taxes always blur.">
+          <Row id="blur-inactive" label="Blur when inactive" description="Money, Investments and Taxes always do.">
             <Switch checked={vault.blurWhenInactive} onCheckedChange={(v) => void setVault({ blurWhenInactive: v })} aria-label="Blur when inactive" />
           </Row>
-          <Row id="clipboard" label="Clear copied secrets after" description="Recovery words, passwords and revealed keys, only if the clipboard still holds them.">
+          <Row id="clipboard" label="Clear copied secrets" description="Passwords, recovery words and keys you copied.">
             <Select
-              size="sm"
               value={String(vault.clipboardClearSeconds)}
               onValueChange={(v) => void setVault({ clipboardClearSeconds: Number(v) })}
-              options={(CLIP.includes(vault.clipboardClearSeconds) ? CLIP : [...CLIP, vault.clipboardClearSeconds].sort((x, y) => x - y)).map((n) => ({ value: String(n), label: n >= 60 ? `${n / 60} min` : `${n} seconds` }))}
-              className="w-[150px]"
+              options={(CLIP.includes(vault.clipboardClearSeconds) ? CLIP : [...CLIP, vault.clipboardClearSeconds].sort((x, y) => x - y)).map((n) => ({ value: String(n), label: n >= 60 ? `After ${n / 60} min` : `After ${n} seconds` }))}
+              className="st-control-sm"
               aria-label="Clear copied secrets after"
             />
           </Row>
-          <Row id="remote-images" label="Images from the web" description="Loading a web image tells its site when you opened the page. Ask shows a placeholder you can load once.">
+          <Row id="remote-images" label="Images from the web" description="Loading one tells its site when you looked.">
             <Select
-              size="sm"
               value={vault.remoteImages}
               onValueChange={(v) => void setVault({ remoteImages: v })}
               options={[
@@ -191,39 +181,38 @@ export function SecuritySection() {
                 { value: "allow", label: "Always load" },
                 { value: "block", label: "Never load" },
               ]}
-              className="w-[170px]"
+              className="st-control-sm"
               aria-label="Images from the web"
             />
           </Row>
-        </Group>
+        </Fold>
 
-        <Group title="Encryption">
+        <Fold id="checks" title="Encryption and checks" summary={checked}>
           {enc && status.kdf ? <KeyStrengthRow kdf={status.kdf} onStrengthen={() => setDialog("strengthen")} /> : null}
           <IntegrityRow />
           {enc ? (
-            <Row label="Turn off encryption" description="Decrypts every page, row and attachment and stores them as plain files.">
-              <Button size="sm" variant="destructive-ghost" onClick={() => setDialog("disable")}>
+            <Row id="encryption-off" label="Turn off encryption" description="Stores everything as plain files again.">
+              <Button variant="destructive-ghost" onClick={() => setDialog("disable")}>
                 Turn off…
               </Button>
             </Row>
-          ) : (
-            <Row label="Turn on encryption" description="Everything you write is encrypted with a key only your password or recovery key opens.">
-              <Button size="sm" variant="secondary" onClick={() => setDialog("enable")}>
-                Turn on…
-              </Button>
-            </Row>
-          )}
-        </Group>
+          ) : null}
+        </Fold>
 
-        <SecurityLog />
+        <Checklist onEnable={() => setDialog("enable")} onConfirmKey={() => setDialog("view")} />
 
-        <Group id="network-log" title="Request log" description="Every request Ultranote made, newest first. Addresses only; query strings are never recorded.">
-          <Block>
-            <NetworkLog limit={1000} height={300} />
-          </Block>
-        </Group>
+        <Fold id="security-log" title="Security log" anchor="security-log">
+          <SecurityLog />
+        </Fold>
 
-        <DiskDisclosure />
+        <Fold id="request-log" title="Request log" anchor="network-log">
+          <Hint>Every request Ultranote made, newest first. Addresses only, never what was in them.</Hint>
+          <NetworkLog limit={1000} height={300} />
+        </Fold>
+
+        <Fold id="disk" title="What’s visible on disk" anchor="disk-visibility">
+          <DiskDisclosure />
+        </Fold>
       </MoreOptions>
 
       <EnableEncryptionDialog open={dialog === "enable"} onOpenChange={(o) => !o && setDialog(null)} />
@@ -252,7 +241,7 @@ function OfflineRow() {
     }
   };
   return (
-    <Row id="offline" label="Offline mode" description={offline ? "Every request is refused: Google, market data and update checks." : "Ultranote only contacts services you’ve connected. Nothing else, and no telemetry."}>
+    <Row id="offline" label="Offline mode" description={offline ? "Every request is refused: Google, market data and update checks." : "Ultranote only contacts services you connect."}>
       <Switch checked={offline} disabled={busy} onCheckedChange={(v) => void set(v)} aria-label="Offline mode" />
     </Row>
   );
@@ -267,22 +256,24 @@ function Checklist({ onEnable, onConfirmKey }: { onEnable: () => void; onConfirm
     if (id === "backups") return { label: "Open backups", run: () => navigate({ t: "settings", section: "data:snapshots" }, { replace: true }) };
     return null;
   };
+  const enc = !!useVault.getState().status?.encrypted;
+  // First what can be done now, then what is; what comes with encryption is one line, not a row of empty circles.
+  const shown = [...items.filter((i) => !i.done && (enc || !i.needsEncryption)), ...items.filter((i) => i.done)];
+  const todo = shown.filter((i) => !i.done).length;
   return (
-    <Group id="security-checklist" title="Security checklist" description={`${items.filter((i) => i.done).length} of ${items.length} in place`}>
+    <Fold id="checklist" title="Security checklist" anchor="security-checklist" summary={todo ? `${todo} ${todo === 1 ? "suggestion" : "suggestions"}` : undefined}>
       <ul className="st-checklist">
-        {items.map((it) => {
-          const act = !it.done && !(it.needsEncryption && !useVault.getState().status?.encrypted) ? action(it.id) : null;
+        {shown.map((it) => {
+          const act = it.done ? null : action(it.id);
           return (
             <li key={it.id} className="st-check" data-done={it.done ? "" : undefined}>
-              <span className="st-check-mark" aria-hidden>
-                {it.done ? <CheckCircle2 size={16} /> : <Circle size={16} />}
-              </span>
+              {it.done ? <CheckCircle2 className="st-check-mark" aria-label="Done" /> : <Circle className="st-check-mark" aria-label="Suggested" />}
               <div className="min-w-0 flex-1">
                 <div className="st-check-title">{it.title}</div>
                 <div className="st-check-detail">{it.detail}</div>
               </div>
               {act ? (
-                <Button size="xs" variant="ghost" onClick={act.run}>
+                <Button size="sm" onClick={act.run}>
                   {act.label}
                 </Button>
               ) : null}
@@ -290,7 +281,8 @@ function Checklist({ onEnable, onConfirmKey }: { onEnable: () => void; onConfirm
           );
         })}
       </ul>
-    </Group>
+      {enc ? null : <Hint className="st-after">A recovery key and locking come with encryption.</Hint>}
+    </Fold>
   );
 }
 
@@ -299,9 +291,8 @@ function KeyStrengthRow({ kdf, onStrengthen }: { kdf: KdfInfo; onStrengthen: () 
   const [busy, setBusy] = useState(false);
   const secs = ((bench?.ms ?? kdf.estMs) / 1000).toFixed(1);
   return (
-    <Row id="key-strength" label="Password protection" description={`${kdf.belowStandard ? "Lighter than today’s standard. " : ""}Unlocking takes about ${secs} s on this computer, on purpose: every guess costs an attacker the same.`}>
+    <Row id="key-strength" label="Key strength" description={`${kdf.belowStandard ? "Lighter than today’s standard. " : ""}Unlocking takes ${secs} seconds on purpose: so does every guess.`}>
       <Button
-        size="sm"
         variant="ghost"
         loading={busy}
         onClick={async () => {
@@ -318,7 +309,7 @@ function KeyStrengthRow({ kdf, onStrengthen }: { kdf: KdfInfo; onStrengthen: () 
         Measure
       </Button>
       {kdf.belowStandard ? (
-        <Button size="sm" variant="secondary" onClick={onStrengthen}>
+        <Button onClick={onStrengthen}>
           Strengthen
         </Button>
       ) : null}
@@ -357,8 +348,6 @@ function IntegrityRow() {
       {progress !== null ? <Ring value={progress} size={24} aria-label="Integrity check progress" /> : null}
       {integrity === "warning" ? (
         <Button
-          size="sm"
-          variant="secondary"
           onClick={async () => {
             if (!(await ensureReauth("accept these changes"))) return;
             try {
@@ -373,7 +362,7 @@ function IntegrityRow() {
           Accept changes
         </Button>
       ) : null}
-      <Button size="sm" variant="secondary" loading={progress !== null} onClick={() => void run()}>
+      <Button loading={progress !== null} onClick={() => void run()}>
         Run now
       </Button>
     </Row>

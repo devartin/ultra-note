@@ -13,7 +13,7 @@ export type ResolvedTheme = "light" | "dark" | "midnight";
 export type AccentName = "graphite" | "iris" | "ocean" | "jade" | "amber" | "ruby" | "orchid";
 export type MotionPref = "system" | "reduced" | "full";
 export type Density = "comfortable" | "compact";
-export type TextSize = "s" | "m" | "l";
+export type TextSize = "s" | "m" | "l" | "xl";
 export type ContrastPref = "system" | "more";
 export type NumberColors = "standard" | "cvd" | "eastasian" | "mono";
 
@@ -32,7 +32,7 @@ const KEY = "emp.boot";
 const THEMES: readonly ThemePref[] = ["system", "light", "dark", "midnight"];
 const MOTIONS: readonly MotionPref[] = ["system", "reduced", "full"];
 const DENSITIES: readonly Density[] = ["comfortable", "compact"];
-const SIZES: readonly TextSize[] = ["s", "m", "l"];
+const SIZES: readonly TextSize[] = ["s", "m", "l", "xl"];
 
 function pick<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
   return typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : fallback;

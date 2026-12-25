@@ -17,7 +17,7 @@ use crate::workbook::objects::{
 use crate::workbook::{SheetError, Workbook};
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek};
 
 /// Resolves a relationship target against the folder of the part that names it (`xl/worksheets/sheet1.xml` +
@@ -60,6 +60,51 @@ fn parse_rels(part: &str, xml: &[u8]) -> HashMap<String, String> {
                     && attr(&e, b"TargetMode").as_deref() != Some("External")
                 {
                     out.insert(id, resolve_target(part, &t));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// The parts a sheet names whose path contains `kind`, in a fixed order.
+pub(crate) fn related_parts<R: Read + Seek>(
+    z: &mut zip::ZipArchive<R>,
+    part: &str,
+    kind: &str,
+) -> Vec<String> {
+    let Some(xml) = read_entry(z, &rels_path(part)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = parse_rels(part, &xml)
+        .into_values()
+        .filter(|p| p.contains(kind))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The web addresses a sheet part links to, by relationship id.
+pub(crate) fn link_addresses<R: Read + Seek>(
+    z: &mut zip::ZipArchive<R>,
+    part: &str,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(xml) = read_entry(z, &rels_path(part)) else {
+        return out;
+    };
+    let mut r = Reader::from_reader(xml.as_slice());
+    let mut buf = Vec::new();
+    loop {
+        match r.read_event_into(&mut buf) {
+            Ok(Event::Start(e) | Event::Empty(e)) if local(&e) == b"Relationship" => {
+                if attr(&e, b"Type").is_some_and(|t| t.ends_with("/hyperlink"))
+                    && let (Some(id), Some(to)) = (attr(&e, b"Id"), attr(&e, b"Target"))
+                {
+                    out.insert(id, to);
                 }
             }
             Ok(Event::Eof) | Err(_) => break,

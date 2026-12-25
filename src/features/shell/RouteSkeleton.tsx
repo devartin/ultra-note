@@ -29,15 +29,40 @@ export function RouteSkeleton({ variant = "doc", label = "Loading", className }:
   );
 }
 
+/** The band every app opens with (PageBand.tsx): the title and the groove its tabs stand in, on one 60px line. */
+function BandSkeleton({ title = 72, tabs }: { title?: number; tabs?: boolean }) {
+  return (
+    <div className="flex h-[var(--page-band)] max-w-[var(--page-wide)] items-center gap-5">
+      <Skeleton width={title} height={18} />
+      {tabs ? <span className="h-8 w-[370px] max-w-full rounded-md bg-well shadow-well" /> : null}
+    </div>
+  );
+}
+
+/** Rows under a section head. */
+function SectionSkeleton({ rows, head = 110 }: { rows: number; head?: number }) {
+  return (
+    <div className="min-w-0">
+      <div className="flex h-7 items-center">
+        <Skeleton width={head} height={12} />
+      </div>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex h-[var(--row-list)] items-center">
+          <Skeleton width={`${46 - ((i * 11) % 20)}%`} height={10} />
+          <Skeleton width={56} height={10} className="ml-auto" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function DocSkeleton() {
   return (
     <div className="mx-auto w-full max-w-[calc(var(--page-reading)+2*var(--page-gutter))] px-[var(--page-gutter)] pt-16">
-      <Skeleton width={52} height={52} radius={12} />
-      <Skeleton width="58%" height={30} radius={6} className="mt-6" />
-      <div className="mt-8 flex flex-col gap-5">
+      <Skeleton width="58%" height={28} />
+      <div className="mt-8 flex flex-col gap-6">
         <SkeletonText lines={3} />
         <SkeletonText lines={2} />
-        <Skeleton width="100%" height={88} radius={10} />
         <SkeletonText lines={4} />
       </div>
     </div>
@@ -46,17 +71,11 @@ function DocSkeleton() {
 
 function TableSkeleton() {
   return (
-    <div className="w-full px-12 pt-14">
-      <Skeleton width={44} height={44} radius={10} />
-      <Skeleton width={260} height={26} radius={6} className="mt-5" />
-      <div className="mt-6 flex gap-2">
-        {[72, 64, 80].map((w, i) => (
-          <Skeleton key={i} width={w} height={24} radius={6} />
-        ))}
-      </div>
-      <div className="mt-4 overflow-hidden rounded-lg border border-subtle">
-        {Array.from({ length: 9 }, (_, r) => (
-          <div key={r} className="flex h-9 items-center gap-6 border-b border-subtle px-3 last:border-b-0">
+    <div className="w-full px-[var(--page-gutter)]">
+      <BandSkeleton title={220} tabs />
+      <div className="mt-4">
+        {Array.from({ length: 10 }, (_, r) => (
+          <div key={r} className="flex h-9 items-center gap-6 border-b border-subtle">
             <Skeleton width={r === 0 ? 90 : 180 - ((r * 37) % 70)} height={10} />
             <Skeleton width={70} height={10} />
             <Skeleton width={110 - ((r * 13) % 40)} height={10} />
@@ -70,33 +89,13 @@ function TableSkeleton() {
 
 function DashboardSkeleton() {
   return (
-    <div className="w-full px-12 pt-12">
-      <Skeleton width={220} height={28} radius={6} />
-      <Skeleton width={160} height={12} className="mt-3" />
-      <div className="mt-8 grid grid-cols-4 gap-4">
-        {Array.from({ length: 4 }, (_, i) => (
-          <div key={i} className="rounded-xl border border-subtle bg-surface-1 p-4">
-            <Skeleton width={80} height={10} />
-            <Skeleton width={120} height={22} radius={6} className="mt-3" />
-            <Skeleton width="100%" height={28} radius={6} className="mt-4" />
-          </div>
-        ))}
-      </div>
-      <div className="mt-4 grid grid-cols-3 gap-4">
-        <div className="col-span-2 rounded-xl border border-subtle bg-surface-1 p-4">
-          <Skeleton width={140} height={12} />
-          <Skeleton width="100%" height={220} radius={6} className="mt-4" />
-        </div>
-        <div className="rounded-xl border border-subtle bg-surface-1 p-4">
-          <Skeleton width={110} height={12} />
-          <div className="mt-4 flex flex-col gap-3">
-            {Array.from({ length: 6 }, (_, i) => (
-              <div key={i} className="flex items-center gap-3">
-                <Skeleton width={20} height={20} shape="circle" />
-                <Skeleton width={`${60 - i * 5}%`} height={10} />
-              </div>
-            ))}
-          </div>
+    <div className="w-full px-[var(--page-gutter)]">
+      <BandSkeleton tabs />
+      <div className="max-w-[var(--page-wide)]">
+        <Skeleton width={240} height={32} className="mt-6" />
+        <Skeleton width="100%" height={190} className="mt-5" />
+        <div className="mt-9">
+          <SectionSkeleton rows={5} />
         </div>
       </div>
     </div>
@@ -117,16 +116,10 @@ function GridSkeleton() {
 
 function ListSkeleton() {
   return (
-    <div className="mx-auto w-full max-w-[760px] px-6 pt-14">
-      <Skeleton width={180} height={26} radius={6} />
-      <div className="mt-8 flex flex-col gap-2">
-        {Array.from({ length: 8 }, (_, i) => (
-          <div key={i} className="flex h-11 items-center gap-3 rounded-lg px-2">
-            <Skeleton width={20} height={20} radius={4} />
-            <Skeleton width={`${54 - ((i * 11) % 24)}%`} height={11} />
-            <Skeleton width={64} height={10} className="ml-auto" />
-          </div>
-        ))}
+    <div className="w-full px-[var(--page-gutter)]">
+      <BandSkeleton title={110} />
+      <div className="mt-4 max-w-[var(--page-wide)]">
+        <SectionSkeleton rows={7} />
       </div>
     </div>
   );
@@ -134,16 +127,13 @@ function ListSkeleton() {
 
 function CalendarSkeleton() {
   return (
-    <div className="w-full px-10 pt-10">
-      <div className="flex items-center gap-3">
-        <Skeleton width={180} height={24} radius={6} />
-        <Skeleton width={120} height={28} radius={6} className="ml-auto" />
-      </div>
-      <div className="mt-6 grid grid-cols-7 gap-px overflow-hidden rounded-xl border border-subtle bg-[var(--border-subtle)]">
+    <div className="w-full px-[var(--page-gutter)]">
+      <BandSkeleton title={210} />
+      <div className="mt-5 grid grid-cols-7">
         {Array.from({ length: 35 }, (_, i) => (
-          <div key={i} className="h-[96px] bg-canvas p-2">
+          <div key={i} className="h-[96px] border-b border-subtle p-2">
             <Skeleton width={18} height={10} />
-            {i % 4 === 1 ? <Skeleton width="80%" height={16} radius={4} className="mt-3" /> : null}
+            {i % 4 === 1 ? <Skeleton width="80%" height={12} className="mt-3" /> : null}
           </div>
         ))}
       </div>
@@ -160,7 +150,7 @@ function SettingsSkeleton() {
         ))}
       </div>
       <div className="flex-1 px-12 pt-12">
-        <Skeleton width={200} height={24} radius={6} />
+        <Skeleton width={200} height={24} />
         <div className="mt-8 flex flex-col gap-6">
           {Array.from({ length: 5 }, (_, i) => (
             <div key={i} className="flex items-center gap-4">
@@ -168,7 +158,7 @@ function SettingsSkeleton() {
                 <Skeleton width={160} height={12} />
                 <Skeleton width={260} height={10} className="mt-2" />
               </div>
-              <Skeleton width={120} height={28} radius={6} />
+              <Skeleton width={120} height={28} />
             </div>
           ))}
         </div>

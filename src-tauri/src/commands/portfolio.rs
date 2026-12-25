@@ -27,11 +27,14 @@ use super::finance::{
     local_today, norm, option_cell, option_for_key, option_key, rel, text,
 };
 use super::job_sink;
+use super::recent::{Recent, session_cap};
 use crate::error::{ApiError, ApiResult};
 use crate::jobs::JobRef;
 use crate::state::{AppState, blocking};
 use crate::validate;
 use parking_lot::Mutex;
+
+pub mod broker;
 
 /// Symbols valued per request.
 pub const MAX_SYMBOLS: usize = 200;
@@ -47,6 +50,8 @@ pub struct PortfolioData {
     pub currency: String,
     /// Investment transactions.
     pub txns: Vec<InvTxn>,
+    /// Prices set by hand (`price` entries), oldest first.
+    pub own_prices: Vec<OwnPrice>,
     /// Securities by symbol key.
     pub securities: HashMap<String, SecurityInfo>,
     /// Tax treatment by account id.
@@ -66,6 +71,20 @@ pub struct PortfolioData {
     pub default_method: CostMethod,
     /// Accounts whose "Basis method" (`iacct.basis`) names a method of their own.
     pub methods: HashMap<String, CostMethod>,
+}
+
+/// A price the person set for a security without a public one (a workplace plan's fund, shares of an employer), as they
+/// typed it on its day.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnPrice {
+    /// Row id.
+    pub id: String,
+    /// The day it is from.
+    pub date: NaiveDate,
+    /// Symbol key.
+    pub security: String,
+    /// Price per share.
+    pub price: Decimal,
 }
 
 /// An investment account.
@@ -129,17 +148,21 @@ pub const INV_TYPES: OptionKeys = &[
     ("transfer_out", &[]),
     ("return_of_capital", &[]),
     ("interest", &[]),
+    (OWN_PRICE, &["Price set"]),
 ];
+/// The Type of an entry that only says what a share was worth on a day ([`OwnPrice`]).
+const OWN_PRICE: &str = "price";
 
 /// Revision fingerprint of a Portfolio instance (see `Ledger::load`), with the setup's cost-basis method (a tune-up
 /// can change it without touching a database).
 type PfKey = (Vec<(String, String, i64, i64)>, String, CostMethod);
 
 /// Cached Portfolio data by instance id.
-type PfCache = HashMap<String, (PfKey, Arc<PortfolioData>)>;
+type PfCache = Recent<(PfKey, Arc<PortfolioData>)>;
 
 /// Portfolio data built this session, by instance id; valid while the instance's databases are unchanged.
-static PORTFOLIOS: LazyLock<Mutex<PfCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PORTFOLIOS: LazyLock<Mutex<PfCache>> =
+    LazyLock::new(|| Mutex::new(Recent::new(session_cap(8))));
 
 /// Build gates of [`PortfolioData::load`].
 static PORTFOLIO_GATES: super::finance::BuildGates = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -149,8 +172,8 @@ type MethodAt = (u64, u64, CostMethod);
 
 /// The setup's cost-basis method by instance id, with the cache epoch and write stamp it was read at: answers only
 /// change in a write (a tune-up), so a Portfolio read between writes does not decode the instance record again.
-static DEFAULT_METHODS: LazyLock<Mutex<HashMap<String, MethodAt>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static DEFAULT_METHODS: LazyLock<Mutex<Recent<MethodAt>>> =
+    LazyLock::new(|| Mutex::new(Recent::new(session_cap(64))));
 
 /// The cost-basis method Portfolio instance `instance_id` was set up with (its wizard answer `basis`, resolved as
 /// generation saw it): FIFO unless the person chose average cost (r3-fin-basis). Accounts with a "Basis method" of
@@ -176,9 +199,6 @@ pub fn default_method(store: &Store, instance_id: &str) -> CostMethod {
     };
     let mut cache = DEFAULT_METHODS.lock();
     if super::finance::epoch_current(epoch) {
-        if cache.len() >= 64 && !cache.contains_key(instance_id) {
-            cache.clear();
-        }
         cache.insert(instance_id.to_owned(), (epoch, stamp, m));
     }
     m
@@ -197,7 +217,10 @@ pub fn method_of_answers(answers: &serde_json::Map<String, Value>) -> CostMethod
 /// Drops every cached Portfolio (vault lock). Ends the cache epoch first (`finance::cache_epoch`), so a build still
 /// running from before the lock does not store its data afterwards.
 pub fn clear_portfolio_cache() {
+    #[cfg(test)]
+    let _tests = super::finance::KEEP_CACHES.write();
     super::finance::bump_cache_epoch();
+    broker::clear_staged();
     PORTFOLIOS.lock().clear();
 }
 
@@ -300,9 +323,6 @@ impl PortfolioData {
         if !super::finance::epoch_current(epoch) {
             return Ok(d);
         }
-        if cache.len() >= 8 && !cache.contains_key(instance_id) {
-            cache.clear();
-        }
         cache.insert(instance_id.to_owned(), (key, Arc::clone(&d)));
         Ok(d)
     }
@@ -386,15 +406,27 @@ impl PortfolioData {
                 c.as_ref().and_then(|c| r.values.get(c)).cloned()
             };
             for r in &d.rows {
-                let (Some(date), Some(kind)) = (
-                    date(get(r, &dt).as_ref()),
-                    d.option_name(r, ty).and_then(|n| inv_type(&n)),
-                ) else {
+                let Some(date) = date(get(r, &dt).as_ref()) else {
                     continue;
                 };
                 let security = rel(get(r, &sec).as_ref())
                     .and_then(|id| p.symbol_of.get(&id).cloned())
                     .unwrap_or_default();
+                let Some(kind) = d.option_name(r, ty).and_then(|n| inv_type(&n)) else {
+                    if option_key(r, ty, INV_TYPES).as_deref() == Some(OWN_PRICE)
+                        && !security.is_empty()
+                        && let Some(price) =
+                            amount(get(r, &price).as_ref()).filter(|x| *x > Decimal::ZERO)
+                    {
+                        p.own_prices.push(OwnPrice {
+                            id: r.id.clone(),
+                            date,
+                            security,
+                            price,
+                        });
+                    }
+                    continue;
+                };
                 let quantity = amount(get(r, &qty).as_ref());
                 p.txns.push(InvTxn {
                     id: r.id.clone(),
@@ -419,7 +451,15 @@ impl PortfolioData {
                     basis: None,
                 });
             }
-            p.txns
+            // A split comes before the day's trades: the market opens with the new shares.
+            let after_split = |t: &InvTxn| t.kind != InvTxnType::Split;
+            p.txns.sort_by(|a, b| {
+                a.date
+                    .cmp(&b.date)
+                    .then_with(|| after_split(a).cmp(&after_split(b)))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            p.own_prices
                 .sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)));
         }
         if let Some(d) = dbs.get("allocation") {
@@ -471,6 +511,60 @@ impl PortfolioData {
         emp_finance::portfolio::lots::rebuild(&self.txns, &self.rebuild_options())
     }
 
+    /// What a price set by hand is per share of today: later splits applied, one per day however many accounts it was
+    /// recorded in. Of a price and a split of the same day, the one recorded first came first (row ids are in order of
+    /// time): a price set in the morning was for the old shares.
+    fn in_todays_price(&self, own: &OwnPrice) -> Decimal {
+        let mut days = std::collections::HashSet::new();
+        self.txns
+            .iter()
+            .filter(|t| t.kind == InvTxnType::Split && t.security == own.security)
+            .filter(|t| t.date > own.date || (t.date == own.date && t.id > own.id))
+            .filter(|t| days.insert(t.date))
+            .filter_map(|t| t.ratio.filter(|r| *r > Decimal::ZERO))
+            .fold(own.price, |p, r| p.checked_div(r).unwrap_or(p))
+    }
+
+    /// The last price set by hand for `security` up to `today`.
+    fn own_price(&self, security: &str, today: NaiveDate) -> Option<PriceQuote> {
+        let p = self
+            .own_prices
+            .iter()
+            .rfind(|p| p.security == security && p.date <= today)?;
+        Some(PriceQuote {
+            price: self.in_todays_price(p),
+            prev_close: None,
+            as_of: p.date,
+        })
+    }
+
+    /// Adds the prices set by hand for the securities the market has none for. The order everywhere: the market's
+    /// price, else the person's, else what the shares cost.
+    pub fn fill_prices(&self, prices: &mut HashMap<String, PriceQuote>, today: NaiveDate) {
+        for p in &self.own_prices {
+            if !prices.contains_key(&p.security)
+                && let Some(q) = self.own_price(&p.security, today)
+            {
+                prices.insert(p.security.clone(), q);
+            }
+        }
+    }
+
+    /// The prices set by hand as closes of their days, for the securities the market has no history of.
+    #[must_use]
+    pub fn own_closes(
+        &self,
+        has_history: impl Fn(&str) -> bool,
+    ) -> HashMap<String, BTreeMap<NaiveDate, Decimal>> {
+        let mut out: HashMap<String, BTreeMap<NaiveDate, Decimal>> = HashMap::new();
+        for p in self.own_prices.iter().filter(|p| !has_history(&p.security)) {
+            out.entry(p.security.clone())
+                .or_default()
+                .insert(p.date, self.in_todays_price(p));
+        }
+        out
+    }
+
     /// Symbols currently held.
     #[must_use]
     pub fn held(book: &LotBook) -> HashMap<String, Decimal> {
@@ -503,21 +597,31 @@ fn price_map(quotes: &[Quote]) -> HashMap<String, PriceQuote> {
         .collect()
 }
 
+/// The time of the oldest usable quote (unix ms).
+fn oldest_quote(quotes: &[Quote]) -> Option<i64> {
+    quotes
+        .iter()
+        .filter(|q| q.is_sane() && q.as_of > 0)
+        .map(|q| q.as_of)
+        .min()
+}
+
+/// Portfolio data with what its holdings cost now.
+struct Quoted {
+    data: Arc<PortfolioData>,
+    book: LotBook,
+    prices: HashMap<String, PriceQuote>,
+    /// The oldest quote among them ([`oldest_quote`]).
+    as_of: Option<i64>,
+    today: NaiveDate,
+    store: Store,
+}
+
 /// The Portfolio data with the quotes of its holdings. `wait`: wait (within the first-fetch deadline) for quotes
 /// not cached yet, as a rebalance plan needs; otherwise answer at once with the cached quotes (holdings without one
 /// are valued at cost) while the missing ones are fetched in the background — the summary is local data first
 /// (walk-enc#12, walk-plain#11: the first visit after unlock and the first trade waited seconds on the network).
-async fn load_with_quotes(
-    app: &AppHandle,
-    instance_id: &str,
-    wait: bool,
-) -> ApiResult<(
-    Arc<PortfolioData>,
-    LotBook,
-    HashMap<String, PriceQuote>,
-    NaiveDate,
-    Store,
-)> {
+async fn load_with_quotes(app: &AppHandle, instance_id: &str, wait: bool) -> ApiResult<Quoted> {
     let (app2, id) = (app.clone(), instance_id.to_owned());
     let (data, book, today, store, router) = blocking(move || {
         let state = app2.state::<AppState>();
@@ -535,11 +639,29 @@ async fn load_with_quotes(
         .take(MAX_SYMBOLS)
         .collect();
     let quotes = match router {
-        Some(r) if !symbols.is_empty() && wait => super::market::quotes_for(&r, &symbols).await,
-        Some(r) if !symbols.is_empty() => super::market::quotes_cached_refreshing(&r, &symbols),
+        Some(r) if !symbols.is_empty() => {
+            let quotes = if wait {
+                let q = super::market::quotes_for(&r, &symbols).await;
+                let quoted_in = q.iter().map(|q| q.currency.as_str());
+                super::market::ensure_rates(&r, quoted_in, &data.currency).await;
+                q
+            } else {
+                super::market::quotes_cached_refreshing(&r, &symbols)
+            };
+            super::market::quotes_in(&r, quotes, &data.currency)
+        }
         _ => Vec::new(),
     };
-    Ok((data, book, price_map(&quotes), today, store))
+    let mut prices = price_map(&quotes);
+    data.fill_prices(&mut prices, today);
+    Ok(Quoted {
+        data,
+        book,
+        as_of: oldest_quote(&quotes),
+        prices,
+        today,
+        store,
+    })
 }
 
 // ───────────────────────────────────────────────────────────────────────────── rebuild
@@ -963,6 +1085,9 @@ pub struct HoldingDto {
     day_pct: Option<f64>,
     stale: bool,
     asset_class: String,
+    /// The day of the price when the person set it by hand (`YYYY-MM-DD`): no market price was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own_price_on: Option<String>,
 }
 
 /// `portfolio_summary` result.
@@ -990,21 +1115,32 @@ pub struct SummaryDto {
     total_cost: MoneyDto,
     holdings: Vec<HoldingDto>,
     allocation: Vec<Value>,
+    /// Day of the first money put in (`YYYY-MM-DD`): a return is only "a year" once this is a year ago.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<String>,
+    /// When the prices are from: the oldest quote among the holdings, so an old price is never called current. Now when
+    /// nothing is priced.
     as_of: i64,
 }
 
-/// Computes `portfolio_summary` from loaded data (pure).
+/// Computes `portfolio_summary` from loaded data (pure). `as_of` (unix ms) is when `prices` are from.
 #[must_use]
 pub fn summarize(
     data: &PortfolioData,
     book: &LotBook,
     prices: &HashMap<String, PriceQuote>,
     today: NaiveDate,
-    now_ms: i64,
+    as_of: i64,
 ) -> SummaryDto {
     let cur = data.currency.as_str();
+    let mut all = prices.clone();
+    data.fill_prices(&mut all, today);
     let mut v: Valuation =
-        emp_finance::portfolio::holdings::value(book, prices, &data.securities, today);
+        emp_finance::portfolio::holdings::value(book, &all, &data.securities, today);
+    let own_price_on = |symbol: &str| {
+        let own = data.own_price(symbol, today)?;
+        (all.get(symbol) == Some(&own)).then(|| own.as_of.to_string())
+    };
     // Sale proceeds, income and deposits stay in the accounts as cash: part of the value (and of Net worth).
     let cash_book = emp_finance::portfolio::cash::replay(&data.txns);
     let cash = cash_book.total();
@@ -1026,6 +1162,11 @@ pub fn summarize(
     let div = emp_finance::portfolio::dividends::summary(&book.income, &held, today);
     let contribs = cash_book.daily_flows();
     let contributed: Decimal = cash_book.flows.iter().map(|(_, _, a)| *a).sum();
+    let since = cash_book
+        .flows
+        .iter()
+        .find(|(_, _, a)| *a > Decimal::ZERO)
+        .map(|(d, _, _)| d.to_string());
     let total = to_f64(v.total_value);
     let xirr_all = emp_finance::portfolio::perf::portfolio_xirr(&contribs, None, total, today);
     let ytd_start = NaiveDate::from_ymd_opt(today.year(), 1, 1);
@@ -1071,13 +1212,15 @@ pub fn summarize(
                 day_pct: h.day_pct,
                 stale: h.stale,
                 asset_class: h.asset_class.clone(),
+                own_price_on: own_price_on(&h.symbol),
             })
             .collect(),
         allocation: alloc
             .iter()
             .map(|a| json!({ "assetClass": a.asset_class, "current": a.current, "target": a.target, "drift": a.drift, "status": a.status }))
             .collect(),
-        as_of: now_ms,
+        since,
+        as_of,
     }
 }
 
@@ -1085,9 +1228,9 @@ pub fn summarize(
 #[tauri::command]
 pub async fn portfolio_summary(app: AppHandle, req: InstanceReq) -> ApiResult<SummaryDto> {
     validate::id("instanceId", &req.instance_id)?;
-    let (data, book, prices, today, store) =
-        load_with_quotes(&app, &req.instance_id, false).await?;
-    Ok(summarize(&data, &book, &prices, today, store.now()))
+    let q = load_with_quotes(&app, &req.instance_id, false).await?;
+    let as_of = q.as_of.unwrap_or_else(|| q.store.now());
+    Ok(summarize(&q.data, &q.book, &q.prices, q.today, as_of))
 }
 
 // ───────────────────────────────────────────────────────────────────────────── performance
@@ -1138,36 +1281,166 @@ pub fn range_start(
     })
 }
 
-/// Quantity of each symbol held at the end of each day in `days` (replaying buys, sells, transfers and splits).
+/// Quantity of each symbol held at the end of each day in `days` (ascending), **in today's shares**: price histories come
+/// adjusted for splits, so 10 shares held before a 10 for 1 split count as the 100 they became. Splits are applied account
+/// by account (a file can record one in each).
 #[must_use]
 pub fn positions_by_day(txns: &[InvTxn], days: &[NaiveDate]) -> Vec<HashMap<String, Decimal>> {
+    use emp_finance::portfolio::lots::{in_todays_shares, split_applies, split_shares};
+    let split: std::collections::HashSet<&str> = txns
+        .iter()
+        .filter(|t| t.kind == InvTxnType::Split)
+        .map(|t| t.security.as_str())
+        .collect();
     let mut out = Vec::with_capacity(days.len());
-    let mut pos: HashMap<String, Decimal> = HashMap::new();
+    let mut pos: BTreeMap<(&str, &str), Decimal> = BTreeMap::new();
     let mut i = 0;
     for d in days {
         while i < txns.len() && txns[i].date <= *d {
             let t = &txns[i];
+            i += 1;
             if t.security.is_empty() {
-                i += 1;
                 continue;
             }
             let q = t.qty.unwrap_or_default();
-            let e = pos.entry(t.security.clone()).or_default();
+            let mine = (t.security.as_str(), t.account_id.as_str());
             match t.kind {
-                InvTxnType::Buy | InvTxnType::Reinvest | InvTxnType::TransferIn => *e += q,
-                InvTxnType::Sell | InvTxnType::TransferOut => *e = (*e - q).max(Decimal::ZERO),
+                InvTxnType::Buy | InvTxnType::Reinvest | InvTxnType::TransferIn => {
+                    *pos.entry(mine).or_default() += q;
+                }
+                InvTxnType::Sell | InvTxnType::TransferOut => {
+                    let e = pos.entry(mine).or_default();
+                    *e = (*e - q).max(Decimal::ZERO);
+                }
                 InvTxnType::Split => {
                     if let Some(r) = t.ratio.filter(|r| *r > Decimal::ZERO) {
-                        *e *= r;
+                        for ((security, account), e) in &mut pos {
+                            if split_applies(t, account, security) {
+                                *e = split_shares(*e, r);
+                            }
+                        }
                     }
                 }
                 _ => {}
             }
-            i += 1;
         }
-        out.push(pos.clone());
+        let mut held: HashMap<String, Decimal> = HashMap::new();
+        for ((security, account), q) in &pos {
+            *held.entry((*security).to_owned()).or_default() += if split.contains(security) {
+                in_todays_shares(txns, account, security, *d, *q)
+            } else {
+                *q
+            };
+        }
+        out.push(held);
     }
     out
+}
+
+/// The portfolio's value at the end of each day in `days` (ascending): account cash (sale proceeds, income) plus the
+/// shares held at their last close. Shares without a close by then are worth what they cost, as `portfolio_summary`
+/// values a holding without a price: their cost is in the money put in, so leaving them out would draw a loss.
+#[must_use]
+pub fn values_by_day(
+    data: &PortfolioData,
+    cash: &emp_finance::portfolio::cash::CashBook,
+    closes: &HashMap<String, BTreeMap<NaiveDate, f64>>,
+    days: &[NaiveDate],
+) -> Vec<(NaiveDate, f64)> {
+    let positions = positions_by_day(&data.txns, days);
+    // The transactions of the symbols that are held on some day before their first close.
+    let first_close: HashMap<&str, NaiveDate> = closes
+        .iter()
+        .filter_map(|(s, m)| Some((s.as_str(), *m.keys().next()?)))
+        .collect();
+    let unpriced: std::collections::HashSet<&str> = days
+        .iter()
+        .zip(&positions)
+        .flat_map(|(d, pos)| {
+            let first_close = &first_close;
+            pos.iter()
+                .filter(move |(s, q)| {
+                    !q.is_zero() && first_close.get(s.as_str()).is_none_or(|c| c > d)
+                })
+                .map(|(s, _)| s.as_str())
+        })
+        .collect();
+    let theirs: Vec<InvTxn> = data
+        .txns
+        .iter()
+        .filter(|t| unpriced.contains(t.security.as_str()))
+        .cloned()
+        .collect();
+    let (mut seen, mut cost) = (0usize, HashMap::<String, Decimal>::new());
+    let mut last: HashMap<&str, f64> = HashMap::new();
+    let mut out = Vec::with_capacity(days.len());
+    for (d, pos) in days.iter().zip(&positions) {
+        let upto = theirs.partition_point(|t| t.date <= *d);
+        if upto != seen {
+            seen = upto;
+            let book =
+                emp_finance::portfolio::lots::rebuild(&theirs[..upto], &data.rebuild_options());
+            cost.clear();
+            for l in book.lots {
+                *cost.entry(l.security).or_default() += l.basis;
+            }
+        }
+        let mut v = to_f64(cash.total_on(*d));
+        for (sym, q) in pos {
+            if let Some(c) = closes.get(sym).and_then(|m| m.get(d)) {
+                last.insert(sym.as_str(), *c);
+            }
+            v += match last.get(sym.as_str()) {
+                Some(p) => to_f64(*q) * p,
+                None => cost.get(sym).copied().map_or(0.0, to_f64),
+            };
+        }
+        out.push((*d, v));
+    }
+    out
+}
+
+/// The days of a chart from `from` to `today`: every day with a close, the prices set by hand among them. With nothing
+/// but those, the chart starts on `from` all the same, at what the shares cost: a gain made before the first price was
+/// set belongs to it.
+fn chart_days(
+    data: &PortfolioData,
+    closes: &mut HashMap<String, BTreeMap<NaiveDate, f64>>,
+    from: NaiveDate,
+    today: NaiveDate,
+) -> Vec<NaiveDate> {
+    let market = closes.values().any(|m| !m.is_empty());
+    add_own_closes(data, closes, from, today);
+    let mut days: Vec<NaiveDate> = closes.values().flat_map(|m| m.keys().copied()).collect();
+    if !market && !days.is_empty() {
+        days.push(from);
+    }
+    days.sort();
+    days.dedup();
+    days
+}
+
+/// Puts the prices set by hand into the closes of a chart from `from` to `today`, for the securities without a history
+/// of their own: the last one before the chart starts counts from its first day, and the latest one still counts today.
+fn add_own_closes(
+    data: &PortfolioData,
+    closes: &mut HashMap<String, BTreeMap<NaiveDate, f64>>,
+    from: NaiveDate,
+    today: NaiveDate,
+) {
+    for (symbol, points) in data.own_closes(|s| closes.get(s).is_some_and(|m| !m.is_empty())) {
+        let mut m: BTreeMap<NaiveDate, f64> = points
+            .range(from..=today)
+            .map(|(d, p)| (*d, to_f64(*p)))
+            .collect();
+        if let Some((_, p)) = points.range(..=from).next_back() {
+            m.insert(from, to_f64(*p));
+        }
+        if let Some((_, p)) = points.range(..=today).next_back() {
+            m.insert(today, to_f64(*p));
+        }
+        closes.insert(symbol, m);
+    }
 }
 
 /// `portfolio_performance({ instanceId, range, benchmark? }) → { t, value, contributions, twr, benchmark?, xirr? }`
@@ -1193,7 +1466,9 @@ pub async fn portfolio_performance(
     })
     .await?;
     let first = data.txns.first().map(|t| t.date);
-    let from = range_start(&req.range, today, first)?;
+    // A chart starts where the portfolio does: months of $0 before the first trade say nothing, and a return over
+    // them would be stretched over time the money was not there.
+    let from = range_start(&req.range, today, first)?.max(first.unwrap_or(today));
     if from >= today {
         return Ok(PerformanceDto::default());
     }
@@ -1206,48 +1481,41 @@ pub async fn portfolio_performance(
     symbols.sort();
     symbols.dedup();
     symbols.truncate(MAX_HISTORY_SYMBOLS);
-    let mut closes: HashMap<String, BTreeMap<NaiveDate, f64>> = HashMap::new();
+    let mut fetched = Vec::new();
     for s in &symbols {
         if let Ok(series) = router
             .bars(s, BarInterval::Day, from, today, true, &BTreeMap::new())
             .await
         {
-            closes.insert(
-                s.clone(),
-                series.bars.iter().map(|b| (b.date, b.close)).collect(),
-            );
+            fetched.push((s, series));
         }
     }
-    let mut days: Vec<NaiveDate> = closes.values().flat_map(|m| m.keys().copied()).collect();
-    days.sort();
-    days.dedup();
+    let quoted_in = fetched.iter().map(|(_, s)| s.currency.as_str());
+    super::market::ensure_rates(&router, quoted_in, &data.currency).await;
+    // Closes in another currency count at today's rate, as the summary counts today's price; without a rate the shares
+    // count at cost.
+    let mut closes: HashMap<String, BTreeMap<NaiveDate, f64>> = fetched
+        .into_iter()
+        .filter_map(|(s, series)| {
+            let (rate, _) = router.cached_rate(&series.currency, &data.currency)?;
+            let bars = series.bars.iter().map(|b| (b.date, b.close * rate));
+            Some((s.clone(), bars.collect()))
+        })
+        .collect();
+    let days = chart_days(&data, &mut closes, from, today);
     if days.is_empty() {
         return Ok(PerformanceDto::default());
     }
-    let positions = positions_by_day(&data.txns, &days);
     let cash_book = emp_finance::portfolio::cash::replay(&data.txns);
-    let mut last: HashMap<&str, f64> = HashMap::new();
-    let mut values = Vec::with_capacity(days.len());
-    for (d, pos) in days.iter().zip(&positions) {
-        // Account cash (sale proceeds, income) is part of the value; only deposits and withdrawals are flows.
-        let mut v = to_f64(cash_book.total_on(*d));
-        for (sym, q) in pos {
-            if let Some(c) = closes.get(sym).and_then(|m| m.get(d)) {
-                last.insert(sym.as_str(), *c);
-            }
-            if let Some(p) = last.get(sym.as_str()) {
-                v += to_f64(*q) * p;
-            }
-        }
-        values.push((*d, v));
-    }
-    let flows: Vec<(NaiveDate, f64)> = cash_book
+    let values = values_by_day(&data, &cash_book, &closes, &days);
+    let (before, flows): (Vec<_>, Vec<_>) = cash_book
         .daily_flows()
         .into_iter()
-        .filter(|(d, _)| *d >= from && *d <= today)
-        .collect();
+        .filter(|(d, _)| *d <= today)
+        .partition(|(d, _)| *d < from);
     let twr = emp_finance::portfolio::perf::twr(&values, &flows);
-    let mut cum = 0.0;
+    // "Contributed" is all the money put in so far, not only what came in during the range.
+    let mut cum: f64 = before.iter().map(|(_, a)| a).sum();
     let mut fi = 0;
     let contributions: Vec<f64> = days
         .iter()
@@ -1329,7 +1597,9 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
     let new_cash = dec("newCash", &req.new_cash)?;
     let min_trade = dec("minTrade", &req.min_trade)?;
     validate::opt_id("cashAccountId", req.cash_account_id.as_deref())?;
-    let (data, book, prices, _, _) = load_with_quotes(&app, &req.instance_id, true).await?;
+    let Quoted {
+        data, book, prices, ..
+    } = load_with_quotes(&app, &req.instance_id, true).await?;
     let cash_account = match &req.cash_account_id {
         Some(id) if data.accounts.iter().any(|a| &a.id == id) => Some(id.clone()),
         Some(_) => {
@@ -1401,6 +1671,11 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
         class_proxies: BTreeMap::new(),
         proxy_prices: BTreeMap::new(),
         held_cash,
+        fixed_menu: data
+            .accounts
+            .iter()
+            .filter_map(|a| Some((a.id.clone(), fixed_menu_label(&a.kind)?.to_owned())))
+            .collect(),
     };
     let plan =
         emp_finance::portfolio::rebalance::plan(&positions, &data.treatment, &data.targets, &opts)
@@ -1432,6 +1707,19 @@ pub async fn portfolio_rebalance_plan(app: AppHandle, req: RebalanceReq) -> ApiR
         "cashLeft": plan.cash_left.round_dp(2).to_string(),
         "notes": notes,
     }))
+}
+
+/// What to call an account of this type when it can only buy what it already holds: a workplace or education plan has
+/// a fund menu of its own, a crypto exchange sells no funds.
+fn fixed_menu_label(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "401k" => "401(k)",
+        "403b" => "403(b)",
+        "529" => "529 plan",
+        "pension" => "pension",
+        "crypto" => "crypto account",
+        _ => return None,
+    })
 }
 
 /// The allocation after a plan, over the whole portfolio as `portfolio_summary` counts it: every class's positions
@@ -1770,24 +2058,47 @@ pub fn book_view(data: &PortfolioData) -> BookDto {
                 tax_treatment: tax(&i.account_id),
             })
             .collect(),
-        txns: data
-            .txns
-            .iter()
-            .rev()
-            .take(MAX_BOOK_TXNS)
-            .map(|t| BookTxnDto {
-                id: t.id.clone(),
-                date: t.date.to_string(),
-                kind: kind_key(t.kind),
-                symbol: t.security.clone(),
-                name: sec_name(&t.security),
-                account_id: t.account_id.clone(),
-                qty: t.qty.or(t.ratio).map(|q| dp(q, 8)),
-                price: t.price.map(|p| dp(p, 4)),
-                amount: t.amount.map(m2),
-                fees: m2(t.fees),
-            })
-            .collect(),
+        txns: {
+            let mut all: Vec<BookTxnDto> = data
+                .txns
+                .iter()
+                .rev()
+                .take(MAX_BOOK_TXNS)
+                .map(|t| BookTxnDto {
+                    id: t.id.clone(),
+                    date: t.date.to_string(),
+                    kind: kind_key(t.kind),
+                    symbol: t.security.clone(),
+                    name: sec_name(&t.security),
+                    account_id: t.account_id.clone(),
+                    qty: t.qty.or(t.ratio).map(|q| dp(q, 8)),
+                    price: t.price.map(|p| dp(p, 4)),
+                    amount: t.amount.map(m2),
+                    fees: m2(t.fees),
+                })
+                .collect();
+            all.extend(
+                data.own_prices
+                    .iter()
+                    .rev()
+                    .take(MAX_BOOK_TXNS)
+                    .map(|p| BookTxnDto {
+                        id: p.id.clone(),
+                        date: p.date.to_string(),
+                        kind: OWN_PRICE.to_owned(),
+                        symbol: p.security.clone(),
+                        name: sec_name(&p.security),
+                        account_id: String::new(),
+                        qty: None,
+                        price: Some(dp(p.price, 4)),
+                        amount: None,
+                        fees: m2(Decimal::ZERO),
+                    }),
+            );
+            // Newest first; entries of one day keep the order above.
+            all.sort_by(|a, b| b.date.cmp(&a.date));
+            all.into_iter().take(MAX_BOOK_TXNS).collect()
+        },
         warnings: book.warnings,
         basis_methods: data
             .accounts
@@ -1820,7 +2131,9 @@ pub struct TradeReq {
     id: Option<String>,
     date: String,
     /// `buy`, `sell`, `dividend`, `interest`, `reinvest`, `fee`, `deposit` or `withdraw` (cash into or out of the
-    /// account, stored as a transfer without a security).
+    /// account, stored as a transfer without a security), `opening` (a holding owned already, stored as a transfer in
+    /// at its cost), `split` (`qty` new shares for every `oldShares`, in one account or, without one, in all of them) or
+    /// `price` (what a share was worth on the day, for a security the market has no price of).
     #[serde(rename = "type")]
     kind: String,
     /// Ticker (`VTI`, `VTI:ARCX`); optional for interest, fees, deposits and withdrawals.
@@ -1837,6 +2150,9 @@ pub struct TradeReq {
     account_id: Option<String>,
     #[serde(default)]
     qty: Option<String>,
+    /// Splits: how many old shares the `qty` new ones replace (default 1).
+    #[serde(default)]
+    old_shares: Option<String>,
     #[serde(default)]
     price: Option<String>,
     /// Cash amount (dividends, interest, fees, deposits, withdrawals; trades default to quantity × price).
@@ -1852,7 +2168,7 @@ pub struct TradeReq {
 pub struct TradeDto {
     /// The transaction row.
     pub id: String,
-    /// The account it went into.
+    /// The account it went into (empty for a split of every account, and for a price).
     pub account_id: String,
     /// The security row (none for interest, fees and cash moves without a ticker).
     pub security_id: Option<String>,
@@ -1870,6 +2186,12 @@ fn money_cell(d: Decimal, cur: &str) -> CellValue {
 /// a withdrawal of more cash than the account held.
 #[must_use]
 pub fn book_problems(txns: &[InvTxn], data: &PortfolioData) -> Vec<(String, String)> {
+    uncovered(txns, data, false)
+}
+
+/// [`book_problems`]; with `leave_out`, a row the book cannot honour is passed over as if it were not there (an import
+/// leaves it out), instead of taking what there is.
+fn uncovered(txns: &[InvTxn], data: &PortfolioData, leave_out: bool) -> Vec<(String, String)> {
     let name = |id: &str| {
         data.accounts
             .iter()
@@ -1881,10 +2203,12 @@ pub fn book_problems(txns: &[InvTxn], data: &PortfolioData) -> Vec<(String, Stri
         matches!(t.kind, InvTxnType::Sell | InvTxnType::TransferOut) && !t.security.is_empty()
     };
     let mut idx: Vec<&InvTxn> = txns.iter().collect();
+    // Splits first (the market opens with the new shares), then shares in, then shares out.
+    let turn = |t: &InvTxn| u8::from(t.kind != InvTxnType::Split) + u8::from(out_of(t));
     idx.sort_by(|a, b| {
         a.date
             .cmp(&b.date)
-            .then_with(|| out_of(a).cmp(&out_of(b)))
+            .then_with(|| turn(a).cmp(&turn(b)))
             .then_with(|| a.id.cmp(&b.id))
     });
     let mut held: HashMap<(&str, &str), Decimal> = HashMap::new();
@@ -1893,17 +2217,22 @@ pub fn book_problems(txns: &[InvTxn], data: &PortfolioData) -> Vec<(String, Stri
         if t.security.is_empty() {
             continue;
         }
+        if t.kind == InvTxnType::Split {
+            if let Some(r) = t.ratio.filter(|r| *r > Decimal::ZERO) {
+                for ((account, security), e) in &mut held {
+                    if emp_finance::portfolio::lots::split_applies(t, account, security) {
+                        *e = emp_finance::portfolio::lots::split_shares(*e, r);
+                    }
+                }
+            }
+            continue;
+        }
         let q = t.qty.unwrap_or_default().abs();
         let e = held
             .entry((t.account_id.as_str(), t.security.as_str()))
             .or_default();
         match t.kind {
             InvTxnType::Buy | InvTxnType::Reinvest | InvTxnType::TransferIn => *e += q,
-            InvTxnType::Split => {
-                if let Some(r) = t.ratio.filter(|r| *r > Decimal::ZERO) {
-                    *e *= r;
-                }
-            }
             InvTxnType::Sell | InvTxnType::TransferOut => {
                 if q > *e {
                     let verb = if t.kind == InvTxnType::Sell {
@@ -1922,7 +2251,9 @@ pub fn book_problems(txns: &[InvTxn], data: &PortfolioData) -> Vec<(String, Stri
                             q.normalize()
                         ),
                     ));
-                    *e = Decimal::ZERO;
+                    if !leave_out {
+                        *e = Decimal::ZERO;
+                    }
                 } else {
                     *e -= q;
                 }
@@ -2010,16 +2341,20 @@ const NEW_ACCOUNT: &str = "#new-account";
 pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
     let kind = req.kind.as_str();
     if ![
-        "buy", "sell", "dividend", "interest", "reinvest", "fee", "deposit", "withdraw",
+        "buy", "sell", "dividend", "interest", "reinvest", "fee", "deposit", "withdraw", "opening",
+        "split", OWN_PRICE,
     ]
     .contains(&kind)
     {
         return Err(ApiError::invalid(
             "type",
-            "must be buy, sell, dividend, interest, reinvest, fee, deposit or withdraw",
+            "must be buy, sell, dividend, interest, reinvest, fee, deposit, withdraw, opening, split or price",
         ));
     }
     let day = validate::ymd("date", &req.date)?;
+    if matches!(kind, "split" | OWN_PRICE) {
+        return mark(store, req, day);
+    }
     let opt_dec = |field: &str, v: &Option<String>| -> ApiResult<Option<Decimal>> {
         v.as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -2033,7 +2368,8 @@ pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
     if fees < Decimal::ZERO {
         return Err(ApiError::invalid("fees", "must not be negative"));
     }
-    let trades = matches!(kind, "buy" | "sell" | "reinvest");
+    // `opening`: shares owned before they were recorded here. A transfer in at their cost: no cash pays for them.
+    let trades = matches!(kind, "buy" | "sell" | "reinvest" | "opening");
     let cash_move = matches!(kind, "deposit" | "withdraw");
     if trades && !qty.is_some_and(|q| q > Decimal::ZERO) {
         return Err(ApiError::invalid("qty", "enter how many shares"));
@@ -2083,7 +2419,7 @@ pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
         cash.unwrap_or_default()
     };
     let stored_kind = match kind {
-        "deposit" => InvTxnType::TransferIn,
+        "deposit" | "opening" => InvTxnType::TransferIn,
         "withdraw" => InvTxnType::TransferOut,
         k => inv_type(k).ok_or_else(|| ApiError::invalid("type", "unknown type"))?,
     };
@@ -2119,49 +2455,80 @@ pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
         None => None,
         Some(k) => match data.symbol_of.iter().find(|(_, v)| *v == k) {
             Some((id, _)) => Some(id.clone()),
-            None => {
-                let d = dbs
-                    .get("securities")
-                    .ok_or_else(|| ApiError::not_found("securities database"))?;
-                let raw = symbol.unwrap_or_default().to_uppercase();
-                let mut v = BTreeMap::new();
-                let name = req
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(&raw)
-                    .to_owned();
-                validate::title("name", &name)?;
-                v.insert(d.title_id().to_owned(), CellValue::text(&name));
-                if let Some(p) = d.col_id("sec.ticker", &["Ticker"]) {
-                    v.insert(
-                        p,
-                        CellValue::Ticker {
-                            v: Some(raw.clone()),
-                        },
-                    );
-                }
-                let class = req.asset_class.as_deref().unwrap_or("us_equity");
-                if let Some(p) = d.col("sec.class", &["Asset class"])
-                    && let Some(o) = option_for_key(p, class, ASSET_CLASSES)
-                {
-                    v.insert(p.id.clone(), option_cell(p, o));
-                }
-                store
-                    .db_rows_insert_bulk(d.id(), vec![v], None)?
-                    .into_iter()
-                    .next()
-            }
+            None => Some(add_security(
+                store,
+                &dbs,
+                symbol.unwrap_or_default(),
+                req.name.as_deref().unwrap_or_default(),
+                req.asset_class.as_deref(),
+            )?),
         },
     };
-    let c = |role: &str, n: &str| inv.col_id(role, &[n]);
-    let mut v: BTreeMap<String, Option<CellValue>> = BTreeMap::new();
-    let label = key
-        .as_deref()
-        .map(|k| k.split(':').next().unwrap_or(k).to_owned())
-        .unwrap_or_else(|| "cash".into());
-    let title = match kind {
+    let v = entry_cells(
+        store,
+        inv,
+        &cur,
+        &Entry {
+            title: entry_title(kind, key.as_deref()),
+            day,
+            kind: kind_key(stored_kind),
+            security: security_id.as_deref(),
+            account: Some(&account_id),
+            qty: qty.filter(|_| trades),
+            price: price.filter(|_| trades),
+            amount: Some(gross),
+            fees,
+        },
+    )?;
+    let id = put_entry(store, inv, req.id.as_deref(), v)?;
+    refresh_lots(store, &req.instance_id)?;
+    Ok(TradeDto {
+        id,
+        account_id,
+        security_id,
+    })
+}
+
+/// The security row for a ticker not seen before.
+fn add_security(
+    store: &Store,
+    dbs: &BTreeMap<String, InstanceDb>,
+    ticker: &str,
+    name: &str,
+    class: Option<&str>,
+) -> ApiResult<String> {
+    let d = dbs
+        .get("securities")
+        .ok_or_else(|| ApiError::not_found("securities database"))?;
+    let raw = ticker.trim().to_uppercase();
+    let name = Some(name.trim()).filter(|n| !n.is_empty()).unwrap_or(&raw);
+    validate::title("name", name)?;
+    let mut v = BTreeMap::new();
+    v.insert(d.title_id().to_owned(), CellValue::text(name));
+    if let Some(p) = d.col_id("sec.ticker", &["Ticker"]) {
+        v.insert(
+            p,
+            CellValue::Ticker {
+                v: Some(raw.clone()),
+            },
+        );
+    }
+    if let Some(p) = d.col("sec.class", &["Asset class"])
+        && let Some(o) = option_for_key(p, class.unwrap_or("us_equity"), ASSET_CLASSES)
+    {
+        v.insert(p.id.clone(), option_cell(p, o));
+    }
+    store
+        .db_rows_insert_bulk(d.id(), vec![v], None)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::internal("security not created"))
+}
+
+/// An entry's title: "Buy VTI", "Cash deposit", "Split NVDA".
+fn entry_title(kind: &str, symbol: Option<&str>) -> String {
+    let label = symbol.map_or("cash", |k| k.split(':').next().unwrap_or(k));
+    match kind {
         "buy" => format!("Buy {label}"),
         "sell" => format!("Sell {label}"),
         "dividend" => format!("Dividend {label}"),
@@ -2169,15 +2536,77 @@ pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
         "reinvest" => format!("Reinvest {label}"),
         "deposit" => "Cash deposit".to_owned(),
         "withdraw" => "Cash withdrawal".to_owned(),
+        "opening" => format!("Already owned {label}"),
+        "split" => format!("Split {label}"),
+        OWN_PRICE => format!("Price of {label}"),
         _ => format!("Fee {label}"),
+    }
+}
+
+/// What a row of the investment transactions says.
+struct Entry<'a> {
+    title: String,
+    day: NaiveDate,
+    /// Type key (`buy`, `transfer_in`, `split`, `price`, …).
+    kind: String,
+    security: Option<&'a str>,
+    account: Option<&'a str>,
+    qty: Option<Decimal>,
+    price: Option<Decimal>,
+    amount: Option<Decimal>,
+    fees: Decimal,
+}
+
+/// The option of the Type column for `key`; a workspace made before that kind existed gets it added.
+fn type_option(store: &Store, inv: &InstanceDb, key: &str) -> ApiResult<Option<CellValue>> {
+    let Some(p) = inv.col("inv.type", &["Type"]) else {
+        return Ok(None);
     };
-    v.insert(inv.title_id().to_owned(), Some(CellValue::text(&title)));
+    if let Some(o) = option_for_key(p, key, INV_TYPES) {
+        return Ok(Some(option_cell(p, o)));
+    }
+    let mut name = key.replace('_', " ");
+    if let Some(c) = name.get_mut(0..1) {
+        c.make_ascii_uppercase();
+    }
+    let added = store.db_select_option_upsert(
+        &p.id,
+        emp_store::dbmodel::SelectOptionInput {
+            id: None,
+            name,
+            color: emp_store::model::common::BlockColor::Gray,
+            group: None,
+        },
+    )?;
+    Ok(option_for_key(&added, key, INV_TYPES).map(|o| option_cell(&added, o)))
+}
+
+/// The cells of `e`; `None` clears one (an edit from a trade to cash).
+fn entry_cells(
+    store: &Store,
+    inv: &InstanceDb,
+    cur: &str,
+    e: &Entry<'_>,
+) -> ApiResult<BTreeMap<String, Option<CellValue>>> {
+    let c = |role: &str, n: &str| inv.col_id(role, &[n]);
+    let one = |id: Option<&str>| {
+        Some(CellValue::Relation {
+            v: id.map(str::to_owned).into_iter().collect(),
+        })
+    };
+    let mut v: BTreeMap<String, Option<CellValue>> = BTreeMap::new();
+    v.insert(inv.title_id().to_owned(), Some(CellValue::text(&e.title)));
+    if let Some(p) = c("inv.type", "Type") {
+        let kind = type_option(store, inv, &e.kind)?
+            .ok_or_else(|| ApiError::invalid("type", "the Type column has no option for this"))?;
+        v.insert(p, Some(kind));
+    }
     if let Some(p) = c("inv.date", "Date") {
         v.insert(
             p,
             Some(CellValue::Date {
-                v: Some(emp_store::dbmodel::DateValue {
-                    start: day.to_string(),
+                v: Some(DateValue {
+                    start: e.day.to_string(),
                     end: None,
                     time: false,
                     tz: None,
@@ -2185,72 +2614,207 @@ pub fn trade(store: &Store, req: &TradeReq) -> ApiResult<TradeDto> {
             }),
         );
     }
-    if let Some(p) = inv.col("inv.type", &["Type"]) {
-        let o = option_for_key(p, &kind_key(stored_kind), INV_TYPES)
-            .ok_or_else(|| ApiError::invalid("type", "the Type column has no option for this"))?;
-        v.insert(p.id.clone(), Some(option_cell(p, o)));
-    }
     if let Some(p) = c("inv.security", "Security") {
-        v.insert(
-            p,
-            Some(CellValue::Relation {
-                v: security_id.iter().cloned().collect(),
-            }),
-        );
+        v.insert(p, one(e.security));
     }
     if let Some(p) = c("inv.account", "Account") {
-        v.insert(
-            p,
-            Some(CellValue::Relation {
-                v: vec![account_id.clone()],
-            }),
-        );
+        v.insert(p, one(e.account));
     }
     if let Some(p) = c("inv.qty", "Quantity") {
         v.insert(
             p,
             Some(CellValue::Number {
-                v: qty.filter(|_| trades).map(to_f64),
+                v: e.qty.map(to_f64),
             }),
         );
     }
     if let Some(p) = c("inv.price", "Price") {
-        v.insert(p, price.filter(|_| trades).map(|x| money_cell(x, &cur)));
+        v.insert(p, e.price.map(|x| money_cell(x, cur)));
     }
     if let Some(p) = c("inv.amount", "Amount") {
-        v.insert(p, Some(money_cell(gross, &cur)));
+        v.insert(p, e.amount.map(|x| money_cell(x, cur)));
     }
     if let Some(p) = c("inv.fees", "Fees") {
-        v.insert(p, Some(money_cell(fees, &cur)));
+        v.insert(p, Some(money_cell(e.fees, cur)));
     }
-    let id = match &req.id {
-        Some(id) => {
-            store.db_rows_update(vec![emp_store::dbmodel::RowUpdate {
-                id: id.clone(),
-                values: v,
-                base_rev: None,
-            }])?;
-            id.clone()
+    Ok(v)
+}
+
+/// Writes an entry: a new row, or over the row `id`.
+fn put_entry(
+    store: &Store,
+    inv: &InstanceDb,
+    id: Option<&str>,
+    values: BTreeMap<String, Option<CellValue>>,
+) -> ApiResult<String> {
+    if let Some(id) = id {
+        store.db_rows_update(vec![emp_store::dbmodel::RowUpdate {
+            id: id.to_owned(),
+            values,
+            base_rev: None,
+        }])?;
+        return Ok(id.to_owned());
+    }
+    let cells = values
+        .into_iter()
+        .filter_map(|(k, c)| Some((k, c?)))
+        .collect();
+    store
+        .db_rows_insert_bulk(inv.id(), vec![cells], None)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::internal("transaction not created"))
+}
+
+/// The most shares one share can become, or that can become one, in a split.
+const MAX_SPLIT: i64 = 1000;
+
+/// `portfolio_trade` of type `split` or `price`: an entry about a security, not about an account's cash.
+fn mark(store: &Store, req: &TradeReq, day: NaiveDate) -> ApiResult<TradeDto> {
+    let positive = |field: &str, v: &Option<String>| -> ApiResult<Option<Decimal>> {
+        let Some(s) = v.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let d = dec(field, s)?;
+        if d <= Decimal::ZERO {
+            return Err(ApiError::invalid(field, "must be more than zero"));
         }
-        None => store
-            .db_rows_insert_bulk(
-                inv.id(),
-                vec![
-                    v.into_iter()
-                        .filter_map(|(k, c)| c.map(|c| (k, c)))
-                        .collect(),
-                ],
-                None,
-            )?
-            .into_iter()
-            .next()
-            .ok_or_else(|| ApiError::internal("transaction not created"))?,
+        Ok(Some(d))
     };
+    let raw = req.symbol.as_deref().map(str::trim).unwrap_or_default();
+    if raw.is_empty() {
+        return Err(ApiError::invalid("symbol", "enter a ticker symbol"));
+    }
+    let key = symbol_key(raw).ok_or_else(|| ApiError::invalid("symbol", "not a ticker symbol"))?;
+    if day > local_today(store) {
+        return Err(ApiError::invalid("date", "choose today or a day before it"));
+    }
+    let data = PortfolioData::load(store, &req.instance_id)?;
+    let label = key.split(':').next().unwrap_or(&key).to_owned();
+    let security = data
+        .symbol_of
+        .iter()
+        .find(|(_, v)| **v == key)
+        .map(|(id, _)| id.clone())
+        .ok_or_else(|| ApiError::invalid("symbol", format!("You don’t hold {label} yet")))?;
+    let (_, dbs) = load_instance(store, &req.instance_id)?;
+    let inv = dbs
+        .get("investments")
+        .ok_or_else(|| ApiError::not_found("investment transactions database"))?;
+    if let Some(id) = &req.id
+        && !inv.rows.iter().any(|r| &r.id == id)
+    {
+        return Err(ApiError::not_found("investment transaction"));
+    }
+    let blank = |kind: &str| Entry {
+        title: entry_title(kind, Some(&key)),
+        day,
+        kind: kind.to_owned(),
+        security: Some(&security),
+        account: None,
+        qty: None,
+        price: None,
+        amount: None,
+        fees: Decimal::ZERO,
+    };
+    if req.kind == OWN_PRICE {
+        let price = positive("price", &req.price)?
+            .ok_or_else(|| ApiError::invalid("price", "enter the price per share"))?;
+        // One price a day: setting it again corrects it.
+        let same_day = data
+            .own_prices
+            .iter()
+            .find(|p| p.security == key && p.date == day)
+            .map(|p| p.id.clone());
+        let e = Entry {
+            price: Some(price),
+            ..blank(OWN_PRICE)
+        };
+        let v = entry_cells(store, inv, &data.currency, &e)?;
+        let id = put_entry(store, inv, req.id.as_deref().or(same_day.as_deref()), v)?;
+        return Ok(TradeDto {
+            id,
+            account_id: String::new(),
+            security_id: Some(security.clone()),
+        });
+    }
+    let new = positive("qty", &req.qty)?
+        .ok_or_else(|| ApiError::invalid("qty", "enter how many new shares"))?;
+    let old = positive("oldShares", &req.old_shares)?.unwrap_or(Decimal::ONE);
+    let most = Decimal::from(MAX_SPLIT);
+    let ratio = new
+        .checked_div(old)
+        .filter(|r| *r <= most && *r * most >= Decimal::ONE)
+        .ok_or_else(|| ApiError::invalid("qty", "check the numbers of the split"))?;
+    if ratio == Decimal::ONE {
+        return Err(ApiError::invalid(
+            "qty",
+            "the number of shares stays the same",
+        ));
+    }
+    if let Some(a) = &req.account_id
+        && !data.accounts.iter().any(|x| &x.id == a)
+    {
+        return Err(ApiError::invalid("accountId", "unknown investment account"));
+    }
+    let mut after: Vec<InvTxn> = data
+        .txns
+        .iter()
+        .filter(|t| Some(&t.id) != req.id.as_ref())
+        .cloned()
+        .collect();
+    let counts_for = |account: &str| req.account_id.as_deref().is_none_or(|a| a == account);
+    if after.iter().any(|t| {
+        t.kind == InvTxnType::Split
+            && t.security == key
+            && t.date == day
+            && (t.account_id.is_empty() || counts_for(&t.account_id))
+    }) {
+        return Err(ApiError::invalid(
+            "date",
+            format!("A split of {label} on this day is already recorded"),
+        ));
+    }
+    let before: Vec<InvTxn> = after.iter().filter(|t| t.date < day).cloned().collect();
+    let held: Decimal = emp_finance::portfolio::lots::rebuild(&before, &data.rebuild_options())
+        .lots
+        .iter()
+        .filter(|l| l.security == key && counts_for(&l.account_id))
+        .map(|l| l.qty)
+        .sum();
+    if held.is_zero() {
+        return Err(ApiError::invalid(
+            "date",
+            format!("You held no {label} before this day"),
+        ));
+    }
+    after.push(InvTxn {
+        id: req.id.clone().unwrap_or_else(|| "#new".into()),
+        date: day,
+        kind: InvTxnType::Split,
+        account_id: req.account_id.clone().unwrap_or_default(),
+        security: key.clone(),
+        qty: None,
+        price: None,
+        amount: None,
+        fees: Decimal::ZERO,
+        ratio: Some(ratio),
+        acquired: None,
+        basis: None,
+    });
+    check_book(&data, &after, "qty")?;
+    let e = Entry {
+        account: req.account_id.as_deref(),
+        qty: Some(ratio),
+        ..blank("split")
+    };
+    let v = entry_cells(store, inv, &data.currency, &e)?;
+    let id = put_entry(store, inv, req.id.as_deref(), v)?;
     refresh_lots(store, &req.instance_id)?;
     Ok(TradeDto {
         id,
-        account_id,
-        security_id,
+        account_id: req.account_id.clone().unwrap_or_default(),
+        security_id: Some(security.clone()),
     })
 }
 
@@ -2453,6 +3017,113 @@ mod tests {
         assert_eq!(s.unrealized.amount, "200");
         assert_eq!(s.holdings.len(), 1);
         assert!(s.max_drift.abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_holding_without_a_price_counts_at_cost_in_the_chart() {
+        let mut other = txn("2", "2026-01-05", InvTxnType::Buy, "5", "20");
+        other.security = "ZZZQ:XNAS".into();
+        let mut more = txn("3", "2026-01-07", InvTxnType::Buy, "5", "30");
+        more.security = "ZZZQ:XNAS".into();
+        let data = PortfolioData {
+            currency: "USD".into(),
+            txns: vec![
+                txn("1", "2026-01-02", InvTxnType::Buy, "10", "100"),
+                other,
+                more,
+            ],
+            ..PortfolioData::default()
+        };
+        let cash = emp_finance::portfolio::cash::replay(&data.txns);
+        let days = ["2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07"].map(d);
+        let vti = days
+            .iter()
+            .copied()
+            .zip([100.0, 101.0, 102.0, 103.0])
+            .collect();
+        let mut closes = HashMap::from([("VTI:ARCX".to_owned(), vti)]);
+        let values = |closes: &HashMap<String, BTreeMap<NaiveDate, f64>>| {
+            values_by_day(&data, &cash, closes, &days)
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect::<Vec<_>>()
+        };
+        // 5 × 20 from the 5th, 5 × 30 more from the 7th: what was put in, so the chart shows no loss.
+        assert_eq!(values(&closes), [1000.0, 1110.0, 1120.0, 1280.0]);
+        // From its first close on, the close counts.
+        closes.insert(
+            "ZZZQ:XNAS".into(),
+            BTreeMap::from([(d("2026-01-06"), 22.0)]),
+        );
+        assert_eq!(values(&closes), [1000.0, 1110.0, 1130.0, 1250.0]);
+        assert!(values_by_day(&PortfolioData::default(), &cash, &closes, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_summary_says_since_when_and_how_old_its_prices_are() {
+        let quote = |as_of: i64| Quote {
+            symbol: "VTI:ARCX".into(),
+            price: 100.0,
+            change: 0.0,
+            change_pct: 0.0,
+            open: None,
+            high: None,
+            low: None,
+            prev_close: None,
+            volume: None,
+            currency: "USD".into(),
+            market_state: emp_integrations::market::MarketState::Closed,
+            as_of,
+            source: "stooq".into(),
+            freshness: emp_integrations::market::Freshness::Eod,
+            delayed_min: 0,
+        };
+        assert_eq!(oldest_quote(&[quote(9), quote(5), quote(7)]), Some(5));
+        // A quote without a time says nothing about age.
+        assert_eq!(oldest_quote(&[quote(9), quote(0)]), Some(9));
+        assert_eq!(oldest_quote(&[]), None);
+        let mut data = PortfolioData {
+            currency: "USD".into(),
+            ..PortfolioData::default()
+        };
+        let today = d("2026-12-24");
+        let s = summarize(&data, &data.book(), &HashMap::new(), today, 5);
+        assert_eq!((s.since.as_deref(), s.as_of), (None, 5));
+        data.txns = vec![txn("1", "2026-12-20", InvTxnType::Buy, "10", "100")];
+        let s = summarize(&data, &data.book(), &HashMap::new(), today, 5);
+        assert_eq!(s.since.as_deref(), Some("2026-12-20"));
+    }
+
+    #[test]
+    fn a_holding_owned_already_takes_no_cash() {
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let inst = empty_portfolio(&store);
+        let req = |v: Value| {
+            let mut v = v;
+            v["instanceId"] = json!(inst);
+            trade(&store, &trade_req(v))
+        };
+        req(json!({ "date": "2024-05-01", "type": "opening", "symbol": "VTI", "qty": "10", "price": "200" }))
+            .unwrap();
+        let data = PortfolioData::load(&store, &inst).unwrap();
+        let book = data.book();
+        assert!(book.warnings.is_empty(), "{:?}", book.warnings);
+        assert_eq!(book.lots.len(), 1);
+        assert_eq!(book.lots[0].basis, Decimal::from(2000));
+        assert_eq!(book.lots[0].acquired, d("2024-05-01"));
+        let s = summarize(&data, &book, &HashMap::new(), d("2026-12-24"), 0);
+        assert_eq!(
+            (s.cash.amount.as_str(), s.contributed.amount.as_str()),
+            ("0", "2000")
+        );
+        assert_eq!(s.since.as_deref(), Some("2024-05-01"));
+        // It can be sold like any other.
+        req(json!({ "date": "2026-06-01", "type": "sell", "symbol": "VTI", "qty": "4", "price": "250" })).unwrap();
+        assert!(req(json!({ "date": "2024-05-01", "type": "opening", "symbol": "BND", "qty": "0", "price": "1" })).is_err());
+        assert!(
+            req(json!({ "date": "2024-05-01", "type": "opening", "symbol": "BND", "qty": "3" }))
+                .is_err()
+        );
     }
 
     #[test]

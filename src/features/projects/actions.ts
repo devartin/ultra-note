@@ -19,19 +19,22 @@ export async function setProject(meta: PageMeta, on: boolean): Promise<void> {
 }
 
 /**
- * Move a page (or an app's hub) into a project, with an Undo toast. The toast's Undo reverts this move, wherever it
- * sits in the undo stack (later moves and other commands stay as they are).
+ * Move a page (or an app's hub) into a project or a document, or out to the top level (null), with an Undo toast. The
+ * toast's Undo reverts this move, wherever it sits in the undo stack (later moves and other commands stay as they are).
  */
-export async function moveIntoProject(pageId: Id, projectId: Id, label?: string): Promise<boolean> {
+export async function movePage(pageId: Id, parentId: Id | null, label?: string): Promise<boolean> {
   const tree = useTree.getState();
   const page = tree.byId.get(pageId);
-  const project = tree.byId.get(projectId);
-  if (!page || !project || page.parentId === projectId) return false;
-  await tree.move(pageId, projectId, {}, { toast: `Moved “${label ?? name(page)}” to “${name(project)}”` });
-  const moved = useTree.getState().byId.get(pageId)?.parentId === projectId;
-  if (moved) useTree.getState().setExpanded(projectId, true);
+  const parent = parentId ? tree.byId.get(parentId) : undefined;
+  if (!page || (parentId && !parent) || page.parentId === parentId) return false;
+  await tree.move(pageId, parentId, {}, { toast: `Moved “${label ?? name(page)}” to ${parent ? `“${name(parent)}”` : "the top level"}` });
+  const moved = useTree.getState().byId.get(pageId)?.parentId === parentId;
+  if (moved && parentId) useTree.getState().setExpanded(parentId, true);
   return moved;
 }
+
+/** A page (or an app) into a project. */
+export const moveIntoProject = (pageId: Id, projectId: Id, label?: string): Promise<boolean> => movePage(pageId, projectId, label);
 
 export type ContentKind = "doc" | "sheet" | "database";
 

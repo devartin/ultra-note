@@ -15,7 +15,7 @@ export { regionDayFirst };
  * day and month without a year that passed in the last month stays in this year, as in capture (fv-ee#5).
  */
 export function parseTypedDate(text: string, ref: Date, opts: { forwardDate?: boolean; dayFirst?: boolean } = {}): Date | null {
-  const parser = (opts.dayFirst ?? regionDayFirst()) ? chrono.en.GB : chrono;
+  const parser = (opts.dayFirst ?? regionDayFirst()) ? chrono.en.GB : chrono.en.casual;
   const forward = opts.forwardDate ?? true;
   const r = parser.parse(text, ref, { forwardDate: forward })[0];
   if (!r) return null;

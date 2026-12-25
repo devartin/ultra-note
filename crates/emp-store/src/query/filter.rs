@@ -234,7 +234,7 @@ pub fn matches(ev: &Evaluator<'_>, db: usize, row: usize, f: &Filter) -> bool {
 }
 
 /// Whether a condition lacks the value its operator needs (`""`, `[]` and `null` count as missing).
-fn incomplete(op: FilterOp, value: Option<&Value>) -> bool {
+pub(crate) fn incomplete(op: FilterOp, value: Option<&Value>) -> bool {
     if matches!(
         op,
         FilterOp::Empty | FilterOp::NotEmpty | FilterOp::Checked | FilterOp::Unchecked
@@ -263,7 +263,7 @@ fn dynamic_class(c: Option<&CellValue>) -> Class {
     }
 }
 
-fn str_list(v: Option<&Value>) -> Vec<String> {
+pub(crate) fn str_list(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::Array(a)) => a
             .iter()

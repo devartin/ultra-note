@@ -124,11 +124,10 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
               Save version
             </Button>
           </form>
-          <Button
+          {current ? <Button
             size="sm"
             variant="primary"
             icon={RotateCcw}
-            disabled={!current}
             loading={busy === 'restore'}
             onClick={async () => {
               if (!current) return;
@@ -148,11 +147,11 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
             }}
           >
             Restore this version
-          </Button>
+          </Button> : null}
         </div>
       }
     >
-      <div className="emp-history">
+      <div className="emp-history" data-empty={versions && !versions.length ? '' : undefined}>
         <div className="emp-history-list" role="listbox" aria-label="Versions">
           {versions === null ? (
             Array.from({ length: 6 }, (_, i) => <Skeleton key={i} height={44} radius={6} className="mb-1.5" />)
@@ -199,7 +198,7 @@ export function HistoryDrawer({ open, onOpenChange, pageId, workspaceId, title, 
           ) : (
             <div className="emp-history-none">
               <History size={20} />
-              <span>{versions && !versions.length ? 'Save a version to keep a snapshot you can come back to.' : 'Select a version to preview it.'}</span>
+              <span>Select a version to see it here.</span>
             </div>
           )}
         </div>

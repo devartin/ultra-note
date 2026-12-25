@@ -149,7 +149,7 @@ export const MONEY_HQ_STEPS: Step[] = [
   "title": "How do you want to budget?",
   "quick": true,
   "skippable": false,
-  "help": "You can switch methods later with a tune-up.",
+  "help": "You can switch later, under Change setup.",
   "recommend": "recommend_budget_method",
   "default": "fifty_thirty_twenty",
   "options": [
@@ -174,7 +174,7 @@ export const MONEY_HQ_STEPS: Step[] = [
    {
     "value": "envelopes",
     "label": "Envelopes",
-    "description": "Fill category envelopes from each paycheck.",
+    "description": "Fill category envelopes from your income.",
     "icon": "mail"
    },
    {
@@ -276,8 +276,7 @@ export const MONEY_HQ_STEPS: Step[] = [
    "balance": "money",
    "apr": "percent",
    "minPayment": "money",
-   "limit": "money",
-   "onBudget": "bool"
+   "limit": "money"
   }
  },
  {
@@ -439,7 +438,7 @@ export const MONEY_HQ_STEPS: Step[] = [
  {
   "id": "rituals",
   "kind": "recurrence",
-  "title": "Money rituals",
+  "title": "Money reminders",
   "quick": false,
   "skippable": true,
   "help": "A short weekly check-in and a monthly review keep the budget honest.",

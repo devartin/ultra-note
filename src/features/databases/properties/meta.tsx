@@ -1,7 +1,7 @@
 /** Property-type icons (lucide, imported individually per §12). */
 import {
   AlignLeft, ArrowUpRight, AtSign, BarChart3, Binary, Calendar, CalendarClock, CheckSquare, CircleDot, Clock, Hash, Link2, List,
-  ListChecks, Lock, Paperclip, Phone, Repeat, Search, Sigma, Star, Tag, Type, CandlestickChart, Fingerprint, Loader, DollarSign,
+  ListChecks, Layers, Lock, Paperclip, Phone, Repeat, Sigma, Star, Tag, Type, CandlestickChart, Fingerprint, Loader, DollarSign,
   Cpu,
 } from 'lucide-react';
 import type { PropType } from '@/backend/types';
@@ -22,7 +22,7 @@ export const TYPE_ICON: Record<PropType, IconComponent> = {
   phone: Phone,
   files: Paperclip,
   relation: ArrowUpRight,
-  rollup: Search,
+  rollup: Layers,
   formula: Sigma,
   created_time: CalendarClock,
   updated_time: Clock,

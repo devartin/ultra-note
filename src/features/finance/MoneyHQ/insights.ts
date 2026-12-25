@@ -6,6 +6,7 @@ import type { FinanceOverview, Forecast, Id, Insight } from "@/backend/types";
 import { dayLabel, daysBetween, fmtMoney, fmtPct, num, todayIso, fmtWhole } from "../shared/format";
 import { isSavingGroup } from "../shared/figures";
 import type { Account, Ledger } from "./ledger";
+import { cadenceUnit, perYear } from "./recurrence";
 
 export function localInsights(instanceId: Id, ov: FinanceOverview | undefined, l: Ledger, fc: Forecast | undefined): Insight[] {
   if (!ov) return [];
@@ -31,7 +32,7 @@ export function localInsights(instanceId: Id, ov: FinanceOverview | undefined, l
   // A forecast needs history: before the first transaction it only projects the opening balance.
   if (breach && l.counts.txns > 0 && daysBetween(today, breach.date) <= 30) {
     const acct = l.acct.get(breach.accountId);
-    add({ ruleId: "forecast-breach", severity: "warn", title: `${acct?.name ?? "Checking"} may dip below ${fmtWhole(fc?.threshold ?? 0)} around ${dayLabel(breach.date)}`, body: `The biggest outflows before then: ${breach.topOutflows.join(", ")}.`, math: [{ label: "Projected balance", value: fmtMoney(breach.amount) }, { label: "Low-balance threshold", value: fmtMoney(fc?.threshold ?? 0) }], actions: [{ label: "See forecast", route: tab("forecast") }] });
+    add({ ruleId: "forecast-breach", severity: "warn", title: `${acct?.name ?? "Checking"} may dip below ${fmtWhole(fc?.threshold ?? 0)} around ${dayLabel(breach.date)}`, body: breach.topOutflows.length ? `The biggest outflows before then: ${breach.topOutflows.join(", ")}.` : "Money going out is ahead of money coming in.", math: [{ label: "Projected balance", value: fmtMoney(breach.amount) }, { label: "Low-balance threshold", value: fmtMoney(fc?.threshold ?? 0) }], actions: [{ label: "See forecast", route: tab("forecast") }] });
   }
   const ef = l.goals.find((g) => g.kind === "emergency");
   if (ef) {
@@ -43,11 +44,11 @@ export function localInsights(instanceId: Id, ov: FinanceOverview | undefined, l
   for (const r of l.recurring) {
     if (r.kind === "subscription" && r.prevAmount !== null && Math.abs(r.amount) > Math.abs(r.prevAmount) + 0.5) {
       const up = Math.abs(r.amount) - Math.abs(r.prevAmount);
-      add({ ruleId: "sub-price-up", severity: "info", title: `${r.name} went up ${fmtMoney(up)} a month`, body: `${fmtMoney(up * 12)} more a year.`, math: [{ label: "Was", value: fmtMoney(Math.abs(r.prevAmount)) }, { label: "Now", value: fmtMoney(Math.abs(r.amount)) }, { label: "Per year", value: fmtMoney(up * 12) }], actions: [{ label: "Review subscriptions", route: tab("recurring") }] });
+      add({ ruleId: "sub-price-up", severity: "info", title: `${r.name} went up ${fmtMoney(up)}/${cadenceUnit(r.rrule)}`, body: `${fmtMoney(perYear(up, r.rrule))} more a year.`, math: [{ label: "Was", value: fmtMoney(Math.abs(r.prevAmount)) }, { label: "Now", value: fmtMoney(Math.abs(r.amount)) }, { label: "Per year", value: fmtMoney(perYear(up, r.rrule)) }], actions: [{ label: "Review subscriptions", route: tab("recurring") }] });
     }
   }
   if (ov.uncategorized >= 10) {
-    add({ ruleId: "uncategorized", severity: "info", title: `${ov.uncategorized} transactions need a category`, body: "Uncategorised rows are not in any budget figure.", actions: [{ label: "Categorise now", route: tab("transactions") }] });
+    add({ ruleId: "uncategorized", severity: "info", title: `${ov.uncategorized} transactions need a category`, body: "They count as spent, but in no category.", actions: [{ label: "Categorise now", route: tab("transactions") }] });
   }
   const checking = l.accounts.find((a: Account) => a.type === "checking");
   if (checking?.reconciled && daysBetween(checking.reconciled, today) > 30) {
@@ -56,7 +57,7 @@ export function localInsights(instanceId: Id, ov: FinanceOverview | undefined, l
   for (const a of l.accounts) {
     if (a.type !== "credit_card" || !a.limit) continue;
     const util = Math.max(0, -a.balance) / a.limit;
-    if (util > 0.3) add({ ruleId: "util-30", severity: "tip", title: `${a.name} is at ${fmtPct(util, 0)} utilisation`, body: "Balance owed as a share of the card limit.", math: [{ label: "Balance", value: fmtMoney(-a.balance) }, { label: "Limit", value: fmtMoney(a.limit) }], actions: [{ label: "Open accounts", route: tab("accounts") }] });
+    if (util > 0.3) add({ ruleId: "util-30", severity: "tip", title: `${a.name} is at ${fmtPct(util, 0)} of its limit`, body: "Balance owed as a share of the card limit.", math: [{ label: "Balance", value: fmtMoney(-a.balance) }, { label: "Limit", value: fmtMoney(a.limit) }], actions: [{ label: "Open accounts", route: tab("accounts") }] });
   }
   const rank = { critical: 0, warn: 1, tip: 2, info: 3 } as const;
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);

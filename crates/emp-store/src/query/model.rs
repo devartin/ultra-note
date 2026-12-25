@@ -834,6 +834,9 @@ pub struct RowGet {
     /// Next row in manual order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_id: Option<Id>,
+    /// When it was deleted: the row is in Trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<i64>,
 }
 
 /// `db_relation_options` item.

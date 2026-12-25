@@ -11,6 +11,13 @@ import type { Id, TipTapNode } from "@/backend/types";
 export const CHECK_KEYS = ["create_page", "try_slash", "capture", "open_palette", "lock"] as const;
 export type CheckKey = (typeof CHECK_KEYS)[number];
 
+/**
+ * "Keep a safe copy" is on Home only: a workspace without a password has no automatic backups until somebody turns them on, and
+ * nothing else says so (newcomer#2). Settings, Backups & data ticks it (`ui.gettingStarted/backup`). With a password they are on.
+ */
+export const HOME_KEYS = [...CHECK_KEYS, "backup"] as const;
+export type HomeKey = (typeof HOME_KEYS)[number];
+
 /** `ui.gettingStarted/tour`: the Getting Started page and its item → to-do block map (written when the tour is made). */
 export interface TourMap {
   pageId: Id;

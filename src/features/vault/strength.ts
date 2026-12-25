@@ -59,6 +59,21 @@ export function strengthLevel(s: PasswordStrength, chars: number): StrengthLevel
   return strengthAccepted(chars, s) ? level : (Math.min(level, 1) as StrengthLevel);
 }
 
+/** Why a new password is not accepted, in a sentence for its field; null when it is (the rule of `strengthAccepted`). */
+export function refusalFor(s: PasswordStrength, chars: number): string | null {
+  if (strengthAccepted(chars, s)) return null;
+  if (chars < MIN_PASSWORD_CHARS) return `Use at least ${MIN_PASSWORD_CHARS} characters.`;
+  if (s.common) return "This password is on lists of leaked passwords. Choose another.";
+  // Longer than a password may be: the only case with no time to guess.
+  if (s.crackTime === "n/a" && s.warning) return `${s.warning}.`;
+  return "This one is too easy to guess. Add another word.";
+}
+
+/** The time to guess, said the way it matters: a warning below the floor, a reassurance above it. */
+export function guessTime(s: PasswordStrength): string {
+  return guessesLog10(s) < MIN_GUESSES_LOG10 ? `Could be guessed in ${s.crackTime}` : `Would take ${s.crackTime} to guess`;
+}
+
 /** The hint after the time: length first, then zxcvbn's own advice, then how to make it stronger. */
 export function strengthTip(s: PasswordStrength, chars: number): string | undefined {
   if (chars < MIN_PASSWORD_CHARS) return `Use at least ${MIN_PASSWORD_CHARS} characters.`;

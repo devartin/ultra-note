@@ -2,7 +2,7 @@
   "id": "habits",
   "version": "1.0.0",
   "title": "Habits",
-  "tagline": "Daily habits and streaks.",
+  "tagline": "Small things to do every day, and how it goes.",
   "icon": "heart-pulse",
   "color": "ruby",
   "category": "health",
@@ -30,55 +30,68 @@
       "options": [
         {
           "value": "Sleep 7–9 h",
-          "label": "Sleep 7–9 h"
+          "label": "Sleep 7–9 h",
+          "description": "8 h · daily"
         },
         {
           "value": "Walk 8k steps",
-          "label": "Walk 8k steps"
+          "label": "Walk 8k steps",
+          "description": "8000 steps · daily"
         },
         {
           "value": "Strength train",
-          "label": "Strength train"
+          "label": "Strength train",
+          "description": "yes/no · 3× week"
         },
         {
           "value": "Water",
-          "label": "Water"
+          "label": "Water",
+          "description": "8 glasses · daily"
         },
         {
           "value": "Read 20 min",
-          "label": "Read 20 min"
+          "label": "Read 20 min",
+          "description": "20 min · daily"
         },
         {
           "value": "Meditate",
-          "label": "Meditate"
+          "label": "Meditate",
+          "description": "10 min · daily"
         },
         {
           "value": "Journal",
-          "label": "Journal"
+          "label": "Journal",
+          "description": "yes/no · daily"
         },
         {
           "value": "No phone first hour",
-          "label": "No phone first hour"
+          "label": "No phone first hour",
+          "description": "avoid · daily"
         },
         {
           "value": "Inbox zero",
-          "label": "Inbox zero"
+          "label": "Inbox zero",
+          "description": "yes/no · weekdays"
         },
         {
           "value": "Language practice",
-          "label": "Language practice"
+          "label": "Language practice",
+          "description": "15 min · daily"
         },
         {
           "value": "Floss",
-          "label": "Floss"
+          "label": "Floss",
+          "description": "yes/no · daily"
         },
         {
           "value": "Budget check-in",
-          "label": "Budget check-in"
+          "label": "Budget check-in",
+          "description": "yes/no · weekly"
         },
         {
           "value": "Stretch",
-          "label": "Stretch"
+          "label": "Stretch",
+          "description": "5 min · daily"
         }
       ],
       "itemSchema": {
@@ -94,15 +107,6 @@
         "timeOfDay": "enum(morning,afternoon,evening,anytime)",
         "reminder": "time"
       }
-    },
-    {
-      "id": "details",
-      "kind": "list_builder",
-      "title": "Make each habit easy",
-      "quick": false,
-      "skippable": true,
-      "help": "Type, schedule, target, a two-minute version and a cue: “After I ___, I will ___”.",
-      "default": []
     },
     {
       "id": "identity",
@@ -124,17 +128,17 @@
         {
           "value": "strict",
           "label": "Strict",
-          "description": "Any miss resets the streak."
+          "description": "Any missed day starts a streak over."
         },
         {
           "value": "never_miss_twice",
           "label": "Never miss twice",
-          "description": "One miss is forgiven (recommended)."
+          "description": "One missed day is forgiven; two in a row start over."
         },
         {
           "value": "skip_days",
           "label": "Skip days",
-          "description": "Mark rest days as frozen."
+          "description": "Rest days you skip don’t break the streak."
         }
       ]
     },
@@ -735,8 +739,8 @@
       ],
       "actions": [
         {
-          "label": "Check in",
-          "route": "app:checkin"
+          "label": "Check in for yesterday",
+          "route": "app:yesterday"
         }
       ]
     },
@@ -752,7 +756,7 @@
       "actions": [
         {
           "label": "Edit habit",
-          "route": "db:habits:all"
+          "route": "app:habits"
         }
       ]
     },
@@ -768,7 +772,7 @@
       "actions": [
         {
           "label": "Raise the target",
-          "route": "db:habits:all"
+          "route": "app:habits"
         }
       ]
     },
@@ -784,7 +788,7 @@
       "actions": [
         {
           "label": "Habits",
-          "route": "db:habits:all"
+          "route": "app:habits"
         }
       ]
     }

@@ -220,6 +220,9 @@ pub struct AppState {
     pub clipboard: ClipboardGuard,
     /// Device-key storage.
     pub device_keys: Arc<KeychainDeviceKeyStore>,
+    /// Temporary files on their way in or out of the phone app.
+    #[cfg(mobile)]
+    pub outbox: crate::share::Outbox,
     store: RwLock<Option<Store>>,
     auto_lock: Mutex<AutoLock>,
     calibration: Mutex<Option<emp_crypto::kdf::Calibration>>,
@@ -234,7 +237,46 @@ pub struct AppState {
     /// after the window is created ([`AppState::boot`], 3c perf P2-9). Commands wait for it ([`AppState::store_opt`]).
     boot_pending: AtomicBool,
     boot_done: (parking_lot::Mutex<bool>, parking_lot::Condvar),
+    /// The workspace that is on this computer but could not be opened (`VaultStatus.state = unavailable`).
+    open_failure: Mutex<Option<OpenFailure>>,
+    /// The device key was gone and has been replaced ([`Store::recover_device_key`]).
+    key_replaced: AtomicBool,
 }
+
+/// Why the workspace on this computer is not open. It must never look like "no workspace yet" (first run) or like
+/// "locked" (a password nobody ever set).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenFailure {
+    /// Directory name under `vaults/`.
+    pub dir: String,
+    /// Error code for the screen (`SCHEMA_TOO_NEW`, `INTEGRITY`, `KEY_UNAVAILABLE`, `IO`…).
+    pub code: &'static str,
+}
+
+/// What the start-up key answered for a workspace without a password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProblem {
+    /// There is no key any more: make a new one, nothing readable is lost.
+    Gone,
+    /// The key could not be read, or it does not fit this workspace. Ask, change nothing.
+    Unavailable,
+    /// Something else failed (a full disk, a damaged record).
+    Other,
+}
+
+/// Sorts a failed [`Store::unlock_device`].
+#[must_use]
+pub fn key_problem(e: &emp_store::StoreError) -> KeyProblem {
+    use emp_store::StoreError as E;
+    match e {
+        E::NotFound("device key") => KeyProblem::Gone,
+        E::DeviceKeyUnavailable | E::Crypto(_) | E::BadPassword { .. } => KeyProblem::Unavailable,
+        _ => KeyProblem::Other,
+    }
+}
+
+/// The code the screen gets for a key the system did not hand out, or that does not fit.
+pub const KEY_UNAVAILABLE: &str = "KEY_UNAVAILABLE";
 
 /// Longest the post-unlock jobs wait for `app_settled` (the first screen after an unlock has its data and painted).
 pub const POST_UNLOCK_DEFER_MAX: Duration = Duration::from_secs(5);
@@ -273,6 +315,8 @@ impl AppState {
             net,
             clipboard: ClipboardGuard::default(),
             device_keys,
+            #[cfg(mobile)]
+            outbox: crate::share::Outbox::default(),
             store: RwLock::new(None),
             auto_lock: Mutex::new(AutoLock::default()),
             calibration: Mutex::new(None),
@@ -283,6 +327,8 @@ impl AppState {
             ready_marks: Mutex::new(None),
             boot_pending: AtomicBool::new(true),
             boot_done: (parking_lot::Mutex::new(false), parking_lot::Condvar::new()),
+            open_failure: Mutex::new(None),
+            key_replaced: AtomicBool::new(false),
             paths,
         };
         Ok(state)
@@ -305,9 +351,12 @@ impl AppState {
         }))
         .unwrap_or_else(|_| {
             tracing::error!("opening the vault at start-up panicked");
+            if self.store.read().is_none() {
+                self.note_open_failure("INTERNAL");
+            }
             false
         });
-        self.finish_boot_unlock(plain);
+        self.finish_boot_unlock(plain, false);
         tracing::info!(
             ms = u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
             uptime_ms = u64::try_from(self.uptime().as_millis()).unwrap_or(u64::MAX),
@@ -317,32 +366,97 @@ impl AppState {
     }
 
     /// Unlocks the unencrypted vault opened at start with the device key (`plain`), then lets waiting commands go.
-    fn finish_boot_unlock(&self, plain: bool) {
+    /// `reset_key` replaces a key that cannot be read (the person asked for it on the "could not be opened" screen).
+    fn finish_boot_unlock(&self, plain: bool, reset_key: bool) {
         let store = if plain {
             self.store.read().clone()
         } else {
             None
         };
         let unlocked = store.as_ref().map(|s| {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.unlock_device()))
-                .unwrap_or_else(|_| {
-                    Err(emp_store::StoreError::Internal(
-                        "the device unlock panicked".into(),
-                    ))
-                });
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.unlock_plain(s, reset_key)
+            }))
+            .unwrap_or_else(|_| {
+                Err(emp_store::StoreError::Internal(
+                    "the device unlock panicked".into(),
+                ))
+            });
             (s.clone(), r)
         });
+        if let Some((_, Err(e))) = &unlocked {
+            tracing::error!(code = e.code(), "device unlock failed");
+            self.note_open_failure(match key_problem(e) {
+                KeyProblem::Other => e.code(),
+                _ => KEY_UNAVAILABLE,
+            });
+        }
         self.boot_pending.store(false, Ordering::SeqCst);
         {
             let mut done = self.boot_done.0.lock();
             *done = true;
             self.boot_done.1.notify_all();
         }
-        match unlocked {
-            Some((store, Ok(_))) => self.after_unlock(&store),
-            Some((_, Err(e))) => tracing::error!(code = e.code(), "device unlock failed"),
-            None => {}
+        if let Some((store, Ok(_))) = unlocked {
+            self.after_unlock(&store);
         }
+    }
+
+    /// Opens a workspace without a password. A key that is gone is replaced: there never was a password to ask for.
+    fn unlock_plain(&self, store: &Store, reset_key: bool) -> emp_store::Result<VaultStatus> {
+        let r = store.unlock_device();
+        let replace = match &r {
+            Ok(_) => false,
+            Err(e) => match key_problem(e) {
+                KeyProblem::Gone => true,
+                KeyProblem::Unavailable => reset_key,
+                KeyProblem::Other => false,
+            },
+        };
+        if !replace {
+            return r;
+        }
+        tracing::warn!("the device key is gone; the workspace gets a new one");
+        let st = store.recover_device_key()?;
+        self.key_replaced.store(true, Ordering::SeqCst);
+        Ok(st)
+    }
+
+    /// Remembers that the workspace chosen at start is not open, and why.
+    fn note_open_failure(&self, code: &'static str) {
+        let mut f = self.open_failure.lock();
+        let dir = match (&*f, self.store.read().as_ref()) {
+            (_, Some(s)) => s
+                .paths()
+                .root()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+            (Some(known), None) => known.dir.clone(),
+            (None, None) => self.current_vault_name().unwrap_or_default(),
+        };
+        *f = Some(OpenFailure { dir, code });
+    }
+
+    /// The workspace that could not be opened, if that is the situation now.
+    #[must_use]
+    pub fn open_failure(&self) -> Option<OpenFailure> {
+        self.wait_boot();
+        self.open_failure.lock().clone()
+    }
+
+    /// `vault_open_retry`: tries again to open the workspace that could not be opened at start.
+    pub fn retry_open(&self, reset_key: bool) {
+        if self.open_failure().is_none() {
+            return;
+        }
+        *self.open_failure.lock() = None;
+        let plain = match self.store_at_start() {
+            Some(s) => !s.is_encrypted().unwrap_or(true) && !s.is_unlocked(),
+            None => self.open_current_vault(),
+        };
+        self.finish_boot_unlock(plain, reset_key);
     }
 
     /// Waits for [`AppState::boot`] when it is still running (until it finishes, however long the vault takes to
@@ -380,21 +494,17 @@ impl AppState {
 
     /// Opens the vault recorded as current; `true` when it is unencrypted (it then unlocks with the device key).
     fn open_current_vault(&self) -> bool {
-        let available = match std::fs::read_dir(self.paths.vaults_dir()) {
-            Ok(rd) => {
-                let mut v: Vec<String> = rd
-                    .flatten()
-                    .filter(|e| Store::exists(&e.path()))
-                    .filter_map(|e| e.file_name().to_str().map(str::to_owned))
-                    .filter(|n| is_vault_dir_name(n))
-                    .collect();
-                v.sort();
-                v
+        let Some(name) = self.current_vault_name() else {
+            // The folder of the workspace is there, its database is not (moved, or a cloud folder that has not
+            // synced): not a first run.
+            if let Some(dir) = self.recorded_vault().filter(|n| {
+                is_vault_dir_name(n) && self.paths.vaults_dir().join(n).join("assets").is_dir()
+            }) {
+                *self.open_failure.lock() = Some(OpenFailure {
+                    dir,
+                    code: "MISSING",
+                });
             }
-            Err(_) => Vec::new(),
-        };
-        let recorded = std::fs::read_to_string(self.paths.current_vault_file()).ok();
-        let Some(name) = choose_vault(&available, recorded.as_deref()) else {
             return false;
         };
         let dir = self.paths.vaults_dir().join(&name);
@@ -410,9 +520,42 @@ impl AppState {
             }
             Err(e) => {
                 tracing::error!(code = e.code(), "opening the vault failed");
+                *self.open_failure.lock() = Some(OpenFailure {
+                    dir: name,
+                    code: match e.code() {
+                        // The file is there, or it would not have been chosen: something in it is missing.
+                        "NOT_FOUND" => "INTEGRITY",
+                        code => code,
+                    },
+                });
                 false
             }
         }
+    }
+
+    /// The directory name of the vault to open, `None` when this computer has none.
+    fn current_vault_name(&self) -> Option<String> {
+        let available = match std::fs::read_dir(self.paths.vaults_dir()) {
+            Ok(rd) => {
+                let mut v: Vec<String> = rd
+                    .flatten()
+                    .filter(|e| Store::exists(&e.path()))
+                    .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+                    .filter(|n| is_vault_dir_name(n))
+                    .collect();
+                v.sort();
+                v
+            }
+            Err(_) => Vec::new(),
+        };
+        choose_vault(&available, self.recorded_vault().as_deref())
+    }
+
+    /// The directory name in `<data>/current-vault`.
+    fn recorded_vault(&self) -> Option<String> {
+        std::fs::read_to_string(self.paths.current_vault_file())
+            .ok()
+            .map(|s| s.trim().to_owned())
     }
 
     /// Records `dir_name` as the vault to open at the next start.
@@ -435,6 +578,7 @@ impl AppState {
             *self.auto_lock.lock() = al;
         }
         *self.store.write() = Some(store);
+        *self.open_failure.lock() = None;
         Ok(())
     }
 
@@ -503,14 +647,32 @@ impl AppState {
             Some(store) => store.status()?,
             None => Store::uninitialized_status(),
         };
+        self.fill_status(&mut s);
+        Ok(s)
+    }
+
+    /// The fields of a status that only the app knows: the keychain, the lock signals, and a workspace that could
+    /// not be opened.
+    pub fn fill_status(&self, s: &mut VaultStatus) {
         s.keychain_available = self.device_keys.keychain_available();
         s.lock_triggers = Some(crate::system_events::lock_triggers());
-        Ok(s)
+        s.key_replaced = self.key_replaced.load(Ordering::SeqCst);
+        if s.state != emp_store::model::VaultState::Unlocked
+            && let Some(f) = self.open_failure.lock().as_ref()
+        {
+            s.state = emp_store::model::VaultState::Unavailable;
+            s.open_error = Some(f.code.to_owned());
+        }
     }
 
     /// Emits `vault:status` (best effort).
     pub fn emit_status(&self) {
         if let Ok(s) = self.status() {
+            #[cfg(mobile)]
+            crate::lifecycle::workspace_changed(
+                s.state == emp_store::model::VaultState::Unlocked,
+                s.encrypted,
+            );
             self.events.emit(events::VAULT_STATUS, s);
         }
     }
@@ -677,6 +839,8 @@ impl AppState {
                 "commands still running at lock; their session is cancelled"
             );
         }
+        #[cfg(mobile)]
+        crate::lifecycle::workspace_locked();
         let result = (|| {
             self.persist_net_log(&store);
             self.persist_remembered_hosts(&store);
@@ -694,11 +858,48 @@ impl AppState {
         self.lock_running.store(false, Ordering::SeqCst);
         result?;
         tracing::info!(reason = reason.as_str(), "vault locked");
+        // The ticker starts looking for reminders that come due while locked.
+        crate::background::wake();
         self.events
             .emit(events::VAULT_LOCKED, LockPayload { reason });
         self.emit_status();
         self.reload_webview();
         Ok(())
+    }
+
+    /// Closes the open vault and opens the one `<data>/current-vault` names, in this process: iOS does not let an app
+    /// restart itself (the desktop does that instead, see `commands::backup`). Commands sent meanwhile wait for the
+    /// new vault ([`AppState::store_opt`]) as they do at start-up; the page is loaded afresh at the end. Blocking.
+    #[cfg(mobile)]
+    pub fn reopen_current_vault(&self) {
+        let old = self.store_opt();
+        self.locking.store(true, Ordering::SeqCst);
+        crate::commands::market::stop_subscriptions();
+        self.jobs.cancel_all();
+        if !wait_in_flight(IN_FLIGHT_GRACE) {
+            tracing::warn!(
+                commands = in_flight_others(),
+                "commands still running as the vault is switched; their session is cancelled"
+            );
+        }
+        *self.boot_done.0.lock() = false;
+        self.boot_pending.store(true, Ordering::SeqCst);
+        if let Some(store) = &old {
+            self.persist_net_log(store);
+            self.persist_remembered_hosts(store);
+            self.drop_volatile_state(store);
+            if let Err(e) = store.close() {
+                tracing::warn!(code = e.code(), "closing the previous vault failed");
+            }
+        }
+        *self.store.write() = None;
+        self.activity.session_ended();
+        *self.open_failure.lock() = None;
+        let plain = self.open_current_vault();
+        self.locking.store(false, Ordering::SeqCst);
+        self.finish_boot_unlock(plain, false);
+        self.emit_status();
+        self.reload_webview();
     }
 
     /// Drops every piece of decrypted or secret state held outside the store session (lock hygiene, §9.9 step 3).
@@ -713,6 +914,8 @@ impl AppState {
         store.lifeapps_drop_cache();
         self.grants.clear();
         self.links.clear();
+        #[cfg(mobile)]
+        self.outbox.clear();
     }
 
     /// Reloads the main webview at the lock route so no decrypted data survives in the JS heap.
@@ -728,22 +931,25 @@ impl AppState {
 
     /// One auto-lock evaluation (ticker or focus change).
     pub fn check_auto_lock(&self, is_tick: bool) {
-        if PANICKED.swap(false, Ordering::SeqCst) {
+        let panicked = PANICKED.swap(false, Ordering::SeqCst);
+        let Some(store) = self.store_opt() else {
+            return;
+        };
+        // Without a password there is nothing to lock with, after a panic either: the lock screen would ask for a
+        // password that never existed.
+        if !store.is_unlocked() || !store.is_encrypted().unwrap_or(false) {
+            return;
+        }
+        if panicked {
             if let Err(e) = self.lock_now(LockReason::Panic, false) {
                 tracing::error!(code = e.code.as_str(), "lock after panic failed");
             }
             return;
         }
-        let Some(store) = self.store_opt() else {
-            return;
-        };
-        if !store.is_unlocked() || !store.is_encrypted().unwrap_or(false) {
-            return;
-        }
-        match self
-            .activity
-            .evaluate(&self.auto_lock(), Instant::now(), is_tick)
-        {
+        let auto_lock = self.auto_lock();
+        #[cfg(mobile)]
+        let auto_lock = crate::lifecycle::ticker_auto_lock(auto_lock);
+        match self.activity.evaluate(&auto_lock, Instant::now(), is_tick) {
             Decision::Stay => {}
             Decision::Warn(seconds_left) => self.events.emit(
                 events::VAULT_AUTOLOCK_SOON,
@@ -796,6 +1002,17 @@ mod tests {
         assert_eq!(choose_vault(&avail, Some("zz")), Some("aa".into()));
         assert_eq!(choose_vault(&avail, None), Some("aa".into()));
         assert_eq!(choose_vault(&[], Some("aa")), None);
+    }
+
+    #[test]
+    fn only_a_missing_key_is_replaced_without_asking() {
+        use emp_store::StoreError as E;
+        assert_eq!(key_problem(&E::NotFound("device key")), KeyProblem::Gone);
+        assert_eq!(
+            key_problem(&E::DeviceKeyUnavailable),
+            KeyProblem::Unavailable
+        );
+        assert_eq!(key_problem(&E::Integrity("x".into())), KeyProblem::Other);
     }
 
     #[test]

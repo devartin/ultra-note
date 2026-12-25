@@ -3,6 +3,7 @@
  * points, the value formatter (the cells' own number format) and the accessible summary. Pure; tested in
  * objects.test.ts.
  */
+import { regionShown } from '../region';
 import type { SheetChartData, SheetChartSpec, SheetChartType } from '@/backend/types';
 import { formatValue } from '../engine/numfmt';
 
@@ -118,8 +119,8 @@ export function scatterPoints(data: SheetChartData): { x: number; y: number; lab
 
 /** Values as the cells show them (their number format), so a chart of dollars reads in dollars. */
 export function valueFormat(numFmt: string | undefined): (n: number) => string {
-  if (!numFmt) return (n) => formatValue(n, undefined).text;
-  return (n) => formatValue(n, numFmt).text;
+  if (!numFmt) return (n) => regionShown(formatValue(n, undefined).text);
+  return (n) => regionShown(formatValue(n, numFmt).text);
 }
 
 /** Axis ticks: the cells' format without decimals once values are large, so ticks stay short. */

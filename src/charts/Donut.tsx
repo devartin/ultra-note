@@ -1,9 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Cell, Pie, PieChart, Sector } from "recharts";
+import { formatPercent } from "@/lib/format";
 import { assignCategorical } from "@/lib/hash";
 import { summarizeParts } from "./a11y";
 import { MASK, valueFormatter, type ValueFormat } from "./axis";
 import { ChartFrame } from "./ChartFrame";
+import { Surface, vars } from "./Plot";
 import { resolveColor, seriesColor, useChartTheme } from "./theme";
 
 export interface DonutSlice {
@@ -37,11 +38,27 @@ export function topSlices(data: DonutSlice[]): DonutSlice[] {
   return [...top, { id: "__other", label: "Other", value: rest }];
 }
 
+/** One wedge of a ring, clockwise from twelve o'clock; `a` and `b` are shares of the whole (0 to 1). */
+export function wedgePath(c: number, inner: number, outer: number, a: number, b: number): string {
+  const full = b - a >= 0.9999;
+  const end = full ? a + 0.4999 : b;
+  const p = (r: number, s: number) => {
+    const t = s * 2 * Math.PI - Math.PI / 2;
+    return `${(c + r * Math.cos(t)).toFixed(2)} ${(c + r * Math.sin(t)).toFixed(2)}`;
+  };
+  const half = (from: number, to: number) => {
+    const big = to - from > 0.5 ? 1 : 0;
+    return `M${p(outer, from)}A${outer} ${outer} 0 ${big} 1 ${p(outer, to)}L${p(inner, to)}A${inner} ${inner} 0 ${big} 0 ${p(inner, from)}z`;
+  };
+  return full ? half(a, end) + half(end, b) : half(a, b);
+}
+
 /**
- * Donut (§13.5): inner radius 68%, padding angle 1.5°, corner radius 4, total in the centre (22/28 600);
- * hovering a slice grows it by 4px; 700ms sweep entry.
+ * Donut, only where a person picked it for their own data (a database, a document, a spreadsheet): flat wedges in the content
+ * colours a hair apart, the total in the middle, and a list that says every share in words. The app's own screens compare with
+ * bars instead.
  */
-export function Donut({ data, size = 200, format = "money", currency = "USD", centerLabel = "Total", legend = "right", summaryLabel = "Breakdown", loading, className, onSliceClick }: DonutProps) {
+export function Donut({ data, size = 200, format = "money", currency, centerLabel = "Total", legend = "right", summaryLabel = "Breakdown", loading, className, onSliceClick }: DonutProps) {
   const t = useChartTheme();
   const [active, setActive] = useState<number | null>(null);
   const fmt = valueFormatter(format, currency);
@@ -49,78 +66,67 @@ export function Donut({ data, size = 200, format = "money", currency = "USD", ce
   const colors = useMemo(() => assignCategorical(slices.filter((s) => s.id !== "__other").map((s) => s.id)), [slices]);
   const colorOf = (s: DonutSlice) => resolveColor(s.color) ?? (s.id === "__other" ? t.other : seriesColor(t, colors.get(s.id) ?? 0));
   const total = slices.reduce((s, d) => s + d.value, 0);
+  const wedges = useMemo(() => {
+    let run = 0;
+    const outer = size / 2 - 1;
+    return slices.map((s) => {
+      const a = run;
+      run += total ? s.value / total : 0;
+      return wedgePath(size / 2, Math.round(outer * 0.72), outer, a, run);
+    });
+  }, [slices, size, total]);
   const shown = active !== null ? slices[active] : null;
-  const outer = size / 2 - 6;
+  const share = (v: number) => (total ? formatPercent(v / total) : "0%");
 
   const ring = (
-    <div className="relative flex-none" style={{ width: size, height: size }}>
-      <PieChart width={size} height={size} accessibilityLayer>
-        <Pie
-          data={slices}
-          dataKey="value"
-          nameKey="label"
-          cx="50%"
-          cy="50%"
-          innerRadius={outer * 0.68}
-          outerRadius={outer}
-          paddingAngle={slices.length > 1 ? 1.5 : 0}
-          cornerRadius={4}
-          startAngle={90}
-          endAngle={-270}
-          stroke="none"
-          // No sweep on arrival: the sectors fade in with the frame's first-load reveal (ChartFrame [data-entering]).
-          isAnimationActive={false}
-          onMouseEnter={(_, i) => setActive(i)}
-          onMouseLeave={() => setActive(null)}
-          onClick={onSliceClick ? (_, i) => onSliceClick(slices[i]) : undefined}
-          shape={(p: unknown) => {
-            const props = p as { index: number; outerRadius: number } & Record<string, unknown>;
-            const on = active === props.index;
-            return (
-              <Sector
-                {...(props as object)}
-                outerRadius={props.outerRadius + (on ? 4 : 0)}
-                fillOpacity={active !== null && !on ? 0.55 : 1}
-                style={{ transition: "fill-opacity 160ms cubic-bezier(.2,0,0,1)", cursor: onSliceClick ? "pointer" : undefined }}
-              />
-            );
-          }}
-        >
-          {slices.map((s) => (
-            <Cell key={s.id} fill={colorOf(s)} />
-          ))}
-        </Pie>
-      </PieChart>
-      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-6">
-        <span className="text-caption text-tertiary truncate max-w-full" style={{ fontWeight: 500 }}>
-          {shown ? shown.label : centerLabel}
-        </span>
-        <span className="tabular" style={{ fontSize: 22, lineHeight: "28px", fontWeight: 600, letterSpacing: "-0.015em" }}>
-          {t.privacy ? MASK : fmt(shown ? shown.value : total)}
-        </span>
-        {shown && total ? <span className="text-caption text-secondary tabular">{((shown.value / total) * 100).toFixed(1)}%</span> : null}
+    <div className="ch-ring" style={vars({ "--size": `${size}px` })} onPointerLeave={() => setActive(null)}>
+      <Surface width={size} height={size}>
+        {slices.map((s, i) => (
+          <path
+            key={s.id}
+            className="recharts-pie-sector ch-wedge"
+            data-dim={active !== null && active !== i ? "" : undefined}
+            data-pick={onSliceClick ? "" : undefined}
+            d={wedges[i]}
+            fill={colorOf(s)}
+            onPointerEnter={() => setActive(i)}
+            onClick={onSliceClick ? () => onSliceClick(s) : undefined}
+          />
+        ))}
+      </Surface>
+      <div className="ch-ring-mid">
+        <span className="ch-ring-label">{shown ? shown.label : centerLabel}</span>
+        <span className="ch-ring-total">{t.privacy ? MASK : fmt(shown ? shown.value : total)}</span>
+        {shown ? <span className="ch-ring-label">{share(shown.value)}</span> : null}
       </div>
     </div>
   );
 
-  const legendEl = legend ? (
-    <ul className="flex flex-col gap-1 min-w-0 flex-1 m-0 p-0 list-none">
-      {slices.map((s, i) => (
-        <li
-          key={s.id}
-          className="flex items-center gap-2 h-7 px-2 -mx-2 rounded-md text-body-sm transition-[opacity,background-color] duration-150"
-          style={{ opacity: active !== null && active !== i ? 0.45 : 1, background: active === i ? "var(--state-hover)" : undefined }}
-          onMouseEnter={() => setActive(i)}
-          onMouseLeave={() => setActive(null)}
-        >
-          <span className="w-2 h-2 rounded-[2px] flex-none" style={{ background: colorOf(s) }} />
-          <span className="truncate flex-1">{s.label}</span>
-          <span className="tabular text-secondary" data-sensitive="" data-align="end">
-            {fmt(s.value)}
-          </span>
-          <span className="tabular text-tertiary w-10 text-right">{total ? Math.round((s.value / total) * 100) : 0}%</span>
-        </li>
-      ))}
+  const list = legend ? (
+    <ul className="ch-key">
+      {slices.map((s, i) => {
+        const row = (
+          <>
+            <span className="ch-key-dot" style={vars({ "--c": colorOf(s) })} />
+            <span className="ch-key-name">{s.label}</span>
+            <span className="ch-key-value" data-sensitive="" data-align="end">
+              {fmt(s.value)}
+            </span>
+            <span className="ch-key-share">{total ? Math.round((s.value / total) * 100) : 0}%</span>
+          </>
+        );
+        return (
+          <li key={s.id} data-dim={active !== null && active !== i ? "" : undefined} onPointerEnter={() => setActive(i)} onPointerLeave={() => setActive(null)}>
+            {onSliceClick ? (
+              <button type="button" className="ch-key-row" onClick={() => onSliceClick(s)} onFocus={() => setActive(i)} onBlur={() => setActive(null)}>
+                {row}
+              </button>
+            ) : (
+              <div className="ch-key-row">{row}</div>
+            )}
+          </li>
+        );
+      })}
     </ul>
   ) : null;
 
@@ -131,9 +137,14 @@ export function Donut({ data, size = 200, format = "money", currency = "USD", ce
       loading={loading}
       empty={slices.length === 0 ? "No spending yet this month" : false}
       className={className}
-      table={{ columns: ["Category", "Amount", "Share"], rows: slices.map((s) => [s.label, fmt(s.value), total ? `${((s.value / total) * 100).toFixed(1)}%` : "0%"]), sensitiveCols: [1] }}
+      table={() => ({ columns: ["Category", "Amount", "Share"], rows: slices.map((s) => [s.label, fmt(s.value), share(s.value)]), sensitiveCols: [1] })}
     >
-      {() => <div className={legend === "bottom" ? "flex flex-col items-center gap-3" : "flex items-center gap-6 h-full"}>{ring}{legendEl}</div>}
+      {() => (
+        <div className="ch-donut" data-legend={legend === "bottom" ? "bottom" : undefined}>
+          {ring}
+          {list}
+        </div>
+      )}
     </ChartFrame>
   );
 }

@@ -65,8 +65,8 @@ export function nextRuleFiring(rrule: string, time: string, now: number, daysBef
 
 /** The US federal pack's deadlines (crates/emp-finance/packs/tax/us-federal-2026.json `deadlines`). */
 export const US_TAX_DEADLINES: { name: string; date: string }[] = [
-  { name: 'Employers furnish Form W-2', date: '2027-01-31' },
-  { name: 'Brokers furnish Form 1099-B', date: '2027-02-15' },
+  { name: 'Your wage statement (W-2) from your employer is due', date: '2027-01-31' },
+  { name: 'Your sales statement (1099-B) from your broker is due', date: '2027-02-15' },
   { name: 'Federal return due', date: '2027-04-15' },
   { name: 'Last day for 2026 IRA and HSA contributions', date: '2027-04-15' },
   { name: 'Extended return due', date: '2027-10-15' },
@@ -83,11 +83,13 @@ export const US_ESTIMATED_PERIODS: { id: string; due: string }[] = [
  * The US pack's document groups (us-federal-2026.json `documents`): a group's forms are expected when its condition
  * matches an income (`income:`), event (`event:`) or deduction (`deduction:`) answer.
  */
-const US_TAX_DOCUMENTS: { when: string; docs: string[] }[] = [
+const US_TAX_DOCUMENTS: { when: string; unless?: string; docs: string[] }[] = [
   { when: 'income:employment', docs: ['W-2'] },
   { when: 'income:interest', docs: ['1099-INT'] },
-  { when: 'income:dividends', docs: ['1099-DIV'] },
-  { when: 'income:brokerage|income:crypto', docs: ['1099-B', 'Consolidated 1099'] },
+  // A broker sends one form for dividends and sales; an exchange its own.
+  { when: 'income:dividends', unless: 'income:brokerage', docs: ['1099-DIV'] },
+  { when: 'income:brokerage', docs: ['Consolidated 1099'] },
+  { when: 'income:crypto', docs: ['1099-B'] },
   { when: 'income:self_employment', docs: ['1099-NEC', '1099-K'] },
   { when: 'event:bought_home|deduction:mortgage', docs: ['1098'] },
   { when: 'event:education', docs: ['1098-T'] },
@@ -160,7 +162,7 @@ export function taxPack(answers: Record<string, unknown>): TaxPack {
   const seen = new Set<string>();
   const selectedDocuments: TaxPack['selectedDocuments'] = [];
   for (const g of US_TAX_DOCUMENTS) {
-    if (!matches(g.when)) continue;
+    if (!matches(g.when) || (g.unless && matches(g.unless))) continue;
     for (const name of g.docs) {
       if (seen.has(name)) continue;
       seen.add(name);

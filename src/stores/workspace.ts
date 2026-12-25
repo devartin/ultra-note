@@ -28,6 +28,8 @@ interface WorkspaceState {
 
   isFavorite(pageId: Id): boolean;
   toggleFavorite(pageId: Id): Promise<void>;
+  /** The template new daily notes start from; null: the built-in layout. */
+  setDailyTemplate(id: Id | null): Promise<void>;
   reorderFavorites(ids: Id[]): Promise<void>;
   /** The person opened this page, spreadsheet or database: first in recents, here and in the backend. */
   touchRecent(pageId: Id): void;
@@ -37,6 +39,8 @@ interface WorkspaceState {
 }
 
 const RECENTS_MAX = 50;
+/** kv `ui.nav`: the workspace to open next time. */
+const LAST_WORKSPACE = 'lastWorkspace';
 
 /** `ids` without pages the loaded tree of `workspaceId` doesn't have (left for Trash), each once. */
 function livePages(workspaceId: Id, ids: Id[]): Id[] {
@@ -75,9 +79,10 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     loading: false,
 
     async openDefault() {
-      const list = await api.workspace.list();
+      const [list, last] = await Promise.all([api.workspace.list(), api.kv.get({ ns: 'ui.nav', key: LAST_WORKSPACE }).catch(() => null)]);
       set({ workspaces: list });
-      const first = list[0];
+      // The workspace used last, if it is still there.
+      const first = list.find((w) => w.id === last) ?? list[0];
       if (!first) return null;
       await get().open(first.id);
       return get().workspace;
@@ -97,6 +102,9 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
           lastRoute: res.lastRoute ?? null,
         });
         void useTree.getState().loadExpanded();
+        void Promise.resolve()
+          .then(() => api.kv.set({ ns: 'ui.nav', key: LAST_WORKSPACE, value: res.workspace.id }))
+          .catch(() => undefined);
       } finally {
         set({ loading: false });
       }
@@ -105,6 +113,8 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     reset: () => set({ workspace: null, workspaces: [], recents: [], storedRecents: [], recentAt: {}, lifeapps: [], lastRoute: null }),
 
     isFavorite: (pageId) => !!get().workspace?.favorites.includes(pageId),
+
+    setDailyTemplate: (id) => patch({ dailyTemplateId: id }, { dailyTemplateId: id ?? undefined }),
 
     async toggleFavorite(pageId) {
       const ws = get().workspace;
@@ -165,14 +175,28 @@ export const selectWorkspaceId = (s: WorkspaceState) => s.workspace?.id ?? null;
  * Favourites follow the page tree (this store is the authority): a page seen leaving the tree (moved to Trash, deleted)
  * leaves the in-memory favourites too. Rust already keeps only live pages in the stored list; without this the store
  * would keep the stale id until the next write. Only pages seen leaving count, so a tree that is (re)loading never
- * empties the list.
+ * empties the list. One that comes back (Undo, ⌘Z, Restore from Trash) is a favourite again, in its old place; Rust
+ * dropped it from the stored list with the delete, so that list is written again.
  */
+const leftFavorites = new Map<Id, { workspaceId: Id; at: number }>();
 useTree.subscribe((next, prev) => {
   if (next.byId === prev.byId || next.workspaceId !== prev.workspaceId) return;
   const ws = useWorkspace.getState().workspace;
-  if (!ws || ws.id !== next.workspaceId || !ws.favorites.length) return;
-  const favorites = ws.favorites.filter((id) => !(prev.byId.has(id) && !next.byId.has(id)));
+  if (!ws || ws.id !== next.workspaceId) return;
+  const favorites = ws.favorites.filter((id, at) => {
+    if (!prev.byId.has(id) || next.byId.has(id)) return true;
+    leftFavorites.set(id, { workspaceId: ws.id, at });
+    return false;
+  });
   if (favorites.length !== ws.favorites.length) useWorkspace.setState({ workspace: { ...ws, favorites } });
+  if (!leftFavorites.size) return;
+  const back = [...leftFavorites].filter(([id, was]) => was.workspaceId === ws.id && next.byId.has(id)).sort((a, b) => a[1].at - b[1].at);
+  if (!back.length) return;
+  for (const [id, was] of back) {
+    leftFavorites.delete(id);
+    if (!favorites.includes(id)) favorites.splice(Math.min(was.at, favorites.length), 0, id);
+  }
+  void useWorkspace.getState().reorderFavorites(favorites);
 });
 
 /**

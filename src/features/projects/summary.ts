@@ -1,7 +1,8 @@
 /** What a project holds, grouped the way the project view lists it (brief §2.2). */
-export type ContentGroup = "documents" | "sheets" | "databases" | "apps";
+export type ContentGroup = "tasks" | "documents" | "sheets" | "databases" | "apps";
 
 export const CONTENT_GROUPS: { id: ContentGroup; title: string; one: string; many: string }[] = [
+  { id: "tasks", title: "Tasks", one: "task", many: "tasks" },
   { id: "documents", title: "Documents", one: "document", many: "documents" },
   { id: "sheets", title: "Spreadsheets", one: "spreadsheet", many: "spreadsheets" },
   { id: "databases", title: "Databases", one: "database", many: "databases" },

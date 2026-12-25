@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
  */
 const LABELS = ["Very weak", "Weak", "Fair", "Good", "Strong"] as const;
 
-/** Password strength meter (§5.11): 4 segments 4px tall, 4px gap; 0–1 loss, 2 warning, 3–4 gain. */
+/** Password strength meter (§5.11): 4 segments 3px tall, 4px gap; 0 and 1 coral, 2 amber, 3 and 4 the accent. */
 export function StrengthMeter({ score, className, showLabel }: { score: 0 | 1 | 2 | 3 | 4 | null; className?: string; showLabel?: boolean }) {
   const on = score === null ? 0 : Math.max(1, score);
   return (

@@ -45,11 +45,27 @@ pub const MARKET_ALERT: &str = "market:alert";
 pub const UPDATE_AVAILABLE: &str = "update:available";
 /// `integrity:warning`.
 pub const INTEGRITY_WARNING: &str = "integrity:warning";
+/// `menu:command`: an item of the Mac's menu bar; the page runs the palette command `id`.
+pub const MENU_COMMAND: &str = "menu:command";
+/// `app:will-quit`: the app is about to end; the page sends its last saves and answers with `app_flushed`.
+pub const APP_WILL_QUIT: &str = "app:will-quit";
 /// `clipboard:cleared`.
 pub const CLIPBOARD_CLEARED: &str = "clipboard:cleared";
 
+/// `phone:open-backup`: a backup was opened from AirDrop or Files (a `FileGrant` for `backup_restore`). Phone only.
+pub const PHONE_OPEN_BACKUP: &str = "phone:open-backup";
+/// `phone:keyboard`: the keyboard is about to cover this much of the app, `0` when it goes away. Phone only.
+pub const PHONE_KEYBOARD: &str = "phone:keyboard";
+
 /// The label of the only window in v1.
 pub const MAIN_WINDOW: &str = "main";
+
+/// `phone:keyboard` payload.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct KeyboardPayload {
+    /// Points from the bottom of the app.
+    pub height: f64,
+}
 
 /// `vault:will-lock` / `vault:locked` payload.
 #[derive(Clone, Copy, Debug, Serialize)]

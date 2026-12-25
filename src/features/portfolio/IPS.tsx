@@ -1,22 +1,26 @@
 /**
- * Investment Policy Statement (§16.3): objectives, horizon, risk (education range), targets from the allocation,
- * rebalancing and contribution policy, "rules I follow when markets fall", review date and a signature line.
- * Saved per instance in kv `ui.portfolio`; printable.
+ * My rules (§16.3, calm plan C4; investors call it an investment policy statement): what the money is for, time and risk,
+ * the targets, how money is added, what to do when markets fall, when to read it again. A page of text whose lines are
+ * fields: no box until you point at one. Saved per instance in kv `ui.portfolio`; printable.
  */
-import { Check, Plus, Printer, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/backend";
+import { navigate } from "@/app/router";
 import type { Id, PortfolioSummary } from "@/backend/types";
+import { printView } from "@/features/shell/pageExport";
 import { Button } from "@/ui/Button";
 import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
+import { Section } from "@/ui/Section";
 import { Segmented } from "@/ui/Segmented";
 import { Textarea } from "@/ui/Textarea";
 import { dayLabel, todayIso } from "../finance/shared/format";
 import { useFlip } from "../finance/shared/hooks";
-import { disclose, Section } from "../finance/shared/ui";
-import { CLASS_ORDER } from "./data";
+import { disclose } from "../finance/shared/ui";
+import { CLASS_ORDER, usePortfolioBook } from "./data";
+import { classInline } from "./words";
 import { checklistEvent } from "../finance/shared/checklist";
 
 interface IpsDoc {
@@ -62,6 +66,7 @@ export default function IPS({ instanceId, summary: s }: { instanceId: Id; summar
   const [saved, setSaved] = useState<"idle" | "saving" | "saved">("idle");
   // adding/removing a rule: the list and the button below glide (translate FLIP), never a height animation
   const rulesRef = useFlip<HTMLDivElement>(doc?.rules.length ?? 0);
+  const page = useRef<HTMLElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const key = `ips:${instanceId}`;
   useEffect(() => {
@@ -84,111 +89,100 @@ export default function IPS({ instanceId, summary: s }: { instanceId: Id; summar
       return next;
     });
   };
+  const targetsDb = usePortfolioBook(instanceId).dbs.targets;
   if (!doc) return null;
   const targets = (s?.allocation ?? []).filter((a) => a.target > 0).sort((a, b) => CLASS_ORDER.indexOf(a.assetClass) - CLASS_ORDER.indexOf(b.assetClass));
   const stocks = targets.filter((a) => ["US equity", "Intl developed", "Emerging", "REIT"].includes(a.assetClass)).reduce((x, a) => x + a.target, 0);
+  const [lo, hi] = RISK[`${doc.horizon}|${doc.drop}`].match(/\d+/g)!.map(Number);
   return (
-    <div className="pf-ips">
-      <div className="flex flex-wrap items-center gap-2 mb-4 print:hidden">
-        <span className="text-caption text-tertiary" style={{ fontWeight: 400 }}>
-          {saved === "saving" ? "Saving…" : saved === "saved" ? "Saved on this device" : "Edits save automatically"}
-        </span>
-        <span className="flex-1" />
-        <Button size="sm" variant="secondary" icon={Printer} onClick={() => window.print()}>
-          Print or save as PDF
-        </Button>
-      </div>
-      <article className="pf-ips-paper">
-        <header className="pf-ips-head">
-          <div className="text-micro text-tertiary">Investment policy statement</div>
-          <h2 className="m-0 text-h2">My rules for investing</h2>
-          <p className="text-body text-secondary m-0">Written while calm, to be read when markets are not. Example starting points, not recommendations.</p>
-        </header>
+    <article className="pf-ips" ref={page}>
+      <header className="pf-ips-head">
+        <h2>My rules for investing</h2>
+        <p className="mo-said">Written while calm, to read when markets are not. Click any line to change it.</p>
+        <div className="pf-ips-tools print:hidden">
+          <Button size="sm" variant="link" onClick={() => printView("My rules for investing", page.current)}>
+            Print or save as PDF
+          </Button>
+          {saved !== "idle" ? <span className="mo-note">{saved === "saving" ? "Saving" : "Saved"}</span> : null}
+        </div>
+      </header>
 
-        <Section title="1 · Purpose">
-          <Textarea value={doc.purpose} onChange={(e) => update({ purpose: e.target.value })} aria-label="Purpose" />
-        </Section>
+      <Section title="What the money is for">
+        <Textarea value={doc.purpose} onChange={(e) => update({ purpose: e.target.value })} aria-label="Purpose" className="pf-line" minRows={1} />
+      </Section>
 
-        <Section title="2 · Horizon and risk" subtitle="Education: a common way to translate time and temperament into a stock range.">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <div className="text-caption text-secondary mb-1.5" style={{ fontWeight: 500 }}>When will I need most of this money?</div>
-              <Segmented block className="fh-seg-wrap" value={doc.horizon} onValueChange={(v) => update({ horizon: v })} options={[{ value: "<3", label: "< 3 years" }, { value: "3-10", label: "3–10 years" }, { value: ">10", label: "10+ years" }]} aria-label="Horizon" />
-            </div>
-            <div>
-              <div className="text-caption text-secondary mb-1.5" style={{ fontWeight: 500 }}>If my portfolio fell 30%, I would…</div>
-              <Segmented block className="fh-seg-wrap" value={doc.drop} onValueChange={(v) => update({ drop: v })} options={[{ value: "sell", label: "Sell" }, { value: "hold", label: "Hold" }, { value: "buy", label: "Buy more" }]} aria-label="Reaction to a drop" />
-            </div>
-          </div>
-          <div className="pf-ips-range">
-            Typical range for this profile: <b>{RISK[`${doc.horizon}|${doc.drop}`]}</b>. Your targets hold <b>{stocks}% in stocks</b>
-            {(() => {
-              const [lo, hi] = RISK[`${doc.horizon}|${doc.drop}`].match(/\d+/g)!.map(Number);
-              return stocks < lo || stocks > hi ? <span className="text-warning-text">: outside that range.</span> : <span className="text-gain-text">: inside it.</span>;
-            })()}
-          </div>
-        </Section>
+      <Section title="Time and risk">
+        <div className="pf-ips-ask">
+          <span>When will I need most of this money?</span>
+          <Segmented className="fh-seg-wrap" value={doc.horizon} onValueChange={(v) => update({ horizon: v })} options={[{ value: "<3", label: "Within 3 years" }, { value: "3-10", label: "3 to 10 years" }, { value: ">10", label: "Later" }]} aria-label="When will I need it" />
+        </div>
+        <div className="pf-ips-ask">
+          <span>If it all fell by 30%, I would</span>
+          <Segmented className="fh-seg-wrap" value={doc.drop} onValueChange={(v) => update({ drop: v })} options={[{ value: "sell", label: "Sell" }, { value: "hold", label: "Hold" }, { value: "buy", label: "Buy more" }]} aria-label="Reaction to a drop" />
+        </div>
+        <p className="mo-none">
+          People who answer this way often hold {lo}% to {hi}% in stocks. {targets.length ? (stocks < lo || stocks > hi ? `Your targets hold ${stocks}%, outside that range.` : `Your targets hold ${stocks}%, inside it.`) : ""}
+        </p>
+      </Section>
 
-        <Section title="3 · Target allocation" subtitle="From the Target allocation database.">
-          <div className="pf-ips-targets">
-            {targets.map((a) => (
-              <div key={a.assetClass} className="pf-ips-target">
-                <span className="tabular">{a.target}%</span>
-                <span>{a.assetClass}</span>
-              </div>
-            ))}
-          </div>
-        </Section>
+      <Section
+        title="My targets"
+        action={
+          targetsDb ? (
+            <Button size="sm" variant="link" className="print:hidden" onClick={() => navigate({ t: "db", id: targetsDb })}>
+              Edit targets
+            </Button>
+          ) : undefined
+        }
+      >
+        <p className="pf-ips-text">{targets.length ? `${targets.map((a) => `${a.target}% ${classInline(a.assetClass)}`).join(", ")}.` : "No targets yet."}</p>
+      </Section>
 
-        <Section title="4 · Rebalancing and contributions">
-          <div className="flex flex-col gap-3">
-            <Textarea value={doc.rebalance} onChange={(e) => update({ rebalance: e.target.value })} aria-label="Rebalancing policy" />
-            <Textarea value={doc.contributions} onChange={(e) => update({ contributions: e.target.value })} aria-label="Contribution plan" />
-          </div>
-        </Section>
+      <Section title="How I add money and rebalance">
+        <Textarea value={doc.rebalance} onChange={(e) => update({ rebalance: e.target.value })} aria-label="How I rebalance" className="pf-line" minRows={1} />
+        <Textarea value={doc.contributions} onChange={(e) => update({ contributions: e.target.value })} aria-label="How I add money" className="pf-line" minRows={1} />
+      </Section>
 
-        <Section title="5 · Rules I follow when markets fall">
-          <div ref={rulesRef}>
+      <Section title="What I do when markets fall">
+        <div ref={rulesRef}>
           <ol className="pf-ips-rules">
             <AnimatePresence initial={false} mode="popLayout">
               {doc.rules.map((r, i) => (
                 <m.li key={i} {...disclose}>
                   <span className="pf-ips-n">{i + 1}</span>
-                  <Input value={r} onChange={(e) => update({ rules: doc.rules.map((x, j) => (j === i ? e.target.value : x)) })} wrapperClassName="flex-1" aria-label={`Rule ${i + 1}`} />
-                  <IconButton icon={X} size="sm" label="Remove rule" onClick={() => update({ rules: doc.rules.filter((_, j) => j !== i) })} />
+                  <Input value={r} onChange={(e) => update({ rules: doc.rules.map((x, j) => (j === i ? e.target.value : x)) })} wrapperClassName="flex-1 pf-line" aria-label={`Rule ${i + 1}`} />
+                  <IconButton icon={X} size="sm" label="Remove rule" className="mo-quietkey print:hidden" onClick={() => update({ rules: doc.rules.filter((_, j) => j !== i) })} />
                 </m.li>
               ))}
             </AnimatePresence>
           </ol>
-          <Button size="sm" variant="ghost" icon={Plus} className="mt-2" onClick={() => update({ rules: [...doc.rules, ""] })}>
+          <Button size="sm" variant="link" icon={Plus} className="print:hidden" onClick={() => update({ rules: [...doc.rules, ""] })}>
             Add a rule
           </Button>
-          </div>
-        </Section>
+        </div>
+      </Section>
 
-        <Section title="6 · Review and signature">
-          <div className="pf-ips-sign">
-            <Input label="Next review" type="date" value={doc.reviewDate} onChange={(e) => update({ reviewDate: e.target.value })} helper={doc.reviewDate ? `Reminds you to revisit on ${dayLabel(doc.reviewDate, true)}` : undefined} />
-            <Input label="Signed" value={doc.signedBy} placeholder="Your name" onChange={(e) => update({ signedBy: e.target.value })} />
-            <div className="flex items-center gap-2">
-              {doc.signedOn ? (
-                <span className="inline-flex items-center gap-1.5 text-body-sm text-secondary"><Check size={14} absoluteStrokeWidth strokeWidth={1.25} /> Signed {dayLabel(doc.signedOn, true)}</span>
-              ) : (
-                <Button
-                  variant="secondary"
-                  disabled={!doc.signedBy.trim()}
-                  onClick={() => {
-                    update({ signedOn: todayIso() });
-                    checklistEvent("ips.signed");
-                  }}
-                >
-                  Sign and date
-                </Button>
-              )}
-            </div>
-          </div>
-        </Section>
-      </article>
-    </div>
+      <Section title="Reading it again">
+        <div className="pf-ips-sign">
+          <Input label="On" type="date" value={doc.reviewDate} onChange={(e) => update({ reviewDate: e.target.value })} />
+          <Input label="Signed" value={doc.signedBy} placeholder="Your name" onChange={(e) => update({ signedBy: e.target.value })} />
+          {doc.signedOn ? (
+            <span className="mo-note pf-ips-signed">Signed {dayLabel(doc.signedOn, true)}</span>
+          ) : (
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={!doc.signedBy.trim()}
+              onClick={() => {
+                update({ signedOn: todayIso() });
+                checklistEvent("ips.signed");
+              }}
+            >
+              Sign and date
+            </Button>
+          )}
+        </div>
+      </Section>
+    </article>
   );
 }

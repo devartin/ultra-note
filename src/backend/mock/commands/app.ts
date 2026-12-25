@@ -54,6 +54,14 @@ export const handlers: MockHandlers = {
   app_quit: () => {
     if (typeof window !== 'undefined') window.close();
   },
+  app_flushed: () => undefined,
+  // The browser copies by itself (stores/privacy.ts); only the desktop app needs Rust for it.
+  clipboard_copy_secret: () => {
+    throw new BackendError('UNSUPPORTED', 'Copied by the page in the browser');
+  },
+  clipboard_clear_secret: () => undefined,
+  // A browser zooms by itself (app/shortcuts.ts leaves it the keys).
+  app_set_zoom: () => undefined,
   // Rust asks GitHub through NetGuard; the browser preview has no network path of its own, so it says so.
   // Offline: the same words as Rust (`From<IntegrationError>` for `Offline`).
   app_check_update: (_req, ctx) => {

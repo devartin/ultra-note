@@ -14,19 +14,23 @@ import { Bell, BellOff, BellRing, Check, Clock, Repeat } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "@/app/router";
 import { api, listen } from "@/backend";
-import type { Id, Reminder, ReminderTargetKind } from "@/backend/types";
+import type { Id, Reminder, ReminderRepeat, ReminderTargetKind } from "@/backend/types";
 import { cn } from "@/lib/cn";
-import { formatTime, isoDay } from "@/lib/dates";
+import { formatLongDay, formatTime, isoDay } from "@/lib/dates";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
+import { useWorkspace } from "@/stores/workspace";
 import { AlertDialog } from "@/ui/AlertDialog";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/ui/Menu";
+import { Select } from "@/ui/Select";
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/ui/Menu";
 import { dayOfStart, focusCalendar } from "./focus";
+import { REPEATS, repeatFrom, repeatKeyOf, repeatLabel, type RepeatKey } from "./remindRules";
+import { remindAt, type TypedTime } from "./remindWords";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -47,6 +51,10 @@ export interface RemindTarget {
   /** When the thing happens: `YYYY-MM-DD` (all day) or an ISO time. */
   start?: string;
   allDay?: boolean;
+  /** One day of something that repeats: the reminder is for that day only. Without it, it rings before every one. */
+  once?: boolean;
+  /** An event that repeats: "Remind me" is for every time, and offers this one only. */
+  repeats?: boolean;
 }
 
 export interface Preset {
@@ -102,6 +110,17 @@ export function formatWhen(ms: number, now: Date = new Date()): string {
   return `${label} · ${clockText(d)}`;
 }
 
+/**
+ * The time beside a choice in "Remind me", short enough that the choice itself is never cut: only what the label does
+ * not say. "9:50 AM" on the day of the event, "Fri 10:00 AM" on another, "Sat, Nov 28" when the label has the time.
+ */
+export function presetWhen(p: Preset, start: string | undefined, allDay: boolean | undefined): string {
+  if (!start) return p.key === "tom" ? "" : clockText(p.at);
+  if (allDay || start.length <= 10) return p.anchored ? absoluteWhen(isoDay(p.at), true) : "";
+  if (!p.anchored) return p.key === "tom" ? "" : clockText(p.at);
+  return isoDay(p.at) === isoDay(new Date(start)) ? clockText(p.at) : `${WD[p.at.getDay()]} ${clockText(p.at)}`;
+}
+
 /** "4:00 PM" or "16:00" (Settings' clock): minutes always shown, so a time never runs into the date before it. */
 function clockText(d: Date): string {
   const h = d.getHours();
@@ -143,20 +162,21 @@ export function reminderText(t: RemindTarget, anchored = false): string {
   return `${title} · ${absoluteWhen(t.start, t.allDay)}`.slice(0, 1024);
 }
 
-/** Every reminder from a day ago on (fired ones stay until dismissed). */
-async function loadAll(): Promise<Reminder[]> {
+/** The reminders of a workspace from a day ago on (fired ones stay until dismissed), with those of shared calendars. */
+async function loadAll(workspaceId: Id | undefined): Promise<Reminder[]> {
   const now = Date.now();
-  return api.reminder.list({ from: now - BACK, to: now + AHEAD });
+  return api.reminder.list({ from: now - BACK, to: now + AHEAD, ...(workspaceId ? { workspaceId } : {}) });
 }
 
 /** The reminders, kept fresh on `reminder:due` and local changes. */
 export function useReminders(): { list: Reminder[] | null; reload: () => void } {
   const [list, setList] = useState<Reminder[] | null>(null);
+  const workspaceId = useWorkspace((s) => s.workspace?.id);
   const reload = useCallback(() => {
-    loadAll()
+    loadAll(workspaceId)
       .then(setList)
       .catch(() => setList((l) => l ?? []));
-  }, []);
+  }, [workspaceId]);
   useEffect(() => {
     reload();
     const off = listen("reminder:due", () => reload());
@@ -188,23 +208,40 @@ export function useReminders(): { list: Reminder[] | null; reload: () => void } 
  * Sets (or moves) the reminder of a target: one unfired reminder per target. `anchored` (row targets with a start):
  * the time is relative to the row's date, so Rust moves it with that date.
  */
-export async function setReminder(t: RemindTarget, at: Date, existing?: Reminder | null, anchored = false): Promise<Id> {
-  const anchor = anchored && t.kind === "row" && t.start ? t.start : undefined;
+export async function setReminder(t: RemindTarget, at: Date, existing?: Reminder | null, anchored = false, repeat?: ReminderRepeat | null): Promise<Id> {
+  const anchor = anchored && !repeat && !t.once && t.kind === "row" && t.start ? t.start : undefined;
   const res = await api.reminder.upsert({
     ...(existing ? { id: existing.id } : {}),
     fireAt: at.getTime(),
     targetKind: t.kind,
     targetId: t.id,
     ...(t.blockId ? { blockId: t.blockId } : {}),
-    text: reminderText(t, !!anchor),
+    // One that repeats never says a date: it would be wrong the second time.
+    text: reminderText(t, !!anchor || !!repeat),
     ...(anchor ? { anchor } : {}),
+    ...(repeat ? { repeat } : {}),
   });
   remindersChanged();
   return res.id;
 }
 
+/**
+ * The reminder a typed task asked for ("remind me to …", or a clock time), once the task is there. Null when it asked for
+ * none; a failure is said, and the task stays.
+ */
+export async function remindTyped(target: Pick<RemindTarget, "kind" | "id" | "blockId" | "title">, t: TypedTime): Promise<Id | null> {
+  const at = remindAt(t);
+  if (!at || !t.start) return null;
+  try {
+    return await setReminder({ ...target, start: t.hasTime ? t.start.toISOString() : isoDay(t.start), allDay: !t.hasTime }, at, null, target.kind === "row");
+  } catch (e) {
+    notify.fromError(e, "The task is added, but its reminder couldn’t be set");
+    return null;
+  }
+}
+
 /** Puts a removed reminder back under its id (Undo). */
-async function restoreReminder(r: Reminder): Promise<void> {
+export async function restoreReminder(r: Reminder): Promise<void> {
   await api.reminder.upsert({
     id: r.id,
     fireAt: r.fireAt,
@@ -213,9 +250,14 @@ async function restoreReminder(r: Reminder): Promise<void> {
     ...(r.blockId ? { blockId: r.blockId } : {}),
     text: r.text,
     ...(r.anchor ? { anchor: r.anchor } : {}),
+    ...(r.repeat ? { repeat: r.repeat } : {}),
   });
   remindersChanged();
 }
+
+/** The reminder a person set on something (never an app's own ritual): the next one to come. */
+export const reminderOf = (list: Reminder[] | null, targetId: Id): Reminder | null =>
+  (list ?? []).filter((r) => r.targetId === targetId && !r.fired && (!r.recurring || !!r.repeat)).sort((a, b) => a.fireAt - b.fireAt)[0] ?? null;
 
 export async function dismissReminder(id: Id): Promise<void> {
   await api.reminder.delete({ id });
@@ -246,27 +288,47 @@ export function openReminderTarget(r: Pick<Reminder, "targetKind" | "targetId" |
 
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 
-function PickTimeDialog({ open, onOpenChange, initialMs, onSave }: { open: boolean; onOpenChange: (o: boolean) => void; initialMs: number; onSave: (at: Date) => Promise<void> }) {
+export interface PickTimeProps {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  initialMs: number;
+  /** What it repeats by now. */
+  initialRepeat?: ReminderRepeat;
+  /** What it is for, under the title. */
+  about?: string;
+  onSave: (at: Date, repeat: ReminderRepeat | null) => Promise<void>;
+}
+
+/** A day, a time and how often. */
+export function PickTimeDialog({ open, onOpenChange, initialMs, initialRepeat, about, onSave }: PickTimeProps) {
+  const [every, setEvery] = useState<RepeatKey>("never");
   const [day, setDay] = useState(() => isoDay(new Date(initialMs)));
   const [time, setTime] = useState(() => hhmm(new Date(initialMs)));
   const [busy, setBusy] = useState(false);
   // Start from the suggested time each time it opens (not on every render, or typing would be undone).
   const startMs = useRef(initialMs);
   startMs.current = initialMs;
+  const startRepeat = useRef(initialRepeat);
+  startRepeat.current = initialRepeat;
   useEffect(() => {
     if (!open) return;
     setDay(isoDay(new Date(startMs.current)));
     setTime(hhmm(new Date(startMs.current)));
+    setEvery(repeatKeyOf(startRepeat.current));
   }, [open]);
   const at = /^\d{4}-\d{2}-\d{2}$/.test(day) && /^\d{2}:\d{2}$/.test(time) ? new Date(`${day}T${time}:00`) : null;
   const past = !!at && at.getTime() <= Date.now();
+  const running = useRef(false);
   const save = async () => {
-    if (!at || past) return;
+    if (!at || past || running.current) return;
+    running.current = true;
     setBusy(true);
     try {
-      await onSave(at);
+      const rule = repeatFrom(every, at, settingsZone());
+      await onSave(rule?.at ?? at, rule?.repeat ?? null);
       onOpenChange(false);
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -275,14 +337,14 @@ function PickTimeDialog({ open, onOpenChange, initialMs, onSave }: { open: boole
       open={open}
       onOpenChange={onOpenChange}
       title="Remind me"
-      description="Ultranote reminds you with a notification while it’s open."
+      description={about ?? "Ultranote reminds you with a notification while it’s open."}
       size="sm"
       footer={
         <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!at || past} loading={busy} onClick={save}>
+          <Button variant="primary" disabled={!at || past} loading={busy} onClick={save} kbd="↵">
             Set reminder
           </Button>
         </>
@@ -297,9 +359,33 @@ function PickTimeDialog({ open, onOpenChange, initialMs, onSave }: { open: boole
       >
         <Input label="Day" type="date" value={day} onChange={(e) => setDay(e.currentTarget.value)} />
         <Input label="Time" type="time" value={time} onChange={(e) => setTime(e.currentTarget.value)} error={past ? "That time has passed" : undefined} />
+        <div className="col-span-2">
+          <Select label="Repeat" value={every} onValueChange={setEvery} options={REPEATS} />
+        </div>
+        {/* Two fields and the button in the footer: without this, Enter does nothing. */}
+        <button type="submit" hidden />
       </form>
     </Dialog>
   );
+}
+
+/** The time zone of Settings, when it is not this computer's. */
+export function settingsZone(): string | undefined {
+  const zone = useSettings.getState().vault?.timezone;
+  return zone && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? zone : undefined;
+}
+
+/** What a reminder just set will do, in one sentence. `every`: it rings before every time of an event that repeats. */
+export function reminderSentence(at: Date, o: { repeat?: ReminderRepeat | null; every?: boolean } = {}, now: Date = new Date()): string {
+  const day = isoDay(at);
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const on = day === isoDay(now) ? "today" : day === isoDay(tomorrow) ? "tomorrow" : `on ${formatLongDay(day, { year: day.slice(0, 4) !== isoDay(now).slice(0, 4) })}`;
+  const when = o.every ? "before every one" : `${o.repeat ? `${repeatLabel(o.repeat).toLowerCase()}, first ` : ""}${on} at ${clockText(at)}`;
+  return `You will be reminded ${when}, if Ultranote is open.`;
+}
+export function saidReminder(at: Date, repeat?: ReminderRepeat | null, every = false): void {
+  notify.success("Reminder set", { description: reminderSentence(at, { repeat, every }) });
 }
 
 /**
@@ -307,43 +393,48 @@ function PickTimeDialog({ open, onOpenChange, initialMs, onSave }: { open: boole
  * `existing` comes from `useReminders` (pass the list so several buttons share one load).
  */
 export function RemindMe({ target, reminders, size = "sm", className }: { target: RemindTarget; reminders: Reminder[] | null; size?: "xs" | "sm"; className?: string }) {
-  // A life app's repeating reminder on the same row is not this one: "Remind me" never edits a ritual.
-  const existing = useMemo(
-    () => (reminders ?? []).filter((r) => r.targetId === target.id && !r.fired && !r.recurring).sort((a, b) => a.fireAt - b.fireAt)[0] ?? null,
-    [reminders, target.id],
-  );
+  const existing = useMemo(() => reminderOf(reminders, target.id), [reminders, target.id]);
   const [pick, setPick] = useState(false);
   const presets = useMemo(() => reminderPresets(target.start, target.allDay), [target.start, target.allDay]);
-  const set = async (at: Date, anchored: boolean) => {
+  /** An event that repeats: the reminder is for every time, unless this one only is ticked (or was). */
+  const [only, setOnly] = useState<boolean | null>(null);
+  const once = !!target.once || (!!target.repeats && (only ?? (!!existing && !existing.anchor && !existing.repeat)));
+  const set = async (at: Date, anchored: boolean, repeat?: ReminderRepeat | null) => {
     try {
-      await setReminder(target, at, existing, anchored);
-      notify.success("Reminder set", {
-        description: `${formatWhen(at.getTime())} · ${anchored ? "moves with it · " : ""}while Ultranote is open`,
-      });
+      await setReminder({ ...target, once }, at, existing, anchored, repeat);
+      saidReminder(at, repeat, anchored && !once && !!target.repeats && !repeat);
     } catch (e) {
       notify.fromError(e, "Couldn’t set the reminder");
     }
   };
   // A picked time on something with a date of its own follows that date too.
-  const pickAnchored = target.kind === "row" && !!target.start;
+  const pickAnchored = target.kind === "row" && !!target.start && !once;
   return (
     <>
       <Menu>
         <MenuTrigger asChild>
           <Button size={size} variant={existing ? "soft" : "secondary"} icon={existing ? BellRing : Bell} className={cn("tabular", className)} data-remind-me="">
-            {existing ? formatWhen(existing.fireAt) : "Remind me"}
+            {existing ? `${formatWhen(existing.fireAt)}${existing.repeat ? `, ${repeatLabel(existing.repeat).toLowerCase()}` : target.repeats && existing.anchor ? ", every time" : ""}` : "Remind me"}
           </Button>
         </MenuTrigger>
-        <MenuContent align="start" width={240}>
-          <MenuLabel>{existing ? "Move the reminder" : "Remind me"}</MenuLabel>
+        <MenuContent align="start" width={300}>
+          <MenuLabel>{existing ? "Move the reminder" : target.repeats ? (once ? "Remind me of this one" : "Remind me every time") : "Remind me"}</MenuLabel>
           {presets.map((p) => (
-            <MenuItem key={p.key} icon={Clock} trailing={<span className="tabular text-tertiary">{formatWhen(p.at.getTime())}</span>} onSelect={() => void set(p.at, p.anchored)}>
+            <MenuItem key={p.key} icon={Clock} trailing={<span className="tabular text-tertiary">{presetWhen(p, target.start, target.allDay)}</span>} onSelect={() => void set(p.at, p.anchored)}>
               {p.label}
             </MenuItem>
           ))}
           <MenuItem icon={Bell} onSelect={() => setPick(true)}>
             Pick a day and time…
           </MenuItem>
+          {target.repeats ? (
+            <>
+              <MenuSeparator />
+              <MenuCheckboxItem checked={once} onCheckedChange={setOnly}>
+                This one only
+              </MenuCheckboxItem>
+            </>
+          ) : null}
           {existing ? (
             <>
               <MenuSeparator />
@@ -358,14 +449,14 @@ export function RemindMe({ target, reminders, size = "sm", className }: { target
           ) : null}
         </MenuContent>
       </Menu>
-      <PickTimeDialog open={pick} onOpenChange={setPick} initialMs={existing ? existing.fireAt : (presets[0]?.at.getTime() ?? Date.now() + 60 * MIN)} onSave={(at) => set(at, pickAnchored)} />
+      <PickTimeDialog open={pick} onOpenChange={setPick} initialMs={existing ? existing.fireAt : (presets[0]?.at.getTime() ?? Date.now() + 60 * MIN)} initialRepeat={existing?.repeat} onSave={(at, repeat) => set(at, pickAnchored, repeat)} />
     </>
   );
 }
 
 // ───────────────────────────────────────────────────────────────────────────── list
 
-function SnoozeMenu({ r }: { r: Reminder }) {
+export function SnoozeMenu({ r }: { r: Reminder }) {
   const snooze = (m: 5 | 15 | 60 | 1440, label: string) =>
     void snoozeReminder(r.id, m)
       .then(() => notify.info(`Snoozed for ${label}`))
@@ -390,10 +481,12 @@ function SnoozeMenu({ r }: { r: Reminder }) {
 export function ReminderList({ reminders, limit = 6, className }: { reminders: Reminder[] | null; limit?: number; className?: string }) {
   // Removing a repeating reminder ends the series: that asks first.
   const [stopping, setStopping] = useState<Reminder | null>(null);
+  const [all, setAll] = useState(false);
   const now = Date.now();
   const due = (reminders ?? []).filter((r) => r.fired || r.fireAt <= now).sort((a, b) => b.fireAt - a.fireAt);
   const next = (reminders ?? []).filter((r) => !r.fired && r.fireAt > now).sort((a, b) => a.fireAt - b.fireAt);
   if (!reminders) return null;
+  const most = all ? Number.POSITIVE_INFINITY : limit;
   const remove = (r: Reminder, isDue: boolean) =>
     void removeReminder(r, isDue ? "Reminder dismissed" : "Reminder removed").catch((e) => notify.fromError(e, "Couldn’t remove the reminder"));
   const row = (r: Reminder, isDue: boolean) => (
@@ -407,7 +500,7 @@ export function ReminderList({ reminders, limit = 6, className }: { reminders: R
       </button>
       <span className="cal-rem-actions">
         {isDue ? <SnoozeMenu r={r} /> : null}
-        {r.recurring ? (
+        {r.recurring && !r.repeat ? (
           !isDue ? <IconButton icon={BellOff} label="Turn off this repeating reminder" size="xs" onClick={() => setStopping(r)} /> : null
         ) : (
           <IconButton icon={isDue ? Check : BellOff} label={isDue ? "Dismiss" : "Remove reminder"} size="xs" onClick={() => remove(r, isDue)} />
@@ -419,14 +512,18 @@ export function ReminderList({ reminders, limit = 6, className }: { reminders: R
     <div className={cn("cal-rems", className)}>
       <span className="cal-rail-label">Reminders</span>
       {!due.length && !next.length ? (
-        <p className="text-caption text-tertiary">No reminders. Open an event or task and choose Remind me.</p>
+        <p className="text-caption text-tertiary">Open an event or a task and choose Remind me.</p>
       ) : (
         <ul className="flex flex-col gap-0.5">
-          {due.slice(0, limit).map((r) => row(r, true))}
-          {next.slice(0, Math.max(0, limit - due.length)).map((r) => row(r, false))}
+          {due.slice(0, most).map((r) => row(r, true))}
+          {next.slice(0, Math.max(0, most - due.length)).map((r) => row(r, false))}
         </ul>
       )}
-      {next.length + due.length > limit ? <p className="text-caption text-tertiary">{`${next.length + due.length - limit} more`}</p> : null}
+      {next.length + due.length > limit ? (
+        <Button size="xs" variant="ghost" className="self-start" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `${next.length + due.length - limit} more`}
+        </Button>
+      ) : null}
       <AlertDialog
         open={!!stopping}
         onOpenChange={(o) => !o && setStopping(null)}
@@ -443,7 +540,9 @@ export function ReminderList({ reminders, limit = 6, className }: { reminders: R
           const r = stopping;
           if (!r) return;
           try {
-            await removeReminder(r, "Repeating reminder turned off");
+            // No Undo: it would bring back a single reminder, not the series (the question above is the way back).
+            await dismissReminder(r.id);
+            notify.info("Repeating reminder turned off");
           } catch (e) {
             notify.fromError(e, "Couldn’t turn it off");
           }
@@ -463,7 +562,8 @@ export function showReminder(e: { id: Id; text: string }): void {
     notify.dismiss(`reminder:${e.id}`);
     try {
       const now = Date.now();
-      const list = await api.reminder.list({ from: now - 2 * DAY, to: now + DAY });
+      // One that repeats has gone on to its next time already: next week, or next month.
+      const list = await api.reminder.list({ from: now - 2 * DAY, to: now + AHEAD });
       const r = list.find((x) => x.id === e.id);
       if (r) openReminderTarget(r);
     } catch (err) {

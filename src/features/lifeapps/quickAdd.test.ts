@@ -68,7 +68,8 @@ describe("readFrom", () => {
 });
 
 describe("habitColumns (Rust's streak columns)", () => {
-  // The reviewer's parity scenario (today 2026-12-01, never-miss-twice) with the desktop app's figures.
+  // The reviewer's parity scenario (today 2026-12-01, never-miss-twice) with the desktop app's figures. In the rate a
+  // partly done day is half a day, and an unchecked today is not a miss yet.
   const today = "2026-12-01";
   const day = (n: number) => {
     const d = new Date(`${today}T12:00:00Z`);
@@ -78,11 +79,11 @@ describe("habitColumns (Rust's streak columns)", () => {
   const log = (done: number[], extra: [number, string][] = []) => [...done.map((n) => ({ date: day(n), status: "done" })), ...extra.map(([n, status]) => ({ date: day(n), status }))];
   test("daily: misses, a skip and a partial", () => {
     const c = habitColumns({ schedule: "daily", perWeek: 3, everyN: null, started: day(-20) }, log([-1, -2, -3, -5, -6, -7, -9, -12, -13], [[-8, "skipped"], [-4, "partial"]]), today, "never_miss_twice");
-    expect([c.current, c.best, Math.round(c.rate30 * 1000) / 1000]).toEqual([8, 8, 0.476]);
+    expect([c.current, c.best, Math.round(c.rate30 * 1000) / 1000]).toEqual([8, 8, 0.475]);
   });
   test("weekly target: weeks, not check-ins", () => {
     const c = habitColumns({ schedule: "x_per_week", perWeek: 3, everyN: null, started: day(-30) }, log([-1, -3, -6, -8, -9, -10, -15, -22, -23, -24]), today, "never_miss_twice");
-    expect([c.current, c.best, Math.round(c.rate30 * 1000) / 1000]).toEqual([2, 2, 0.778]);
+    expect([c.current, c.best, Math.round(c.rate30 * 1000) / 1000]).toEqual([2, 2, 0.805]);
   });
   test("weekdays", () => {
     const c = habitColumns({ schedule: "weekdays", perWeek: 3, everyN: null, started: day(-14) }, log([0, -1, -2, -3, -4, -5, -6, -7]), today, "never_miss_twice");
@@ -90,7 +91,7 @@ describe("habitColumns (Rust's streak columns)", () => {
   });
   test("a log older than the start date", () => {
     const c = habitColumns({ schedule: "daily", perWeek: 3, everyN: null, started: day(-2) }, log([-40, -39, -38, -1]), today, "never_miss_twice");
-    expect([c.current, c.best, Math.round(c.rate30 * 1000) / 1000]).toEqual([1, 3, 0.033]);
+    expect([c.current, c.best, Math.round(c.rate30 * 1000) / 1000]).toEqual([1, 3, 0.034]);
   });
   test("strict grace and skip days", () => {
     const l = log([-4, -3, -1], [[-2, "frozen"]]);

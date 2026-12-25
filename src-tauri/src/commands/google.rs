@@ -20,8 +20,8 @@ use emp_integrations::google::calendar::{GcalCalendar, GcalEvent, list_calendars
 use emp_integrations::google::sheets::{ExportCell, ExportSheet};
 use emp_integrations::oauth::{ClientCredentials, ConnectOptions, GoogleFeature, GoogleOAuth};
 use emp_integrations::{IntegrationError, SecretString};
-use emp_store::Store;
 use emp_store::model::{PageCreate, PageKind, PageMeta, SecretKind};
+use emp_store::{Store, chrono_tz};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -596,7 +596,10 @@ pub async fn google_connect(
                     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                         return Err(IntegrationError::Cancelled);
                     }
-                    let opened = opener.opener().open_url(url.as_str(), None::<&str>).is_ok();
+                    // On a phone the page opens in a Safari sheet over the app: switching to Safari itself would
+                    // freeze Ultranote, and with it the loopback listener that waits for Google's answer.
+                    let browser = cfg!(mobile).then_some("inAppBrowser");
+                    let opened = opener.opener().open_url(url.as_str(), browser).is_ok();
                     ctx.report(0, 2, Some(&connect_label(opened, url.as_str())));
                     Ok(())
                 });
@@ -1285,36 +1288,123 @@ pub struct EventsReq {
     to: String,
     #[serde(default)]
     sources: Option<Vec<Source>>,
+    /// What else to show (1.0): the Calendar asks for all of it, Home's day only for what is still open.
+    #[serde(default)]
+    include: Option<Vec<Include>>,
 }
 
-fn parse_bound(field: &str, s: &str, end: bool) -> ApiResult<DateTime<Utc>> {
-    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        let t = if end {
-            d.and_hms_opt(23, 59, 59)
-        } else {
-            d.and_hms_opt(0, 0, 0)
-        };
-        return t
-            .map(|t| t.and_utc())
-            .ok_or_else(|| ApiError::invalid(field, "invalid date"));
+/// What `calendar_events` leaves out unless it is asked for.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Include {
+    /// Finished tasks, with `done: true`.
+    Done,
+    /// The later days of tasks that repeat, with `recurring: true`.
+    Repeats,
+    /// The due days of Money's bills, income and transfers.
+    Bills,
+}
+
+/// The days a calendar asks for, in the workspace's time zone: the same days Home and the Calendar page show. An
+/// all-day event belongs to the days it names, wherever the person is; an event with a time belongs to the days it
+/// touches on the person's own clock (9 PM in New York is still today, though it is tomorrow in UTC).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventRange {
+    /// First day.
+    pub from: NaiveDate,
+    /// Last day.
+    pub to: NaiveDate,
+    /// The moment the range starts.
+    pub start: DateTime<Utc>,
+    /// The moment after it.
+    pub end: DateTime<Utc>,
+}
+
+/// The start of a local day (an hour later where the clocks skip midnight).
+fn local_midnight(day: NaiveDate, tz: chrono_tz::Tz) -> DateTime<Utc> {
+    use chrono::TimeZone as _;
+    let at = day.and_time(chrono::NaiveTime::MIN);
+    tz.from_local_datetime(&at)
+        .earliest()
+        .or_else(|| {
+            tz.from_local_datetime(&(at + chrono::Duration::hours(1)))
+                .earliest()
+        })
+        .map_or_else(|| at.and_utc(), |t| t.with_timezone(&Utc))
+}
+
+impl EventRange {
+    /// Whole days `from` to `to` in `tz`.
+    #[must_use]
+    pub fn days(from: NaiveDate, to: NaiveDate, tz: chrono_tz::Tz) -> Self {
+        Self {
+            from,
+            to,
+            start: local_midnight(from, tz),
+            end: local_midnight(to.succ_opt().unwrap_or(to), tz),
+        }
     }
-    DateTime::parse_from_rfc3339(s)
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|_| ApiError::invalid(field, "must be a date or RFC 3339 time"))
+
+    /// The range of a request: dates are local days (`to` included), RFC 3339 times are moments.
+    fn parse(from: &str, to: &str, tz: chrono_tz::Tz) -> ApiResult<Self> {
+        let bound = |field: &str, s: &str| -> ApiResult<(NaiveDate, Option<DateTime<Utc>>)> {
+            if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                return Ok((d, None));
+            }
+            DateTime::parse_from_rfc3339(s)
+                .map(|t| {
+                    (
+                        t.with_timezone(&tz).date_naive(),
+                        Some(t.with_timezone(&Utc)),
+                    )
+                })
+                .map_err(|_| ApiError::invalid(field, "must be a date or RFC 3339 time"))
+        };
+        let (from, at) = bound("from", from)?;
+        let (to, until) = bound("to", to)?;
+        let mut range = Self::days(from, to, tz);
+        range.start = at.unwrap_or(range.start);
+        range.end = until.unwrap_or(range.end);
+        if to < from || range.end < range.start || (range.end - range.start).num_days() > 401 {
+            return Err(ApiError::invalid("to", "ranges are limited to 400 days"));
+        }
+        Ok(range)
+    }
+
+    /// Whether an event (`end` inclusive when all-day) falls in the range.
+    #[must_use]
+    pub fn covers(&self, start: &str, end: &str, all_day: bool) -> bool {
+        if all_day {
+            let day = |s: &str| NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok();
+            let Some(s) = day(start) else { return false };
+            let e = day(end).unwrap_or(s).max(s);
+            return s <= self.to && e >= self.from;
+        }
+        let at = |s: &str| {
+            DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|t| t.with_timezone(&Utc))
+        };
+        let Some(s) = at(start) else { return false };
+        // An event that ends at midnight is not on the next day; one without a length is on its own.
+        match at(end).filter(|e| *e > s) {
+            Some(e) => s < self.end && e > self.start,
+            None => s < self.end && s >= self.start,
+        }
+    }
 }
 
-fn event_bounds(start: &str, end: &str) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let s = parse_bound("start", start, false).ok()?;
-    let e = parse_bound("end", end, true).ok().unwrap_or(s);
-    Some((s, e))
+/// The time zone calendars are shown in (Settings; UTC when it is unknown).
+fn calendar_zone(store: &Store) -> ApiResult<chrono_tz::Tz> {
+    Ok(store
+        .vault_settings()?
+        .timezone
+        .parse()
+        .unwrap_or(chrono_tz::Tz::UTC))
 }
 
-/// Google events of every account overlapping `[from, to]` from the cache.
-pub fn google_events(
-    store: &Store,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-) -> ApiResult<Vec<CalendarEventDto>> {
+/// Google events of every account in `range`, from the cache.
+pub fn google_events(store: &Store, range: &EventRange) -> ApiResult<Vec<CalendarEventDto>> {
     let mut out = Vec::new();
     for (id, _) in accounts(store)? {
         let cfg = settings(store, &id)?;
@@ -1335,10 +1425,7 @@ pub fn google_events(
                 } else {
                     d.end
                 };
-                let Some((s, en)) = event_bounds(&d.start, &end) else {
-                    continue;
-                };
-                if en < from || s > to {
+                if !range.covers(&d.start, &end, d.all_day) {
                     continue;
                 }
                 out.push(CalendarEventDto {
@@ -1354,9 +1441,23 @@ pub fn google_events(
                     description: d.description,
                     color: d.color,
                     recurring: d.recurring,
+                    done: false,
+                    series: None,
+                    amount: None,
                     link: None,
                 });
             }
+        }
+    }
+    Ok(out)
+}
+
+/// Names of every known Google calendar, by its id.
+pub(super) fn calendar_names(store: &Store) -> ApiResult<HashMap<String, String>> {
+    let mut out = HashMap::new();
+    for (id, _) in accounts(store)? {
+        for c in cached_calendars(store, &id)? {
+            out.insert(c.id, c.summary);
         }
     }
     Ok(out)
@@ -1429,17 +1530,182 @@ fn row_text(row: &emp_store::dbmodel::RowDto, prop: Option<&str>) -> Option<Stri
     }
 }
 
-/// Dated database rows overlapping `[from, to]` (≤ 400 days): tasks (scheduled blocks, else due dates; done tasks
-/// are left out) and tax deadlines by role, plus every row of a person's own database that has a calendar view (the
-/// Calendar's "Events" database among them), with its location and notes. Each row is one event (id = row id).
-pub fn db_events(
+/// `v` as many days later, at the same time of day.
+fn days_later(
+    v: &emp_store::dbmodel::DateValue,
+    days: i64,
+    tz: chrono_tz::Tz,
+) -> Option<(String, String)> {
+    use chrono::TimeZone as _;
+    let by = chrono::Duration::days(days);
+    let at = |s: &str| -> Option<String> {
+        if !v.time {
+            let d = NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()?;
+            return Some(d.checked_add_signed(by)?.to_string());
+        }
+        let local = DateTime::parse_from_rfc3339(s)
+            .ok()?
+            .with_timezone(&tz)
+            .naive_local()
+            .checked_add_signed(by)?;
+        let t = tz.from_local_datetime(&local).earliest().or_else(|| {
+            tz.from_local_datetime(&(local + chrono::Duration::hours(1)))
+                .earliest()
+        })?;
+        Some(
+            t.with_timezone(&Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )
+    };
+    let start = at(&v.start)?;
+    let end = v.end.as_deref().map_or_else(|| Some(start.clone()), at)?;
+    Some((start, end))
+}
+
+/// The day a date value falls on in `tz`.
+fn local_day(v: &emp_store::dbmodel::DateValue, tz: chrono_tz::Tz) -> Option<NaiveDate> {
+    if v.time {
+        return Some(
+            DateTime::parse_from_rfc3339(&v.start)
+                .ok()?
+                .with_timezone(&tz)
+                .date_naive(),
+        );
+    }
+    NaiveDate::parse_from_str(v.start.get(..10)?, "%Y-%m-%d").ok()
+}
+
+/// The later days of a task that repeats, inside `range`: each is what completing the one before it will make. A task
+/// that repeats after it is finished has none (nobody knows when that will be).
+fn task_repeats(
+    rv: &emp_store::dbmodel::RecurrenceValue,
+    due: Option<&emp_store::dbmodel::DateValue>,
+    shown: &emp_store::dbmodel::DateValue,
+    range: &EventRange,
+    tz: chrono_tz::Tz,
+) -> Vec<(NaiveDate, String, String)> {
+    let Some(base) = local_day(due.unwrap_or(shown), tz) else {
+        return Vec::new();
+    };
+    if rv.mode != emp_store::dbmodel::RecurrenceMode::Schedule {
+        return Vec::new();
+    }
+    let Ok(rule) =
+        emp_store::life::recurrence::Rule::parse(&rv.rrule, &rv.dtstart, rv.tz.as_deref())
+    else {
+        return Vec::new();
+    };
+    // The shown date may be days before or after the due one (a plan): look a little wider, then keep what fits.
+    let from = base
+        .succ_opt()
+        .unwrap_or(base)
+        .max(range.from - chrono::Duration::days(31));
+    let to = range.to + chrono::Duration::days(31);
+    if to < from {
+        return Vec::new();
+    }
+    let last = to.and_hms_opt(23, 59, 59).unwrap_or_default();
+    rule.between(from.and_time(chrono::NaiveTime::MIN), last)
+        .into_iter()
+        .filter_map(|d| {
+            let (start, end) = days_later(shown, (d.date() - base).num_days(), tz)?;
+            range
+                .covers(&start, &end, !shown.time)
+                .then(|| (d.date(), start, end))
+        })
+        .collect()
+}
+
+/// Money's bills in `range`: every due day of each row with a schedule. Income and transfers are a calendar of their
+/// own (`<database>#income`), so that either can be hidden.
+fn bill_events(
     store: &Store,
-    from: NaiveDate,
-    to: NaiveDate,
+    schema: &emp_store::dbmodel::DbSchema,
+    range: &EventRange,
+    out: &mut Vec<CalendarEventDto>,
+) {
+    use emp_store::dbmodel::CellValue;
+    let db = &schema.database.id;
+    let col = |role: &str| role_prop(schema, role).map(|p| p.id.clone());
+    let (Some(schedule), amount, kind) = (col("rec.schedule"), col("rec.amount"), col("rec.kind"))
+    else {
+        return;
+    };
+    for r in super::db::all_rows(store, db, None).unwrap_or_default() {
+        let Some(CellValue::Recurrence { v: Some(rv) }) = r.values.get(&schedule) else {
+            continue;
+        };
+        let days = super::finance::due_days(rv, range.from, range.to).unwrap_or_default();
+        if days.is_empty() {
+            continue;
+        }
+        let kind = match kind.as_ref().and_then(|k| r.values.get(k)) {
+            Some(CellValue::Select { v: Some(o) } | CellValue::Status { v: Some(o) }) => o.as_str(),
+            _ => "",
+        };
+        let other = matches!(kind, "income" | "transfer" | "savings");
+        let title = super::finance::text(r.values.get(&schema.database.primary_prop_id));
+        let amount = match amount.as_ref().and_then(|a| r.values.get(a)) {
+            Some(CellValue::Money { v: Some(v), cur }) => {
+                Some(json!({ "amount": v.trim_start_matches('-'), "currency": cur }))
+            }
+            _ => None,
+        };
+        for day in days {
+            if out.len() >= MAX_EVENTS {
+                return;
+            }
+            out.push(CalendarEventDto {
+                id: format!("{}@{day}", r.id),
+                source: "db".into(),
+                calendar_id: if other {
+                    format!("{db}#income")
+                } else {
+                    db.clone()
+                },
+                title: if title.trim().is_empty() {
+                    "Untitled".into()
+                } else {
+                    title.clone()
+                },
+                start: day.to_string(),
+                end: day.to_string(),
+                all_day: true,
+                tz: None,
+                location: None,
+                description: None,
+                color: "purple".into(),
+                recurring: true,
+                done: false,
+                series: None,
+                amount: amount.clone(),
+                link: Some(json!({ "t": "row", "id": r.id })),
+            });
+        }
+    }
+}
+
+/// What is open: [`db_events_with`] without anything extra (Home's day, the phone's widgets).
+pub fn db_events(store: &Store, range: &EventRange) -> ApiResult<Vec<CalendarEventDto>> {
+    db_events_with(store, range, &[])
+}
+
+/// Dated database rows in `range` (≤ 400 days): tasks (scheduled blocks, else due dates; done tasks
+/// are left out unless `include` asks for them) and tax deadlines by role, plus every row of a person's own database that has a calendar view (the
+/// Calendar's "Events" database among them), with its location and notes. Each row is one event (id = row id).
+pub fn db_events_with(
+    store: &Store,
+    range: &EventRange,
+    include: &[Include],
 ) -> ApiResult<Vec<CalendarEventDto>> {
     use emp_store::dbmodel::{CellValue, PropType};
+    let (with_done, repeats) = (
+        include.contains(&Include::Done),
+        include.contains(&Include::Repeats),
+    );
+    let tz = calendar_zone(store)?;
     let mut out = Vec::new();
-    let (f, t) = (from.to_string(), to.to_string());
+    let (f, t) = (range.from.to_string(), range.to.to_string());
     for ws in store.workspace_list()? {
         for meta in store.db_list(&ws.id)? {
             let Ok(schema) = store.db_get_schema(&meta.id) else {
@@ -1456,6 +1722,9 @@ pub fn db_events(
                 .collect();
             if sources.is_empty() {
                 if schema.database.app_instance_id.is_some() {
+                    if include.contains(&Include::Bills) {
+                        bill_events(store, &schema, range, &mut out);
+                    }
                     continue;
                 }
                 let Some(prop) = cal_view
@@ -1482,6 +1751,130 @@ pub fn db_events(
                 .find(|s| s.1 == DbSource::Scheduled)
                 .map(|s| s.0.clone());
             let props = super::ics::EventProps::of(&schema);
+            let is_done = |r: &emp_store::dbmodel::RowDto| {
+                status.as_ref().is_some_and(|p| {
+                    matches!(r.values.get(p), Some(CellValue::Status { v: Some(o) } | CellValue::Select { v: Some(o) }) if done_ids.contains(o))
+                }) || done_flag
+                    .as_ref()
+                    .is_some_and(|p| matches!(r.values.get(p), Some(CellValue::Check { v: true })))
+            };
+            let rule = role_prop(&schema, "task.recurrence")
+                .filter(|_| repeats)
+                .map(|p| p.id.clone());
+            if let Some(rule) = rule {
+                let due = role_prop(&schema, "task.due").map(|p| p.id.clone());
+                let date = |r: &emp_store::dbmodel::RowDto, p: Option<&String>| match p
+                    .and_then(|p| r.values.get(p))
+                {
+                    Some(CellValue::Date { v }) => v.clone(),
+                    _ => None,
+                };
+                for r in super::db::all_rows(store, &meta.id, None).unwrap_or_default() {
+                    let Some(CellValue::Recurrence { v: Some(rv) }) = r.values.get(&rule) else {
+                        continue;
+                    };
+                    if is_done(&r) {
+                        continue;
+                    }
+                    let due = date(&r, due.as_ref());
+                    let Some(shown) = date(&r, scheduled.as_ref()).or_else(|| due.clone()) else {
+                        continue;
+                    };
+                    let title =
+                        super::finance::text(r.values.get(&schema.database.primary_prop_id));
+                    for (day, start, end) in task_repeats(rv, due.as_ref(), &shown, range, tz) {
+                        if out.len() >= MAX_EVENTS {
+                            return Ok(out);
+                        }
+                        out.push(CalendarEventDto {
+                            id: format!("{}@{day}", r.id),
+                            source: "db".into(),
+                            calendar_id: meta.id.clone(),
+                            title: if title.trim().is_empty() {
+                                "Untitled".into()
+                            } else {
+                                title.clone()
+                            },
+                            start,
+                            end,
+                            all_day: !shown.time,
+                            tz: shown.tz.clone(),
+                            location: None,
+                            description: None,
+                            color: "blue".into(),
+                            recurring: true,
+                            done: false,
+                            series: None,
+                            amount: None,
+                            link: Some(json!({ "t": "row", "id": r.id })),
+                        });
+                    }
+                }
+            }
+            // Repeating events of the person's own: one row each, drawn on every day of its rule.
+            if let Some((prop, _, color)) = sources
+                .iter()
+                .find(|s| s.1 == DbSource::Event && props.repeat.is_some())
+            {
+                for r in super::db::all_rows(store, &meta.id, None).unwrap_or_default() {
+                    let (Some(series), Some(CellValue::Date { v: Some(d) })) =
+                        (super::ics::Series::of(&r, props), r.values.get(prop))
+                    else {
+                        continue;
+                    };
+                    let Some(base) = local_day(d, tz) else {
+                        continue;
+                    };
+                    // An event of several days may have started before the first day asked for.
+                    let end = emp_store::dbmodel::DateValue {
+                        start: d.end.clone().unwrap_or_else(|| d.start.clone()),
+                        ..d.clone()
+                    };
+                    let length = local_day(&end, tz)
+                        .map_or(0, |e| (e - base).num_days())
+                        .max(0);
+                    let from = range.from - chrono::Duration::days(length + 1);
+                    let title =
+                        super::finance::text(r.values.get(&schema.database.primary_prop_id));
+                    for day in series.days(base, from, range.to + chrono::Duration::days(1)) {
+                        let Some((start, end)) = days_later(d, (day - base).num_days(), tz) else {
+                            continue;
+                        };
+                        if !range.covers(&start, &end, !d.time) {
+                            continue;
+                        }
+                        if out.len() >= MAX_EVENTS {
+                            return Ok(out);
+                        }
+                        out.push(CalendarEventDto {
+                            id: if day == base {
+                                r.id.clone()
+                            } else {
+                                format!("{}@{day}", r.id)
+                            },
+                            source: "db".into(),
+                            calendar_id: meta.id.clone(),
+                            title: if title.trim().is_empty() {
+                                "Untitled".into()
+                            } else {
+                                title.clone()
+                            },
+                            start,
+                            end,
+                            all_day: !d.time,
+                            tz: d.tz.clone(),
+                            location: row_text(&r, props.location),
+                            description: row_text(&r, props.notes),
+                            color: (*color).into(),
+                            recurring: true,
+                            done: false,
+                            series: Some(json!({ "rrule": series.rrule, "start": d.start })),
+                            amount: None,
+                            link: Some(json!({ "t": "row", "id": r.id })),
+                        });
+                    }
+                }
+            }
             let mut all: Option<Vec<emp_store::dbmodel::RowDto>> = None;
             for (prop, kind, color) in &sources {
                 let rows = match &base {
@@ -1503,17 +1896,13 @@ pub fn db_events(
                         continue;
                     };
                     let end = d.end.clone().unwrap_or_else(|| d.start.clone());
-                    if end.get(..10).unwrap_or(&end) < f.as_str()
-                        || d.start.get(..10).unwrap_or(&d.start) > t.as_str()
+                    if !range.covers(&d.start, &end, !d.time)
+                        || (*kind == DbSource::Event && super::ics::Series::of(&r, props).is_some())
                     {
                         continue;
                     }
-                    let done = status.as_ref().is_some_and(|p| {
-                        matches!(r.values.get(p), Some(CellValue::Status { v: Some(o) } | CellValue::Select { v: Some(o) }) if done_ids.contains(o))
-                    }) || done_flag
-                        .as_ref()
-                        .is_some_and(|p| matches!(r.values.get(p), Some(CellValue::Check { v: true })));
-                    if done {
+                    let done = is_done(&r);
+                    if done && !with_done {
                         continue;
                     }
                     if *kind == DbSource::Due && scheduled.as_ref().is_some_and(|s| has_date(&r, s))
@@ -1546,6 +1935,9 @@ pub fn db_events(
                         description,
                         color: (*color).into(),
                         recurring: false,
+                        done,
+                        series: None,
+                        amount: None,
                         link: Some(json!({ "t": "row", "id": r.id })),
                     });
                     if out.len() >= MAX_EVENTS {
@@ -1558,35 +1950,43 @@ pub fn db_events(
     Ok(out)
 }
 
-/// `calendar_events({ from, to, sources? }) → CalendarEvent[]` from local caches only (works offline).
+/// `calendar_events({ from, to, sources?, include? }) → CalendarEvent[]` from local caches only (works offline).
 #[tauri::command]
 pub async fn calendar_events(app: AppHandle, req: EventsReq) -> ApiResult<Vec<CalendarEventDto>> {
-    let from = parse_bound("from", &req.from, false)?;
-    let to = parse_bound("to", &req.to, true)?;
-    if to < from || (to - from).num_days() > 400 {
-        return Err(ApiError::invalid("to", "ranges are limited to 400 days"));
-    }
     let sources = req
         .sources
         .unwrap_or_else(|| vec![Source::Google, Source::Ics, Source::Db]);
     validate::list_len("sources", sources.len(), 3)?;
+    let include = req.include.unwrap_or_default();
+    validate::list_len("include", include.len(), 3)?;
     blocking(move || {
         let store = app.state::<AppState>().session()?;
+        let range = EventRange::parse(&req.from, &req.to, calendar_zone(&store)?)?;
         let mut out = Vec::new();
         if sources.contains(&Source::Google) {
-            out.extend(google_events(&store, from, to)?);
+            out.extend(google_events(&store, &range)?);
         }
         if sources.contains(&Source::Ics) {
-            out.extend(super::ics::local_events(&store, from, to, MAX_EVENTS)?);
+            out.extend(super::ics::local_events(&store, &range, MAX_EVENTS)?);
         }
         if sources.contains(&Source::Db) {
-            out.extend(db_events(&store, from.date_naive(), to.date_naive())?);
+            out.extend(db_events_with(&store, &range, &include)?);
         }
         out.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.title.cmp(&b.title)));
         out.truncate(MAX_EVENTS);
         Ok(out)
     })
     .await
+}
+
+/// When an event starts, for putting a series' instances in order (all-day ones at UTC midnight).
+fn event_start(start: &str) -> Option<DateTime<Utc>> {
+    if let Ok(d) = NaiveDate::parse_from_str(start, "%Y-%m-%d") {
+        return Some(d.and_time(chrono::NaiveTime::MIN).and_utc());
+    }
+    DateTime::parse_from_rfc3339(start)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
 }
 
 /// Search documents of the Google Calendar cache (see [`super::ics::search_docs`]): one hidden document per synced
@@ -1621,7 +2021,7 @@ pub fn search_docs(
             for e in load_cached(store, &id, cal, cfg.chunks.get(cal).copied().unwrap_or(0))? {
                 let key = e.recurring_event_id.clone().unwrap_or_else(|| e.id.clone());
                 let d = e.to_dto(color);
-                let Some((at, _)) = event_bounds(&d.start, &d.end) else {
+                let Some(at) = event_start(&d.start) else {
                     continue;
                 };
                 let at = at.timestamp_millis();
@@ -2170,6 +2570,7 @@ pub fn import_sheet(
                 &created.page.id,
                 Some(&name),
                 sheet_ids.last().map(String::as_str),
+                None,
             )?;
             sheet_ids.push(m.id.clone());
             m.id
@@ -2470,7 +2871,8 @@ mod tests {
             .db_rows_insert_bulk(&db.page.id, vec![row], None)
             .unwrap();
         let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
-        let ev = db_events(&store, day("2026-11-01"), day("2026-11-30")).unwrap();
+        let days = |a: &str, b: &str| EventRange::days(day(a), day(b), chrono_tz::Tz::UTC);
+        let ev = db_events(&store, &days("2026-11-01", "2026-11-30")).unwrap();
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!(ev[0].title, "Dentist");
         assert_eq!(ev[0].location.as_deref(), Some("Main St 5"));
@@ -2478,7 +2880,7 @@ mod tests {
         assert_eq!(ev[0].calendar_id, db.page.id);
         assert!(!ev[0].all_day);
         assert!(
-            db_events(&store, day("2026-12-01"), day("2026-12-31"))
+            db_events(&store, &days("2026-12-01", "2026-12-31"))
                 .unwrap()
                 .is_empty()
         );
@@ -2506,10 +2908,445 @@ mod tests {
             .db_rows_insert_bulk(&plain.page.id, vec![r2], None)
             .unwrap();
         assert_eq!(
-            db_events(&store, day("2026-11-01"), day("2026-11-30"))
+            db_events(&store, &days("2026-11-01", "2026-11-30"))
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    /// What the Calendar adds to a day's events: finished tasks, the later days of a repeating one and Money's bills. Home
+    /// asks for none of it and gets what it always did.
+    #[test]
+    fn the_calendar_shows_what_is_done_what_repeats_and_what_is_due() {
+        use emp_store::dbmodel::{
+            CellValue, DateValue, RecurrenceMode, RecurrenceValue, RowCreate, rich,
+        };
+        use emp_store::repo::lifeapps::LifeappInstall;
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let install = |app: &str| {
+            let id = store
+                .lifeapp_install_in(
+                    &LifeappInstall {
+                        app_id: app.into(),
+                        answers: serde_json::Map::new(),
+                        mode: emp_store::lifeapps::answers::Mode::Quick,
+                        disabled_keys: vec![],
+                        workspace_id: ws.clone(),
+                        sample_data: false,
+                    },
+                    None,
+                    &emp_store::NoProgress,
+                )
+                .unwrap()
+                .instance_id;
+            store.lifeapp_key_map(&id).unwrap()
+        };
+        let create = |db: &str, values: Vec<(String, CellValue)>| {
+            store
+                .db_row_create(RowCreate {
+                    database_id: db.into(),
+                    values: Some(values.into_iter().collect()),
+                    ..RowCreate::default()
+                })
+                .unwrap()
+                .id
+        };
+        let on = |s: &str, time: bool| CellValue::Date {
+            v: Some(DateValue {
+                start: s.into(),
+                end: None,
+                time,
+                tz: None,
+            }),
+        };
+        let every = |rrule: &str, dtstart: &str, mode: RecurrenceMode| CellValue::Recurrence {
+            v: Some(RecurrenceValue {
+                rrule: rrule.into(),
+                dtstart: dtstart.into(),
+                tz: None,
+                mode,
+            }),
+        };
+        let words = |s: &str| CellValue::Text { v: rich(s) };
+        let k = install("life-os");
+        let p = |key: &str| k[&format!("tasks.prop:{key}")].clone();
+        let status = |s: &str| CellValue::Status { v: Some(s.into()) };
+        let task = |title: &str, st: &str, due: CellValue, rule: Option<CellValue>| {
+            let mut v = vec![
+                (p("title"), words(title)),
+                (p("status"), status(st)),
+                (p("due"), due),
+            ];
+            v.extend(rule.map(|r| (p("recurrence"), r)));
+            create(&k["tasks"], v)
+        };
+        let done = task("Report", "done", on("2027-03-02", false), None);
+        let weekdays = every(
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+            "2027-03-02",
+            RecurrenceMode::Schedule,
+        );
+        let standup = task(
+            "Stand up",
+            "scheduled",
+            on("2027-03-02T09:30:00.000Z", true),
+            Some(weekdays),
+        );
+        task(
+            "Cut hair",
+            "scheduled",
+            on("2027-03-02", false),
+            Some(every(
+                "FREQ=WEEKLY",
+                "2027-03-02",
+                RecurrenceMode::Completion,
+            )),
+        );
+        let m = install("money-hq");
+        let r = |key: &str| m[&format!("recurring.prop:{key}")].clone();
+        let bill = |name: &str, kind: &str, amount: &str, rule: &str, from: &str| {
+            create(
+                &m["recurring"],
+                vec![
+                    (r("name"), words(name)),
+                    (
+                        r("kind"),
+                        CellValue::Select {
+                            v: Some(kind.into()),
+                        },
+                    ),
+                    (
+                        r("amount"),
+                        CellValue::Money {
+                            v: Some(amount.into()),
+                            cur: "USD".into(),
+                        },
+                    ),
+                    (r("schedule"), every(rule, from, RecurrenceMode::Schedule)),
+                ],
+            )
+        };
+        let rent = bill("Rent", "bill", "-1200.50", "FREQ=MONTHLY", "2027-01-31");
+        bill("Salary", "income", "3000", "FREQ=MONTHLY", "2027-03-05");
+        let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let range = EventRange::days(day("2027-02-25"), day("2027-03-08"), chrono_tz::Tz::UTC);
+        let plain = db_events(&store, &range).unwrap();
+        assert!(
+            plain
+                .iter()
+                .all(|e| !e.done && !e.recurring && e.color != "purple")
+        );
+        assert_eq!(plain.len(), 2, "{plain:?}");
+
+        let all = db_events_with(
+            &store,
+            &range,
+            &[Include::Done, Include::Repeats, Include::Bills],
+        )
+        .unwrap();
+        let by = |title: &str| all.iter().filter(|e| e.title == title).collect::<Vec<_>>();
+        assert_eq!((by("Report").len(), by("Report")[0].done), (1, true));
+        assert_eq!(by("Report")[0].id, done);
+        // The one that is due now is the row itself; the later ones are only shown, at the same time, weekdays only.
+        let mut starts: Vec<_> = by("Stand up")
+            .iter()
+            .map(|e| (e.start.clone(), e.recurring))
+            .collect();
+        starts.sort_unstable();
+        let want = ["02", "03", "04", "05", "08"]
+            .map(|d| (format!("2027-03-{d}T09:30:00.000Z"), d != "02"));
+        assert_eq!(starts, want);
+        assert!(by("Stand up").iter().any(|e| e.id == standup));
+        assert_eq!(by("Cut hair").len(), 1, "nobody knows when the next one is");
+        // Due on the 31st: the last day of February.
+        let rents = by("Rent");
+        assert_eq!(rents.len(), 1);
+        assert_eq!(
+            (rents[0].start.as_str(), rents[0].all_day),
+            ("2027-02-28", true)
+        );
+        assert_eq!(rents[0].id, format!("{rent}@2027-02-28"));
+        assert_eq!(
+            rents[0].amount,
+            Some(json!({ "amount": "1200.50", "currency": "USD" }))
+        );
+        assert_eq!(rents[0].calendar_id, m["recurring"]);
+        assert_eq!(
+            by("Salary")[0].calendar_id,
+            format!("{}#income", m["recurring"])
+        );
+    }
+
+    /// A repeating event of the person's own is one row: it is on every day of its rule at the same clock time, whatever the
+    /// clocks do, without the days left out; it is there for Home too; and the file it is exported to says the same.
+    #[test]
+    fn own_events_repeat_and_leave_days_out() {
+        use emp_store::dbmodel::{
+            CellValue, DateValue, DbCreate, Layout, PropType, PropertySpec, RecurrenceMode,
+            RecurrenceValue, rich,
+        };
+        let (_dir, store) = super::super::finance::test_support::temp_store();
+        store
+            .settings_set_vault(&json!({ "timezone": "America/New_York" }))
+            .unwrap();
+        let ws = store.workspace_list().unwrap().remove(0).id;
+        let db = store
+            .db_create(DbCreate::new(&ws, None, "Events").with_properties(vec![
+                PropertySpec::new("When", PropType::Date),
+                PropertySpec::new("Repeat", PropType::Recurrence),
+                PropertySpec::new("Skipped days", PropType::Text),
+            ]))
+            .unwrap();
+        store
+            .db_view_create(&db.page.id, "Calendar", Layout::Calendar, None)
+            .unwrap();
+        let schema = store.db_get_schema(&db.page.id).unwrap();
+        let prop = |n: &str| schema.property_named(n).unwrap().id.clone();
+        let row = |title: &str, start: &str, end: &str, time: bool, rule: &str, skipped: &str| {
+            BTreeMap::from([
+                (
+                    schema.database.primary_prop_id.clone(),
+                    CellValue::Text { v: rich(title) },
+                ),
+                (
+                    prop("When"),
+                    CellValue::Date {
+                        v: Some(DateValue {
+                            start: start.into(),
+                            end: Some(end.into()),
+                            time,
+                            tz: None,
+                        }),
+                    },
+                ),
+                (
+                    prop("Repeat"),
+                    CellValue::Recurrence {
+                        v: Some(RecurrenceValue {
+                            rrule: rule.into(),
+                            dtstart: start[..10].into(),
+                            tz: None,
+                            mode: RecurrenceMode::Schedule,
+                        }),
+                    },
+                ),
+                (prop("Skipped days"), CellValue::Text { v: rich(skipped) }),
+            ])
+        };
+        // Thursdays at 9 PM in New York (Friday in UTC), over the change of the clocks on March 14 2027.
+        let lunch = row(
+            "Club",
+            "2027-03-05T02:00:00.000Z",
+            "2027-03-05T03:30:00.000Z",
+            true,
+            "FREQ=WEEKLY;BYDAY=TH;UNTIL=20270401",
+            "2027-03-25, not a day",
+        );
+        // A weekend away every month, seen from its second day.
+        let away = row(
+            "Away",
+            "2027-02-27",
+            "2027-02-28",
+            false,
+            "FREQ=MONTHLY;BYMONTHDAY=27",
+            "",
+        );
+        store
+            .db_rows_insert_bulk(&db.page.id, vec![lunch, away], None)
+            .unwrap();
+        let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let tz = chrono_tz::America::New_York;
+        let range = |a: &str, b: &str| EventRange::days(day(a), day(b), tz);
+        let club = |a: &str, b: &str| -> Vec<(String, String)> {
+            db_events(&store, &range(a, b))
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.title == "Club")
+                .map(|e| {
+                    assert!(e.recurring);
+                    assert_eq!(
+                        e.series,
+                        Some(json!({ "rrule": "FREQ=WEEKLY;BYDAY=TH;UNTIL=20270401", "start": "2027-03-05T02:00:00.000Z" }))
+                    );
+                    (e.start, e.end)
+                })
+                .collect()
+        };
+        let at = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            club("2027-03-01", "2027-04-30"),
+            [
+                at("2027-03-05T02:00:00.000Z", "2027-03-05T03:30:00.000Z"),
+                at("2027-03-12T02:00:00.000Z", "2027-03-12T03:30:00.000Z"),
+                // An hour earlier in UTC: still nine in the evening there.
+                at("2027-03-19T01:00:00.000Z", "2027-03-19T02:30:00.000Z"),
+                at("2027-04-02T01:00:00.000Z", "2027-04-02T02:30:00.000Z"),
+            ]
+        );
+        assert_eq!(club("2027-03-11", "2027-03-11").len(), 1);
+        assert!(club("2027-03-25", "2027-03-25").is_empty(), "left out");
+        assert!(club("2027-04-08", "2027-04-08").is_empty(), "it has ended");
+        let away = db_events(&store, &range("2027-04-28", "2027-04-28")).unwrap();
+        assert_eq!(away.len(), 1);
+        assert_eq!(
+            (away[0].start.as_str(), away[0].end.as_str()),
+            ("2027-04-27", "2027-04-28")
+        );
+        assert!(away[0].id.ends_with("@2027-04-27"));
+
+        // Out to a file and in again: the same days, in a calendar that knows nothing of this one.
+        let props = super::super::ics::EventProps {
+            zone: Some(tz),
+            ..super::super::ics::EventProps::of(&schema)
+        };
+        let events: Vec<_> = super::super::db::all_rows(&store, &db.page.id, None)
+            .unwrap()
+            .iter()
+            .filter_map(|r| {
+                super::super::ics::row_event(
+                    r,
+                    &schema.database.primary_prop_id,
+                    &prop("When"),
+                    props,
+                    "v",
+                )
+            })
+            .collect();
+        let text = emp_integrations::ics::generate_ics(&emp_integrations::ics::ExportCalendar {
+            events,
+            dtstamp: Utc::now(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(
+            text.contains("DTSTART;TZID=America/New_York:20270304T210000"),
+            "{text}"
+        );
+        assert!(
+            text.contains("RRULE:FREQ=WEEKLY;BYDAY=TH;UNTIL=20270402T035959Z"),
+            "{text}"
+        );
+        assert!(
+            text.contains("EXDATE;TZID=America/New_York:20270325T210000"),
+            "{text}"
+        );
+        let back = emp_integrations::ics::parse_ics(text.as_bytes(), &Default::default()).unwrap();
+        super::super::ics::store_local_calendar(&store, "events.ics", &back).unwrap();
+        let again: Vec<String> =
+            super::super::ics::local_events(&store, &range("2027-03-01", "2027-04-30"), 100)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.title == "Club")
+                .map(|e| e.start)
+                .collect();
+        assert_eq!(again.len(), 4, "{again:?}");
+    }
+
+    /// An event late in the evening, one in the small hours and an all-day one are each on exactly one day: the
+    /// person's own, whatever the date is in UTC. Database rows, imported calendars and Google agree.
+    #[test]
+    fn events_are_on_the_day_the_person_lives() {
+        use emp_store::dbmodel::{
+            CellValue, DateValue, DbCreate, Layout, PropType, PropertySpec, rich,
+        };
+        for (zone, nine_pm, one_am) in [
+            // 9 PM on 24 December and 1 AM on 25 December, there.
+            (
+                "America/Los_Angeles",
+                "2026-12-25T05:00:00Z",
+                "2026-12-25T09:00:00Z",
+            ),
+            ("Asia/Tokyo", "2026-12-24T12:00:00Z", "2026-12-24T16:00:00Z"),
+            ("UTC", "2026-12-24T21:00:00Z", "2026-12-25T01:00:00Z"),
+        ] {
+            let (_dir, store) = super::super::finance::test_support::temp_store();
+            store
+                .settings_set_vault(&json!({ "timezone": zone }))
+                .unwrap();
+            let ws = store.workspace_list().unwrap().remove(0).id;
+            let db = store
+                .db_create(
+                    DbCreate::new(&ws, None, "Events")
+                        .with_properties(vec![PropertySpec::new("When", PropType::Date)]),
+                )
+                .unwrap();
+            store
+                .db_view_create(&db.page.id, "Calendar", Layout::Calendar, None)
+                .unwrap();
+            let when = db.schema.property_named("When").unwrap().id.clone();
+            let title = db.schema.database.primary_prop_id.clone();
+            let row = |name: &str, start: &str, time: bool| {
+                let v = DateValue {
+                    start: start.into(),
+                    end: None,
+                    time,
+                    tz: None,
+                };
+                BTreeMap::from([
+                    (title.clone(), CellValue::Text { v: rich(name) }),
+                    (when.clone(), CellValue::Date { v: Some(v) }),
+                ])
+            };
+            let rows = vec![
+                row("Late film", nine_pm, true),
+                row("Night train", one_am, true),
+                row("Holiday", "2026-12-25", false),
+            ];
+            store.db_rows_insert_bulk(&db.page.id, rows, None).unwrap();
+            let compact = |s: &str| s.replace(['-', ':'], "");
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Late film\r\nDTSTART:{}\r\nDURATION:PT1H\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:b\r\nSUMMARY:Night train\r\nDTSTART:{}\r\nDURATION:PT1H\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:c\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20261225\r\nEND:VEVENT\r\n\
+                 END:VCALENDAR\r\n",
+                compact(nine_pm),
+                compact(one_am)
+            );
+            let cal = emp_integrations::ics::parse_ics(
+                ics.as_bytes(),
+                &emp_integrations::ics::IcsLimits::default(),
+            )
+            .unwrap();
+            super::super::ics::store_local_calendar(&store, "team.ics", &cal).unwrap();
+            let tz = calendar_zone(&store).unwrap();
+            let on = |day: &str| {
+                let range = EventRange::parse(day, day, tz).unwrap();
+                let names = |v: Vec<CalendarEventDto>| {
+                    let mut n: Vec<String> = v.into_iter().map(|e| e.title).collect();
+                    n.sort();
+                    n
+                };
+                let db = names(db_events(&store, &range).unwrap());
+                let ics = names(super::super::ics::local_events(&store, &range, 100).unwrap());
+                assert_eq!(db, ics, "{zone} {day}");
+                db
+            };
+            assert_eq!(on("2026-12-23"), Vec::<String>::new(), "{zone}");
+            assert_eq!(on("2026-12-24"), ["Late film"], "{zone}");
+            assert_eq!(on("2026-12-25"), ["Holiday", "Night train"], "{zone}");
+            assert_eq!(on("2026-12-26"), Vec::<String>::new(), "{zone}");
+        }
+        // The same rule for the Google cache: an evening call that ends at midnight is not on the next day.
+        let la = chrono_tz::Tz::America__Los_Angeles;
+        let day = |d: &str| EventRange::parse(d, d, la).unwrap();
+        let call = ("2026-12-25T06:00:00Z", "2026-12-25T08:00:00Z");
+        assert!(day("2026-12-24").covers(call.0, call.1, false));
+        assert!(!day("2026-12-25").covers(call.0, call.1, false));
+        // Several days, all-day: on each of them and no other.
+        let trip = |d: &str| day(d).covers("2026-12-24", "2026-12-26", true);
+        assert_eq!(
+            [
+                "2026-12-23",
+                "2026-12-24",
+                "2026-12-25",
+                "2026-12-26",
+                "2026-12-27"
+            ]
+            .map(trip),
+            [false, true, true, true, false]
         );
     }
 
@@ -2756,11 +3593,28 @@ mod tests {
 
     #[test]
     fn bounds_accept_dates_and_times() {
-        let a = parse_bound("f", "2026-11-26", false).unwrap();
-        let b = parse_bound("t", "2026-11-26", true).unwrap();
-        assert!(b > a);
-        assert!(parse_bound("f", "2026-11-26T10:00:00+01:00", false).is_ok());
-        assert!(parse_bound("f", "yesterday", false).is_err());
+        let utc = chrono_tz::Tz::UTC;
+        let day = EventRange::parse("2026-11-26", "2026-11-26", utc).unwrap();
+        assert_eq!((day.end - day.start).num_hours(), 24);
+        let from = "2026-11-26T10:00:00+01:00";
+        let timed = EventRange::parse(from, "2026-11-27", utc).unwrap();
+        assert_eq!(timed.start.to_rfc3339(), "2026-11-26T09:00:00+00:00");
+        for (from, to) in [
+            ("yesterday", "2026-11-26"),
+            ("2026-11-26", "soon"),
+            ("2026-11-26", "2026-11-25"),
+            ("2026-01-01", "2027-06-01"),
+        ] {
+            assert!(EventRange::parse(from, to, utc).is_err(), "{from} {to}");
+        }
+        assert!(EventRange::parse("2026-01-01", "2027-02-04", utc).is_ok());
+        // The day the clocks go forward is 23 hours long, the day they go back 25.
+        let ny = chrono_tz::Tz::America__New_York;
+        let hours = |d: &str| {
+            let r = EventRange::parse(d, d, ny).unwrap();
+            (r.end - r.start).num_hours()
+        };
+        assert_eq!((hours("2026-03-08"), hours("2026-11-01")), (23, 25));
         assert_eq!(text_cell("12.5"), ExportCell::Number(12.5));
         assert_eq!(text_cell(""), ExportCell::Empty);
     }
@@ -2849,9 +3703,10 @@ mod tests {
     }
 
     fn titles(store: &Store) -> Vec<String> {
-        let from = Utc::now() - chrono::Duration::days(3650);
-        let to = Utc::now() + chrono::Duration::days(3650);
-        google_events(store, from, to)
+        let today = Utc::now().date_naive();
+        let far = chrono::Duration::days(3650);
+        let range = EventRange::days(today - far, today + far, chrono_tz::Tz::UTC);
+        google_events(store, &range)
             .unwrap()
             .into_iter()
             .map(|e| e.title)

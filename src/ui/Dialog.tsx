@@ -72,7 +72,7 @@ export function OriginPanel({ originEl: _origin, kind, className, children, ref,
     // first paint and a heavy body rendering right after it can take longer than a frame, and the fade then carries
     // on from what was last seen instead of skipping ahead (steadyFade.ts; MOT-13).
     if (kind === "sheet") steadyFade(el, motionMs("sheet"), [{ transform: "translateX(100%)" }, { transform: "none" }]);
-    else steadyFade(el, motionMs("dialog"), [{ opacity: 0, transform: "scale(0.98)" }, { opacity: 1, transform: "none" }]);
+    else steadyFade(el, motionMs("dialog"), [{ opacity: 0, transform: "scale(0.985)" }, { opacity: 1, transform: "none" }]);
     // mount-only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -102,10 +102,10 @@ export function OriginPanel({ originEl: _origin, kind, className, children, ref,
 }
 
 /**
- * Dialog (docs/DESIGN.md §6.3; brief §4): an opaque layer-2 panel, radius 14, padding 20. Fades in and settles from
- * .98 over 180ms; the scrim is an opacity fade (150ms in, 100ms out) with no blur. Positioned 12vh from the top
+ * Dialog (docs/DESIGN.md §6.3; brief §4): an opaque layer-2 panel, radius 14, padding 24. Fades in and settles from
+ * .985 over 140ms; the scrim is an opacity fade (150ms in, 100ms out) with no blur. Positioned 12vh from the top
  * (alerts centred).
- * Initial focus: first `[data-autofocus]`, else first input.
+ * Initial focus: first `[data-autofocus]`, else first input, else the panel itself.
  */
 export function Dialog({
   open: openProp,
@@ -165,6 +165,10 @@ export function Dialog({
                   if (target) {
                     e.preventDefault();
                     target.focus();
+                  } else if (!alert && root) {
+                    // Nothing to type into: the dialog itself has the focus, not a ring round its Close key. Tab goes in.
+                    e.preventDefault();
+                    root.focus({ preventScroll: true });
                   }
                 }}
                 onCloseAutoFocus={(e) => {

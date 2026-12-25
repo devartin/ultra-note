@@ -18,10 +18,10 @@
  * while recording so 2x frames can be grabbed fast enough; every frame is stamped with page time and ffmpeg rebuilds a
  * constant-rate GIF (palettegen/paletteuse, looping) and an H.264 MP4 (yuv420p, faststart) from those stamps.
  *
- * Needs Playwright (resolved from the project, NODE_PATH, or the global npm root) and ffmpeg on PATH. Starts its own
+ * Needs Playwright (resolved from the project, NODE_PATH, or a global npm root) and ffmpeg on PATH. Starts its own
  * Vite mock server on --port unless one is already answering there. See scripts/media/README.md.
  */
-import { spawn, execFileSync, execSync } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const { deadReason, loadPlaywright } = createRequire(import.meta.url)('../gates/lib.js');
 
 // ───────────────────────────────────────────────────────────────────────────── constants
 
@@ -107,26 +108,6 @@ function fail(msg) {
 }
 
 // ───────────────────────────────────────────────────────────────────────────── tooling
-
-function loadPlaywright() {
-  const req = createRequire(import.meta.url);
-  const candidates = ['playwright'];
-  try {
-    candidates.push(path.join(execSync('npm root -g', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(), 'playwright'));
-  } catch {
-    /* npm not on PATH */
-  }
-  candidates.push('/opt/node-tools/node_modules/playwright');
-  for (const c of candidates) {
-    try {
-      return req(c);
-    } catch {
-      /* next */
-    }
-  }
-  fail('Playwright not found. Install it globally (npm i -g playwright) or run with NODE_PATH=<dir containing playwright>.');
-  return null;
-}
 
 function hasFfmpeg() {
   try {
@@ -688,6 +669,11 @@ async function captureStill(browser, opts, ids, shot, theme, finisher) {
     if (shot.ready) await shot.ready(page);
     else await waitRouteReady(page);
     await settle(page, { extra: 300 });
+    if (!shot.ready) {
+      // Never photograph an error or "not set up" screen for the README.
+      const why = await deadReason(page, shot.route(ids), { errors });
+      if (why) throw new Error(why);
+    }
     if (shot.prepare) {
       await shot.prepare(page);
       await settle(page, { extra: 400 });
@@ -1024,7 +1010,7 @@ async function main() {
     cleanup();
     process.exit(130);
   });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.EMP_CHROMIUM || undefined });
   const results = [];
   let failures = 0;
   try {

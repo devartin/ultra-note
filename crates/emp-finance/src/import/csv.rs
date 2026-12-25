@@ -54,6 +54,34 @@ impl CsvTable {
             .map_or("", String::as_str)
     }
 
+    /// The filled cells of a row as one line of text, for "this line was left out".
+    #[must_use]
+    pub fn row_text(&self, row: usize) -> String {
+        let cells: Vec<&str> = self
+            .rows
+            .get(row)
+            .into_iter()
+            .flatten()
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty())
+            .collect();
+        cells.join(" ").chars().take(120).collect()
+    }
+
+    /// The distinct texts of a column in file order, at most `max` of them, each with how many rows carry it.
+    #[must_use]
+    pub fn distinct(&self, col: usize, max: usize) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for v in self.column(col).map(str::trim).filter(|v| !v.is_empty()) {
+            match out.iter().position(|(x, _)| x == v) {
+                Some(i) => out[i].1 += 1,
+                None if out.len() < max => out.push((v.to_owned(), 1)),
+                None => {}
+            }
+        }
+        out
+    }
+
     fn column(&self, col: usize) -> impl Iterator<Item = &str> {
         self.rows
             .iter()
@@ -175,6 +203,11 @@ fn looks_like_data(cell: &str) -> bool {
                 .any(|f| parse_date(c, *f).is_some()))
 }
 
+/// Every non-blank row of a CSV text, cells trimmed, with nothing left out: for files that hold more than one table.
+pub fn read_rows(text: &str, opts: &ImportOptions<'_>) -> Result<Vec<Vec<String>>> {
+    parse_with(text, detect_delimiter(text, opts), opts, None)
+}
+
 /// Reads a CSV table: detects the delimiter, drops preamble lines (rows narrower than the modal width
 /// before the first full-width row) and detects a header row unless `has_header` forces it.
 pub fn read_table(
@@ -185,7 +218,21 @@ pub fn read_table(
     let delimiter = detect_delimiter(text, opts);
     let mut rows = parse_with(text, delimiter, opts, None)?;
     let mut warnings = Vec::new();
-    let modal = modal_width(&rows);
+    let mut modal = modal_width(&rows);
+    // Chase ends every line with a comma its header does not have: last columns that are empty in all rows are no
+    // columns, or the header would be too narrow and be dropped with the lines above it.
+    while modal > 2
+        && rows
+            .iter()
+            .filter(|r| r.len() == modal)
+            .all(|r| r.last().is_some_and(|c| c.trim().is_empty()))
+    {
+        let width = modal;
+        for r in rows.iter_mut().filter(|r| r.len() == width) {
+            r.pop();
+        }
+        modal -= 1;
+    }
     if modal >= 2 {
         let first_full = rows.iter().position(|r| r.len() >= modal).unwrap_or(0);
         if first_full > 0 {
@@ -269,6 +316,94 @@ fn date_share(table: &CsvTable, col: usize) -> f64 {
     ok as f64 / vals.len() as f64
 }
 
+/// What a word in a "money in or out" column says: `Some(true)` money in, `Some(false)` money out.
+///
+/// Only whole words banks print there are known. "Payment" is not one of them: on a card it is money in, on a current
+/// account money out.
+#[must_use]
+pub fn money_in(word: &str) -> Option<bool> {
+    let w = word
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '+' && c != '-')
+        .to_lowercase();
+    Some(match w.as_str() {
+        "debit" | "dr" | "d" | "db" | "dbit" | "withdrawal" | "withdraw" | "out" | "money out"
+        | "paid out" | "outflow" | "sale" | "purchase" | "charge" | "fee" | "expense" | "sent"
+        | "debit card" | "af" | "soll" | "s" | "belastung" | "lastschrift" | "ausgabe"
+        | "débit" | "debito" | "débito" | "cargo" | "uscita" | "-" => false,
+        "credit" | "cr" | "c" | "crdt" | "deposit" | "in" | "money in" | "paid in" | "inflow"
+        | "refund" | "return" | "income" | "received" | "bij" | "haben" | "h" | "gutschrift"
+        | "einnahme" | "crédit" | "credito" | "crédito" | "abono" | "entrata" | "+" => true,
+        _ => return None,
+    })
+}
+
+/// The column that says which way the money went, when the amounts do not: every filled cell is a known word
+/// ([`money_in`]) and no amount carries a sign of its own. Chase's `Details` column stands beside signed amounts, so it is
+/// left alone.
+fn guess_kind(table: &CsvTable, amount: usize, used: &[usize]) -> Option<usize> {
+    let mut any = false;
+    for v in table.column(amount).filter(|v| !v.is_empty()) {
+        let Ok(a) = parse_amount(v, false).or_else(|_| parse_amount(v, true)) else {
+            continue;
+        };
+        // "45.20 DR" carries its sign already.
+        if a.is_sign_negative() && !a.is_zero() || v.trim_end().to_uppercase().ends_with("CR") {
+            return None;
+        }
+        any = true;
+    }
+    if !any {
+        return None;
+    }
+    (0..table.width())
+        .filter(|c| !used.contains(c) && *c != amount)
+        .find(|&c| {
+            let (mut known, mut all) = (0usize, 0usize);
+            for (row, v) in table.column(c).enumerate() {
+                // A line without an amount (a total, a note) has no say.
+                if v.is_empty() || table.cell(row, amount).is_empty() {
+                    continue;
+                }
+                all += 1;
+                known += usize::from(money_in(v).is_some());
+            }
+            // One letter says little on its own ("C", "S"): it counts when the file has both ways.
+            let short = table.column(c).any(|v| v.len() == 1);
+            let both = || {
+                let ways: Vec<bool> = table.column(c).filter_map(money_in).collect();
+                ways.contains(&true) && ways.contains(&false)
+            };
+            all > 0 && known == all && (!short || both())
+        })
+}
+
+/// The column that names each row's account, when it names more than one.
+fn guess_account(table: &CsvTable, used: &[usize]) -> Option<usize> {
+    let header = table.header.as_ref()?;
+    [
+        "account name",
+        "account",
+        "account number",
+        "konto",
+        "compte",
+        "cuenta",
+        "conto",
+        "rekening",
+    ]
+    .iter()
+    .find_map(|k| {
+        header
+            .iter()
+            .enumerate()
+            .position(|(i, h)| h.trim().to_lowercase() == *k && !used.contains(&i))
+    })
+    .filter(|c| (2..=MAX_FILE_ACCOUNTS).contains(&table.distinct(*c, MAX_FILE_ACCOUNTS + 1).len()))
+}
+
+/// The most accounts one file may name; more is a column of something else.
+pub const MAX_FILE_ACCOUNTS: usize = 40;
+
 /// Guesses a mapping from header names (falling back to column contents) and detects the date format and
 /// decimal comma. Returns the guess and the ambiguous date formats (if the user must choose).
 pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
@@ -290,6 +425,7 @@ pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
                 "buchungstag",
                 "datum",
                 "fecha",
+                "data",
             ],
             &[],
         );
@@ -297,20 +433,21 @@ pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
         m.balance = find_header(h, &["running balance", "balance", "saldo"], &ex);
         let mut ex2 = ex.clone();
         ex2.extend(m.balance);
-        m.amount = find_header(
-            h,
-            &[
-                "amount",
-                "transaction amount",
-                "amt",
-                "betrag",
-                "montant",
-                "importe",
-            ],
-            &ex2,
-        );
-        if m.amount.is_none() {
-            m.debit = find_header(
+        // "Debit Amount" and "Credit Amount" (Lloyds, many US credit unions) are two columns, not an amount and
+        // something else: a pair is looked for first, unless a column is called just "Amount".
+        let plain_amount = h
+            .iter()
+            .enumerate()
+            .any(|(i, x)| x.trim().eq_ignore_ascii_case("amount") && !ex2.contains(&i));
+        if !plain_amount {
+            // A single "Debit/Credit" column says which way the money went; it is neither of the two.
+            let mut no = ex2.clone();
+            no.extend(h.iter().enumerate().filter_map(|(i, x)| {
+                let x = x.to_lowercase();
+                (x.contains("debit") && x.contains("credit")).then_some(i)
+            }));
+            let filled = |c: Option<usize>| c.filter(|&c| numeric_share(table, c) >= 0.7);
+            m.debit = filled(find_header(
                 h,
                 &[
                     "debit",
@@ -320,20 +457,53 @@ pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
                     "money out",
                     "outflow",
                     "charge",
+                    "soll",
+                    "belastung",
+                    "débit",
+                    "debe",
+                    "cargo",
                 ],
-                &ex2,
-            );
-            m.credit = find_header(
+                &no,
+            ));
+            m.credit = filled(find_header(
                 h,
                 &[
-                    "credit", "deposit", "deposits", "paid in", "money in", "inflow",
+                    "credit",
+                    "deposit",
+                    "deposits",
+                    "paid in",
+                    "money in",
+                    "inflow",
+                    "haben",
+                    "gutschrift",
+                    "crédit",
+                    "haber",
+                    "abono",
                 ],
-                &ex2,
-            );
-            if m.debit.is_none() || m.credit.is_none() {
+                &no,
+            ));
+            if m.debit.is_none() || m.credit.is_none() || m.debit == m.credit {
                 m.debit = None;
                 m.credit = None;
             }
+        }
+        if m.debit.is_none() {
+            m.amount = find_header(
+                h,
+                &[
+                    "amount",
+                    "transaction amount",
+                    "amt",
+                    "betrag",
+                    "bedrag",
+                    "montant",
+                    "importe",
+                    "importo",
+                    "valor",
+                    "belopp",
+                ],
+                &ex2,
+            );
         }
         let mut used: Vec<usize> = [m.date, m.amount, m.debit, m.credit, m.balance]
             .into_iter()
@@ -347,6 +517,17 @@ pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
                 "description",
                 "name",
                 "narrative",
+                "beguenstigter",
+                "begünstigter",
+                "auftraggeber",
+                "empfänger",
+                "naam",
+                "omschrijving",
+                "libellé",
+                "libelle",
+                "concepto",
+                "descripción",
+                "descrizione",
                 "details",
                 "transaction",
                 "beschreibung",
@@ -364,6 +545,7 @@ pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
                 "extended description",
                 "additional info",
                 "verwendungszweck",
+                "mededelingen",
             ],
             &used,
         );
@@ -401,6 +583,16 @@ pub fn guess_mapping(table: &CsvTable) -> (ImportMapping, Vec<DateFormat>) {
             .filter(|c| !used.contains(c) && numeric_share(table, *c) < 0.5)
             .max_by_key(|&c| table.column(c).map(str::len).sum::<usize>());
     }
+    let used: Vec<usize> = [
+        m.date, m.amount, m.debit, m.credit, m.balance, m.payee, m.memo, m.category,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(a) = m.amount {
+        m.kind = guess_kind(table, a, &used);
+    }
+    m.account = guess_account(table, &used).filter(|c| Some(*c) != m.kind);
     let mut ambiguity = Vec::new();
     if let Some(dc) = m.date {
         let det = detect(table.column(dc), &DETECTION_ORDER);
@@ -477,7 +669,11 @@ pub fn apply_mapping(
         };
         let amount = if let Some(ac) = m.amount {
             match opt_amount(table.cell(row, ac), m.decimal_comma) {
-                Ok(Some(a)) => a,
+                Ok(Some(a)) => match m.kind.and_then(|c| money_in(table.cell(row, c))) {
+                    Some(true) => a.abs(),
+                    Some(false) => -a.abs(),
+                    None => a,
+                },
                 Ok(None) => {
                     fail(&mut out, "missing amount".into());
                     continue;
@@ -533,6 +729,10 @@ pub fn apply_mapping(
         t.memo = memo;
         t.category = m
             .category
+            .map(|c| table.cell(row, c).trim().to_string())
+            .filter(|s| !s.is_empty());
+        t.account = m
+            .account
             .map(|c| table.cell(row, c).trim().to_string())
             .filter(|s| !s.is_empty());
         // The balance column follows `invert` too, so it carries the ledger's sign (an owed card balance is negative).
@@ -624,6 +824,114 @@ mod tests {
             vec![2, 3]
         );
         assert_eq!(t.column_names(), vec!["Column 1", "Column 2", "Column 3"]);
+    }
+
+    fn amounts(text: &str) -> (ImportMapping, Vec<String>, Vec<RowError>) {
+        let t = read_table(text, None, &opts()).unwrap();
+        let (m, _) = guess_mapping(&t);
+        let rows = apply_mapping(&t, &m, &opts()).unwrap();
+        (
+            m,
+            rows.txns.iter().map(|t| t.amount.to_string()).collect(),
+            rows.errors,
+        )
+    }
+
+    #[test]
+    fn a_debit_credit_column_gives_the_amounts_their_sign() {
+        // Mint: every amount is positive and "Transaction Type" says which way it went.
+        let (m, a, _) = amounts(
+            "\"Date\",\"Description\",\"Original Description\",\"Amount\",\"Transaction Type\",\"Category\",\"Account Name\",\"Labels\",\"Notes\"\n\
+             \"11/28/2026\",\"Whole Foods\",\"WHOLEFDS MKT 10234\",\"45.20\",\"debit\",\"Groceries\",\"Checking\",\"\",\"\"\n\
+             \"11/27/2026\",\"Paycheck\",\"ACME PAYROLL\",\"2600.00\",\"credit\",\"Paycheck\",\"Checking\",\"\",\"\"\n",
+        );
+        assert_eq!((m.amount, m.kind, m.account), (Some(3), Some(4), None));
+        assert_eq!(a, ["-45.20", "2600.00"]);
+        // DR and CR, with a debit-and-credit header that is neither of the two columns.
+        let (m, a, _) = amounts(
+            "Date,Narration,Debit/Credit,Amount\n05/11/2026,ELECTRIC,DR,\"1,240.00\"\n18/11/2026,SALARY,CR,\"52,000.00\"\n",
+        );
+        assert_eq!((m.debit, m.credit, m.kind), (None, None, Some(2)));
+        assert_eq!(a, ["-1240.00", "52000.00"]);
+        // ING in the Netherlands: "Af" and "Bij", semicolons, a decimal comma, dates without separators.
+        let (m, a, _) = amounts(
+            "Datum;Naam / Omschrijving;Rekening;Af Bij;Bedrag (EUR);Mededelingen\n\
+             20261103;Albert Heijn 1521;NL01INGB0001;Af;23,45;Pasvolgnr 003\n\
+             20261125;Werkgever BV;NL01INGB0001;Bij;2.850,00;Salaris\n",
+        );
+        assert_eq!((m.payee, m.kind, m.decimal_comma), (Some(1), Some(3), true));
+        assert_eq!(a, ["-23.45", "2850.00"]);
+    }
+
+    #[test]
+    fn signed_amounts_beside_a_debit_column_stay_as_they_are() {
+        // Chase checking: Details says DEBIT or CREDIT, and the amounts are signed already.
+        let (m, a, _) = amounts(
+            "Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\n\
+             DEBIT,11/28/2026,\"NETFLIX.COM\",-17.99,ACH_DEBIT,2310.55,,\n\
+             CREDIT,11/27/2026,\"ACME CORP PAYROLL PPD ID: 9111\",2600.00,ACH_CREDIT,2328.54,,\n",
+        );
+        assert_eq!(m.kind, None);
+        assert_eq!(
+            (m.date, m.payee, m.amount, m.balance),
+            (Some(1), Some(2), Some(3), Some(5))
+        );
+        assert_eq!(a, ["-17.99", "2600.00"]);
+        // A type that is not only in-or-out words is not such a column either.
+        let (m, _, _) = amounts(
+            "Date,Description,Type,Amount\n2026-11-01,A,Sale,4.50\n2026-11-02,B,Wire,20.00\n",
+        );
+        assert_eq!(m.kind, None);
+    }
+
+    #[test]
+    fn two_amount_columns_whatever_they_are_called() {
+        // Lloyds: "Debit Amount" and "Credit Amount" used to be read as one amount, so every purchase was income.
+        let (m, a, _) = amounts(
+            "Transaction Date,Transaction Type,Sort Code,Account Number,Transaction Description,Debit Amount,Credit Amount,Balance\n\
+             28/11/2026,DEB,'30-00-00,12345678,TESCO STORES 3021,42.10,,1204.33\n\
+             25/11/2026,BGC,'30-00-00,12345678,ACME LTD SALARY,,2100.00,1246.43\n",
+        );
+        assert_eq!(
+            (m.amount, m.debit, m.credit, m.payee),
+            (None, Some(5), Some(6), Some(4))
+        );
+        assert_eq!(a, ["-42.10", "2100.00"]);
+        assert_eq!(m.date_format, Some(DateFormat::Dmy));
+        // YNAB: Outflow and Inflow, with a zero in the empty one.
+        let (m, a, _) = amounts(
+            "\"Account\",\"Flag\",\"Date\",\"Payee\",\"Category Group/Category\",\"Category Group\",\"Category\",\"Memo\",\"Outflow\",\"Inflow\",\"Cleared\"\n\
+             \"Checking\",\"\",\"11/28/2026\",\"Trader Joe's\",\"Everyday: Groceries\",\"Everyday\",\"Groceries\",\"\",$61.12,$0.00,\"Cleared\"\n\
+             \"Savings\",\"\",\"11/27/2026\",\"Interest\",\"Inflow: Ready to Assign\",\"Inflow\",\"Ready to Assign\",\"\",$0.00,$4.18,\"Cleared\"\n",
+        );
+        assert_eq!((m.account, m.category), (Some(0), Some(6)));
+        assert_eq!(a, ["-61.12", "4.18"]);
+    }
+
+    #[test]
+    fn a_total_line_is_left_out_and_said() {
+        let (m, a, errors) = amounts(
+            "Date,Description,Amount\n11/03/2026,Coffee,-4.50\n11/19/2026,Refund,12.00\nTotal,,7.50\n",
+        );
+        assert_eq!(m.date_format, Some(DateFormat::Mdy));
+        assert_eq!(a, ["-4.50", "12.00"]);
+        assert_eq!(errors.iter().map(|e| e.row).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn a_card_file_out_of_order_keeps_its_one_readable_format() {
+        // Chase cards sort by post date; the transaction dates before it jump about.
+        let days = [
+            "28", "25", "27", "21", "26", "19", "22", "18", "20", "11", "17", "09", "14",
+        ];
+        let mut text =
+            "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n".to_owned();
+        for d in days {
+            text += &format!("11/{d}/2026,11/29/2026,SHOP {d},Shopping,Sale,-10.00,\n");
+        }
+        let (m, a, errors) = amounts(&text);
+        assert_eq!(m.date_format, Some(DateFormat::Mdy));
+        assert_eq!((a.len(), errors.len()), (13, 0));
     }
 
     #[test]

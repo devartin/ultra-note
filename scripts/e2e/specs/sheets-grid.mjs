@@ -4,7 +4,8 @@
 // controller, since the cells are drawn on a canvas):
 //   entry        dates show as dates (=DATE, =EDATE), times as 15:30 in the formula bar, =1/3 and an 18-digit number
 //                fit a default column instead of #########, "Plain text" keeps numbers visible
-//   toolbar      at 1280 px the Number, Text and Σ Functions groups stay on the toolbar; at 1280, 1024 and 900 px the
+// (Labels follow the calmer toolbar of 2026-12-24; this spec has not been run since: WebDriver needs the Linux build.)
+//   toolbar      every tool is in view at 1280, 1024 and 900 px; the
 //                least-used groups collapse into More first, nothing spills, and the page has no 1px scroll
 //   icon         an uploaded image as the spreadsheet's icon shows in its header
 //   formulas     Σ Functions → Sum commits with Enter; a named cell (TaxRate) used in =B1*TaxRate commits on Enter and
@@ -195,9 +196,9 @@ export async function gtkFile(s, path, { save = false, ms = 15000 } = {}) {
   }
   throw new Error('the file chooser did not take the path');
 }
-/** Open a header menu (Import / Export) and pick an item with real pointer events. */
-export async function headerMenu(s, port, button, item) {
-  await s.exec(`const b=[...document.querySelectorAll('header button')].find(b=>b.textContent.trim()===arguments[0]);b&&b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`, [button]);
+/** Open a menu of the tools ("Insert", "More spreadsheet tools") and pick an item with real pointer events. */
+export async function toolMenu(s, port, button, item) {
+  await s.exec(`const b=document.querySelector('.emp-sheet-toolbar button[aria-label="'+arguments[0]+'"]');b&&b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`, [button]);
   await sleep(700);
   const at = await s.exec(`const m=[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.includes(arguments[0]));if(!m)return null;const r=m.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}`, [item]);
   if (!at) throw new Error(`no menu item "${item}" under ${button}`);
@@ -205,31 +206,20 @@ export async function headerMenu(s, port, button, item) {
 }
 export const toasts = (s) => s.exec(`return [...document.querySelectorAll('.emp-toast')].map(t=>t.textContent.replace(/\\s+/g,' ').trim())`);
 
-/** Which toolbar groups are on the bar (not collapsed into "More"), and whether anything spills past it. */
+/** The keys of the toolbar, those out of view, and whether anything spills past it. */
 export const toolbarGroups = (s) =>
   s.exec(
-    `const bar=document.querySelector('.emp-sheet-toolbar');if(!bar)return null;const g=[...bar.querySelectorAll('.emp-tb-group[data-group]')];` +
-      `return {shown:g.filter(e=>!e.hasAttribute('data-collapsed')).map(e=>e.dataset.group),collapsed:g.filter(e=>e.hasAttribute('data-collapsed')).map(e=>e.dataset.group),` +
-      `spill:Math.max(0,...g.filter(e=>!e.hasAttribute('data-collapsed')).map(e=>Math.ceil(e.getBoundingClientRect().right-bar.getBoundingClientRect().right)))}`,
+    `const bar=document.querySelector('.emp-sheet-toolbar');if(!bar)return null;const box=bar.getBoundingClientRect();const k=[...bar.querySelectorAll('button')];const past=k.map(e=>Math.ceil(e.getBoundingClientRect().right-box.right));` +
+      `return {keys:k.map(e=>e.getAttribute('aria-label')),outside:k.filter((e,i)=>past[i]>0).map(e=>e.getAttribute('aria-label')),spill:Math.max(0,...past)}`,
   );
+/** The key at the end of the tools. */
+export const MORE = 'More spreadsheet tools';
 
-/**
- * Open Σ Functions with real clicks: from the toolbar, or, when the window is too narrow for the Functions group,
- * from More tools → Insert function. Returns where it was found.
- */
+/** Open the menu beside Sum (Average, Count …) with a real click. */
 export async function openFunctions(s) {
-  const g = await toolbarGroups(s);
-  if (g?.shown.includes('fx')) {
-    await s.click(await s.find('.emp-sheet-toolbar [data-group="fx"] button[aria-label="Functions"]'));
-    await sleep(700);
-    return 'toolbar';
-  }
-  await s.click(await s.find('.emp-sheet-toolbar button[aria-label="More tools"]'));
+  await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Average, count and other functions"]'));
   await sleep(700);
-  await s.exec(`const t=[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Insert function');t&&t.focus()`);
-  await s.keys(KEY.right);
-  await sleep(600);
-  return 'more';
+  return 'toolbar';
 }
 
 /**
@@ -304,11 +294,9 @@ export default async function run({ shots }) {
           continue;
         }
         expect(g.spill === 0, `${w}px: a toolbar group spills ${g.spill}px past the bar`);
-        if (inner >= 1280) expect(['num', 'font', 'fx'].every((k) => g.shown.includes(k)), `${w}px: the toolbar shows ${g.shown.join(', ')}; Number, Text and Functions should stay on it`);
-        // Collapsing follows the priority: data first, then align, insert (filter, chart), then num, fx, font.
-        const order = ['data', 'align', 'insert', 'num', 'fx', 'font'];
-        const k = g.collapsed.length;
-        expect(order.slice(0, k).every((x) => g.collapsed.includes(x)), `${w}px: collapsed ${g.collapsed.join(', ') || 'nothing'}, expected the first ${k} of ${order.join(', ')}`);
+        void inner;
+        // Every tool is in view at every width (words turn into icons in a narrow window).
+        expect(g.keys.length >= 12 && g.outside.length === 0, `${w}px: ${g.keys.length} tools, out of view: ${g.outside.join(', ')}`);
         const page = await s.exec(`const c=document.querySelector('.emp-content');return {sh:c.scrollHeight,ch:c.clientHeight,sw:c.scrollWidth,cw:c.clientWidth}`);
         expect(page.sh <= page.ch && page.sw <= page.cw, `${w}px: the spreadsheet page scrolls (${page.sw}×${page.sh} in ${page.cw}×${page.ch})`);
       }
@@ -346,9 +334,7 @@ export default async function run({ shots }) {
       await type(s, 'A6', 'Total');
       // Σ → Sum, then Enter commits it (SH-08).
       await sel(s, 'B6');
-      // A real click: the menu opens on pointer events.
-      await openFunctions(s);
-      await s.exec(`const m=[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()==='Sum');m&&m.click()`);
+      await s.click(await s.find('.emp-sheet-toolbar button[aria-label="Sum"]'));
       await sleep(700);
       await s.keys(KEY.enter);
       await sleep(800);
@@ -595,14 +581,14 @@ export default async function run({ shots }) {
 
     await step('conditional formatting', async () => {
       await selRange(s, 'B2:B5');
-      await s.exec(`const b=document.querySelector('button[aria-label="Conditional formatting"]');b&&b.click()`);
+      await toolMenu(s, port, MORE, 'Color rules');
       await sleep(900);
       await s.exec(`const b=[...document.querySelectorAll('[data-radix-popper-content-wrapper] button')].find(b=>/Red → yellow → green/.test(b.textContent));b&&b.click()`);
       await sleep(1500);
       await s.keys(KEY.escape);
       await sleep(400);
       await selRange(s, 'B2:B5');
-      await s.exec(`const b=document.querySelector('button[aria-label="Conditional formatting"]');b&&b.click()`);
+      await toolMenu(s, port, MORE, 'Color rules');
       await sleep(900);
       await s.exec(`const b=[...document.querySelectorAll('[data-radix-popper-content-wrapper] [role=radio],[data-radix-popper-content-wrapper] button')].find(b=>b.textContent.trim()==='Highlight');b&&b.click()`);
       await sleep(600);
@@ -615,7 +601,7 @@ export default async function run({ shots }) {
       const listed = (await u.text('[data-radix-popper-content-wrapper]').catch(() => '')).replace(/\s+/g, ' ');
       await s.keys(KEY.escape);
       await sleep(500);
-      expect(/Greater than 1000/.test(listed) && /Colour scale/.test(listed), `rules listed: ${listed.slice(-160)}`);
+      expect(/Greater than 1000/.test(listed) && /Color scale/.test(listed), `rules listed: ${listed.slice(-160)}`);
       const rows = await cells(s, 'A2:B5');
       const rent = rows.findIndex((r) => r[0] === 'Rent');
       const small = rows.findIndex((r) => r[0] === 'Mobile' || r[0] === 'Phone');
@@ -648,7 +634,7 @@ export default async function run({ shots }) {
       await openFunctions(s);
       await sleep(100);
       const fns = await s.exec(`return [...document.querySelectorAll('[role=menuitem]')].map(e=>e.textContent.trim())`);
-      expect(fns.includes('Sum'), `Σ Functions after context menus: ${fns.slice(0, 6).join(' | ') || 'nothing opened'}`);
+      expect(fns.includes('Average'), `Σ Functions after context menus: ${fns.slice(0, 6).join(' | ') || 'nothing opened'}`);
       await s.keys(KEY.escape);
       await sleep(400);
     });
@@ -696,7 +682,7 @@ export default async function run({ shots }) {
     await step('files', async () => {
       await put(s, 'P2', '=SEQUENCE(3)');
       const xl = join(files, 'budget.xlsx');
-      await headerMenu(s, port, 'Export', 'Excel workbook');
+      await toolMenu(s, port, MORE, 'Export as Excel');
       await gtkFile(s, xl, { save: true });
       const t0 = Date.now();
       while (!existsSync(xl) && Date.now() - t0 < 10000) await sleep(300);
@@ -711,19 +697,19 @@ export default async function run({ shots }) {
       // CSV into this sheet at J5 (SH-10), through the native chooser.
       writeFileSync(join(files, 'people.csv'), 'Name,Age\nAna,31\nBen,"4,2"\n');
       await sel(s, 'J5');
-      await headerMenu(s, port, 'Import', 'CSV into this sheet');
+      await toolMenu(s, port, 'Insert', 'A CSV file at');
       await gtkFile(s, join(files, 'people.csv'));
       await sleep(2000);
       const got = await cells(s, 'J5:K7');
       expect(got[0][0] === 'Name' && got[1][0] === 'Ana' && got[2][1] === '4,2', `CSV inserted at J5: ${JSON.stringify(got)}`);
       // The CSV as a new spreadsheet (SH-09), then the .xlsx (SH-27).
       const before = await u.hash();
-      await headerMenu(s, port, 'Import', 'as a new spreadsheet');
+      await toolMenu(s, port, MORE, 'as a new spreadsheet');
       await gtkFile(s, join(files, 'people.csv'));
       await u.waitText('Created “people”', 15000);
       await sleep(1500);
       expect((await u.hash()) !== before && (await s.exec(`return !!document.querySelector('.emp-sheet-grid')`)), 'a CSV imported "as a new spreadsheet" did not open as a spreadsheet');
-      await headerMenu(s, port, 'Import', 'as a new spreadsheet');
+      await toolMenu(s, port, MORE, 'as a new spreadsheet');
       await gtkFile(s, xl);
       await u.waitText('Created “budget”', 15000);
       const t = await toasts(s);

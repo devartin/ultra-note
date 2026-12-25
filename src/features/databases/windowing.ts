@@ -148,3 +148,41 @@ export const SLOT_SPARE = 6;
 export function rowSlots(current: number, rendered: number): number {
   return rendered > current ? rendered + SLOT_SPARE : current;
 }
+
+// ───────────────────────────────────────────────────────────────────────────── the sparse index (index → row id)
+
+/**
+ * The index of a flat view holds only the windows in memory, so its keys have gaps. These two keep every key at its
+ * real position; packing the keys (`0, 1, 2, …`) moved rows by as many places as there were rows not loaded.
+ */
+
+/** Row ids after `gone` are deleted: every later key moves up by the number of deleted keys before it. */
+export function removeFromIndex<T extends string>(index: ReadonlyMap<number, T>, gone: ReadonlySet<string>): Map<number, T> {
+  const out = new Map<number, T>();
+  let removed = 0;
+  for (const k of [...index.keys()].sort((a, b) => a - b)) {
+    const id = index.get(k)!;
+    if (gone.has(id)) removed++;
+    else out.set(k - removed, id);
+  }
+  return out;
+}
+
+/**
+ * Moves the row at `from` to be at `to` (its index afterwards), with the rows it lands between. `null` when there is
+ * nothing to do or neither neighbour is loaded, so there is no telling where it would go.
+ */
+export function moveInIndex<T extends string>(index: ReadonlyMap<number, T>, from: number, to: number): { index: Map<number, T>; beforeId?: T; afterId?: T } | null {
+  const id = index.get(from);
+  if (id === undefined || from === to || to < 0) return null;
+  const down = to > from;
+  const beforeId = index.get(down ? to + 1 : to);
+  const afterId = index.get(down ? to : to - 1);
+  if (beforeId === undefined && afterId === undefined) return null;
+  const next = new Map(index);
+  const put = (k: number, v: T | undefined) => (v === undefined ? next.delete(k) : next.set(k, v));
+  if (down) for (let k = from + 1; k <= to; k++) put(k - 1, index.get(k));
+  else for (let k = from - 1; k >= to; k--) put(k + 1, index.get(k));
+  next.set(to, id);
+  return { index: next, beforeId, afterId };
+}

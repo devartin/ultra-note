@@ -14,12 +14,14 @@
  *   rolling     elements holding a number that were animated (style mutation or WAAPI) after route-ready
  * Run with --runs 3 for a median. Output: a table, and JSON with --out.
  *
- *   NODE_PATH=/opt/node-tools/node_modules node scripts/gates/settle.js --port 1702 [--routes home,money] \
+ * A screen that is broken or not set up is not measured, and fails the gate. The exit code is 1 when any row fails.
+ *
+ *   node scripts/gates/settle.js --port 1702 [--routes home,money,@habits/stats] [--routes-file f.json] \
  *     [--themes light,dark] [--reduced-motion] [--runs 3] [--window 3000] [--out settle.json]
  */
 'use strict';
 const fs = require('fs');
-const { parseArgs, loadPlaywright, openRoute, median, table } = require('./lib');
+const { parseArgs, launch, resolveRoutes, openRoute, deadReason, reportDead, median, table } = require('./lib');
 
 const MUST = 300;
 const TARGET = 150;
@@ -181,12 +183,14 @@ function analyse(S, windowMs) {
 
 (async () => {
   const opts = parseArgs(process.argv);
-  const { chromium } = loadPlaywright();
-  const browser = await chromium.launch();
+  const browser = await launch();
+  const routes = await resolveRoutes(browser, opts);
   const results = [];
+  const dead = [];
   for (const theme of opts.themes) {
-    for (const route of opts.routes) {
+    for (const { name, route } of routes) {
       const runs = [];
+      let why = null;
       for (let i = 0; i < opts.runs; i++) {
         const ctxOpts = { ...opts };
         const { ctx, page, ready, errors } = await (async () => {
@@ -198,28 +202,31 @@ function analyse(S, windowMs) {
           } };
           return openRoute(pw, ctxOpts, route, theme);
         })();
-        if (!ready) {
-          runs.push({ ready: false, errors });
+        if (ready) await page.waitForFunction(() => window.__empSettle && window.__empSettle.done, null, { timeout: opts.window + 15000, polling: 100 });
+        why = await deadReason(page, route, { ready, errors });
+        if (why) {
           await ctx.close();
-          continue;
+          break;
         }
-        await page.waitForFunction(() => window.__empSettle && window.__empSettle.done, null, { timeout: opts.window + 15000, polling: 100 });
         const S = await page.evaluate(() => window.__empSettle);
         runs.push({ ready: true, readyAt: Math.round(ready.t), readyDetail: ready.detail, errors, ...analyse(S, opts.window) });
         await ctx.close();
       }
-      const ok = runs.filter((r) => r.ready);
+      if (why) {
+        dead.push({ name, theme, dead: why });
+        continue;
+      }
       results.push({
-        route,
+        route: name,
         theme,
         motion: opts.motion,
         runs,
-        settle: median(ok.map((r) => r.settle)),
-        continuous: ok.some((r) => r.continuous),
-        idle: ok.length ? Math.max(...ok.map((r) => r.idle.length)) : null,
-        changed: ok.length ? Math.max(...ok.map((r) => r.changed)) : null,
-        late: ok.length ? Math.max(...ok.map((r) => r.late)) : null,
-        rolling: ok.length ? Math.max(...ok.map((r) => r.rolling)) : null,
+        settle: median(runs.map((r) => r.settle)),
+        continuous: runs.some((r) => r.continuous),
+        idle: Math.max(...runs.map((r) => r.idle.length)),
+        changed: Math.max(...runs.map((r) => r.changed)),
+        late: Math.max(...runs.map((r) => r.late)),
+        rolling: Math.max(...runs.map((r) => r.rolling)),
       });
     }
   }
@@ -227,17 +234,19 @@ function analyse(S, windowMs) {
   const rows = results.map((r) => ({
     route: r.route.length > 28 ? r.route.slice(0, 26) + '…' : r.route,
     theme: r.theme,
-    'settle ms': r.settle === null ? 'no ready' : r.continuous ? `${r.settle}+ (live)` : r.settle,
+    'settle ms': r.continuous ? `${r.settle}+ (live)` : r.settle,
     idle: r.idle,
     changed: r.changed,
     late: r.late,
     rolling: r.rolling,
-    gate: r.settle === null ? 'fail' : !r.continuous && r.settle <= MUST && r.changed === 0 && r.rolling === 0 ? (r.settle <= TARGET ? 'pass' : 'pass (> target)') : 'fail',
+    gate: !r.continuous && r.settle <= MUST && r.changed === 0 && r.rolling === 0 ? (r.settle <= TARGET ? 'pass' : 'pass (> target)') : 'fail',
   }));
-  if (opts.out) fs.writeFileSync(opts.out, JSON.stringify({ when: new Date().toISOString(), opts, must: MUST, target: TARGET, results }, null, 2));
+  if (opts.out) fs.writeFileSync(opts.out, JSON.stringify({ when: new Date().toISOString(), opts, must: MUST, target: TARGET, results, dead }, null, 2));
   if (opts.json) console.log(JSON.stringify(results, null, 2));
   console.log(table(rows, ['route', 'theme', 'settle ms', 'idle', 'changed', 'late', 'rolling', 'gate']));
   console.log(`median of ${opts.runs} run(s), window ${opts.window} ms, motion ${opts.motion} · gate: settle ≤ ${MUST} ms (target ≤ ${TARGET}), no number changes or rolls after route-ready`);
+  if (rows.some((r) => r.gate === 'fail')) process.exitCode = 1;
+  reportDead(dead);
 })().catch((e) => {
   console.error(e);
   process.exit(1);

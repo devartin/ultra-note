@@ -201,6 +201,76 @@ fn correlation_id() -> String {
     hex::encode(b)
 }
 
+/// One plain sentence or two for a store error that carries no path, SQL or text of its own: what happened and what to do.
+/// The names in `NotFound` and `TooLarge` are the code's ("row", "kv value"), so they are never shown.
+fn plain_store_error(e: &emp_store::StoreError) -> String {
+    use emp_store::StoreError as S;
+    match e {
+        S::Locked => "Ultranote is locked. Unlock it and try again.",
+        S::BadPassword { .. } => "That password or recovery key isn’t right.",
+        S::RateLimited { .. } => "Too many wrong tries. Wait a little, then try again.",
+        S::ReauthRequired => "Confirm your password to continue.",
+        S::NotFound(_) => "That isn’t there any more. It may have been moved to Trash or deleted.",
+        S::Conflict { .. } => "This changed somewhere else in the meantime. Look at it again, then try once more.",
+        S::Crypto(_) => "This couldn’t be unlocked. It is damaged, or it belongs to another workspace.",
+        S::Damaged { .. } => {
+            "One item is damaged and couldn’t be read. Everything else is safe. A backup may still have it."
+        }
+        S::Integrity(_) => {
+            "This file is incomplete or was changed, perhaps because a copy was cut short. Copy it again, or choose another."
+        }
+        S::SchemaTooNew { .. } => {
+            "This was made with a newer version of Ultranote. Update the app, then open it again."
+        }
+        S::TooLarge(_) => "That is more than Ultranote can take at once. Try it with less.",
+        S::Unsupported(_) => "That isn’t possible here.",
+        S::Cancelled => "Cancelled.",
+        S::DeviceKeyUnavailable => {
+            "Your system didn’t let Ultranote read its key. Unlock your keychain, then try again."
+        }
+        _ => "Something went wrong. Try again.",
+    }
+    .to_owned()
+}
+
+/// The store's reasons that are written for whoever made the call ("not a sibling", "unknown property"), in words for
+/// the person: what they can do. A reason that already reads as one is not here.
+fn plain_invalid(message: &str) -> Option<&'static str> {
+    Some(match message {
+        "the page is in the trash" => "This page is in Trash. Restore it first.",
+        "the row is in the trash" => "This row is in Trash. Restore it first.",
+        "the workbook is in the trash" => "This spreadsheet is in Trash. Restore it first.",
+        "the row is not in Trash" => "This row was restored in the meantime, so it stays.",
+        "page tree is too deep" => {
+            "Pages can’t go that deep inside one another. Choose a place higher up."
+        }
+        "the title property cannot be deleted" => "The first column stays: it names every row.",
+        "names cannot be empty" => "Give it a name.",
+        "a database needs at least one view" => "A database keeps at least one view.",
+        "only documents can be projects" => "Only a document can become a project.",
+        "unknown property"
+        | "not a sibling"
+        | "not a row of this database"
+        | "not a relation"
+        | "not a secret property"
+        | "no such block"
+        | "the page is not a database"
+        | "the property has no options"
+        | "computed cells only"
+        | "invalid parent"
+        | "invalid number of rows"
+        | "invalid width"
+        | "expected YYYY-MM-DD"
+        | "document must be an object"
+        | "document root must be of type 'doc'"
+        | "document nesting is too deep"
+        | "unsupported document schemaVersion" => {
+            "That didn’t work, and nothing was changed. Close this and open it again, then try once more."
+        }
+        _ => return None,
+    })
+}
+
 impl From<emp_store::StoreError> for ApiError {
     fn from(e: emp_store::StoreError) -> Self {
         use emp_store::StoreError as S;
@@ -217,13 +287,19 @@ impl From<emp_store::StoreError> for ApiError {
             }
             S::Internal(_) => return ApiError::internal("store"),
             // Shown in toasts as is: the reason alone, as a sentence ("invalid request: …" is jargon; ED-24, DB-29).
+            S::Invalid { message, .. } if plain_invalid(message).is_some() => {
+                plain_invalid(message).unwrap_or_default().to_owned()
+            }
             S::Invalid { message, .. } => {
                 let mut c = message.chars();
                 c.next().map_or_else(String::new, |f| {
                     f.to_uppercase().collect::<String>() + c.as_str()
                 })
             }
-            other => other.to_string(),
+            other => {
+                tracing::debug!(code = other.code(), "store error");
+                plain_store_error(other)
+            }
         };
         let mut out = ApiError::new(code, message);
         if let Some(f) = e.field() {
@@ -413,6 +489,84 @@ mod tests {
         let e: ApiError = emp_store::StoreError::Io(io).into();
         assert_eq!(e.code, ErrorCode::Io);
         assert!(!e.message.contains("alice"));
+    }
+
+    #[test]
+    fn reasons_written_for_the_caller_reach_nobody() {
+        let say = |m: &str| ApiError::from(emp_store::StoreError::invalid_field("values", m));
+        let e = say("unknown property");
+        assert_eq!(e.code, ErrorCode::Invalid);
+        assert!(e.message.starts_with("That didn’t work"), "{}", e.message);
+        assert_eq!(
+            say("the row is in the trash").message,
+            "This row is in Trash. Restore it first."
+        );
+        // A reason that reads well stays, as a sentence.
+        assert_eq!(
+            say("each part must be more than zero").message,
+            "Each part must be more than zero"
+        );
+    }
+
+    #[test]
+    fn store_errors_are_plain_words() {
+        use emp_store::StoreError as S;
+        let all = vec![
+            S::Locked,
+            S::BadPassword {
+                retry_after_ms: None,
+            },
+            S::RateLimited {
+                retry_after_ms: 1000,
+            },
+            S::ReauthRequired,
+            S::NotFound("db_rows"),
+            S::Conflict { current_rev: 7 },
+            S::Damaged {
+                table: "db_rows",
+                id: "0192f3".into(),
+            },
+            S::Integrity("the file is too short".into()),
+            S::SchemaTooNew {
+                found: 99,
+                known: 12,
+            },
+            S::TooLarge("kv value"),
+            S::Unsupported("this vault has no password"),
+            S::Cancelled,
+            S::DeviceKeyUnavailable,
+        ];
+        for e in all {
+            let code = e.code();
+            let api: ApiError = e.into();
+            // The device key's own code is for the screen of a workspace that did not open; over IPC it is INTERNAL.
+            let sent = ErrorCode::parse(code).unwrap_or(ErrorCode::Internal);
+            assert_eq!(api.code.as_str(), sent.as_str());
+            for jargon in [
+                "vault",
+                "integrity",
+                "db_rows",
+                "schema",
+                "record",
+                "kv ",
+                "re-auth",
+                "failure",
+                "0192f3",
+                "too short",
+                "not found",
+            ] {
+                assert!(
+                    !api.message.contains(jargon),
+                    "{jargon:?} in {:?}",
+                    api.message
+                );
+            }
+            assert!(api.message.chars().next().is_some_and(char::is_uppercase));
+            assert!(api.message.ends_with('.'));
+        }
+        // A reason the person can act on is still said as it is.
+        let api: ApiError = S::invalid("choose a day").into();
+        assert_eq!(api.message, "Choose a day");
     }
 
     #[test]

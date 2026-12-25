@@ -8,6 +8,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Skeleton } from '@/ui/Skeleton';
 import { cn } from '@/lib/cn';
+import { isPhone } from '@/lib/phone';
 
 const VIEWS: Record<string, { load: () => Promise<{ default: ComponentType<NodeViewProps> }>; height: number }> = {
   image: { load: () => import('./ImageView'), height: 220 },
@@ -18,6 +19,12 @@ const VIEWS: Record<string, { load: () => Promise<{ default: ComponentType<NodeV
   sheetEmbed: { load: () => import('./SheetEmbedView'), height: 240 },
   watchlist: { load: () => import('./WatchlistView'), height: 220 },
 };
+
+// The iPhone shows these as a card that opens its own screen (src/mobile/notes). The test is written out so that a desktop
+// build drops the import.
+if ((import.meta.env.VITE_PHONE === 'only' || import.meta.env.VITE_ALLOW_MOCK === '1' || import.meta.env.VITE_BRIDGE === '1') && isPhone) {
+  for (const name of ['databaseView', 'chart', 'kpi', 'sheetEmbed', 'watchlist']) VIEWS[name] = { load: () => import('@/mobile/notes/EmbedCard'), height: 60 };
+}
 
 const lazies = new Map<string, ComponentType<NodeViewProps>>();
 function lazyFor(name: string): ComponentType<NodeViewProps> {
@@ -73,7 +80,7 @@ export function LazyMount({ height, children, className }: { height: number; chi
     return () => io.disconnect();
   }, [visible]);
   return (
-    <div ref={ref} className={className}>
+    <div ref={ref} className={className} data-offscreen={visible ? undefined : ''}>
       {visible ? children : <Skeleton height={height} radius={10} />}
     </div>
   );

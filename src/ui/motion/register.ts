@@ -1,18 +1,20 @@
 /**
- * The motion register (docs/design/ULTRANOTE-1.0.md §4, which amends docs/DESIGN.md §7). Every animation in Ultranote
+ * The motion register (docs/design/LOOK.md §7 on top of docs/design/ULTRANOTE-1.0.md §4). Every animation in Ultranote
  * belongs to exactly one tier, and the tier sets its budget. register.test.ts enforces the budgets against this table
  * and scans every stylesheet and every TS/TSX file in src/ for durations that are not registered.
  *
- *   C0 instant    typing, caret, selection, scrolling, keyboard navigation in lists, tab panels, the
- *                 keyboard-opened palette, editor menus opened by typing          0ms; content present at frame 1
- *   C1 micro      hover fade-in (100), press .98 (keys and cards, 100), caret rotation (120), expand / collapse (160 grid
- *                 rows + opacity), checkbox tick and strike-through (160), row insert / remove (160 fade + 4px),
- *                 menus / popovers / tooltips (.98 → 1 + fade, 120), tab underline slide (140)
- *                                                                  100–160ms; ease-out; opacity / transform only
- *   C2 small      sidebar hide / show (200), dialogs and the pointer-opened palette (180, .98 → 1 + fade), toasts
+ *   C0 instant    typing, caret, selection, scrolling, keyboard navigation in lists, tabs and their panels, hover (it
+ *                 leaves in 160), the keyboard-opened palette, editor menus opened by typing
+ *                                                                  0ms; content present at frame 1
+ *   C1 micro      press .985 (keys and cards, 90), caret rotation (120), expand / collapse (160 grid rows + opacity),
+ *                 checkbox tick (fill 100, mark 150), strike-through (160), row insert / remove (160 fade + 4px),
+ *                 menus / popovers / tooltips (3px, .985 → 1 + fade, 140)
+ *                                                                  90–160ms; ease-out; opacity / transform only
+ *   C2 small      sidebar hide / show (200), dialogs and the pointer-opened palette (140, .985 → 1 + fade), toasts
  *                 (200 slide-up), route change (120 content crossfade), skeleton → content (120), the page icon and
  *                 title morph from the sidebar to the page header (200)                          ≤ 240ms; no overshoot
- *   C3 signature  exactly three: vault unlock, app build (its length is the real work), reconcile success
+ *   C3 signature  exactly four: vault unlock, app build (its length is the real work), reconcile success, and the day
+ *                 catching up (the now line on Home travels from the last close to now, once per launch)
  *                                                                  ≤ 600ms including delays; skippable
  *
  * Reduced motion: everything, signatures included, is instant or a ≤ 80ms opacity fade (REDUCED_FADE_MS). CSS gets
@@ -28,8 +30,8 @@ export type MotionClass = "C0" | "C1" | "C2" | "C3";
 export interface ClassBudget {
   label: string;
   /**
-   * Shortest allowed entrance, ms, for an entry that animates in at all (in > 0). The brief's micro tier is 100–160ms
-   * (hover and press included); its small tier names 120ms crossfades (route change, skeleton) next to 180–240ms.
+   * Shortest allowed entrance, ms, for an entry that animates in at all (in > 0). The micro tier is 90–160ms
+   * (press included); its small tier names 120ms crossfades (route change, skeleton) next to 180–240ms.
    */
   minIn: number;
   /** Longest allowed entrance, ms (for C3: including any delay). */
@@ -41,8 +43,8 @@ export interface ClassBudget {
 }
 
 export const CLASSES: Record<MotionClass, ClassBudget> = {
-  C0: { label: "instant", minIn: 0, maxIn: 0, maxOut: 120, overshoot: false },
-  C1: { label: "micro", minIn: 100, maxIn: 160, maxOut: 160, overshoot: false },
+  C0: { label: "instant", minIn: 0, maxIn: 0, maxOut: 160, overshoot: false },
+  C1: { label: "micro", minIn: 90, maxIn: 160, maxOut: 160, overshoot: false },
   C2: { label: "small", minIn: 120, maxIn: 240, maxOut: 240, overshoot: false },
   C3: { label: "signature", minIn: 0, maxIn: 600, maxOut: 600, overshoot: false },
 };
@@ -53,8 +55,8 @@ export const MAX_NON_SIGNATURE_MS = CLASSES.C2.maxIn;
 /** Under reduced motion every animation is instant or an opacity fade of at most this long (brief §4). */
 export const REDUCED_FADE_MS = 80;
 
-/** Press scale on keys and cards (brief §4; CSS mirror: --press-scale in tokens.css). */
-export const PRESS_SCALE = 0.98;
+/** Press scale on keys and cards (LOOK.md §7; CSS mirror: --press-scale in tokens.css). */
+export const PRESS_SCALE = 0.985;
 
 export interface MotionEntry {
   cls: MotionClass;
@@ -71,22 +73,21 @@ export const REGISTER = {
   // ── C0 instant
   typing: { cls: "C0", in: 0, out: 0, where: "everywhere: typing, caret, selection, scrolling" },
   rowSelect: { cls: "C0", in: 0, out: 0, where: "selection and keyboard highlight in lists, tables, menus, the sidebar ([aria-selected], [aria-current], [data-highlighted])" },
-  tabSwitch: { cls: "C0", in: 0, out: 0, where: "tab panels (ui/Tabs.tsx TabPanel, databases/ViewTabs.tsx)" },
+  tabSwitch: { cls: "C0", in: 0, out: 0, where: "tabs and tab panels (ui/Tabs.tsx, databases/ViewTabs.tsx): the raised key and the content change at once" },
   segmented: { cls: "C0", in: 0, out: 0, where: "ui/Segmented.tsx" },
   keyboardOverlay: { cls: "C0", in: 0, out: 80, where: "the palette opened with ⌘K (CommandPalette.tsx); editor menus opened by typing / or @ (editor/menus/Floating.tsx); the formula autocomplete (sheets/FormulaAssist.tsx)" },
   highlightPlate: { cls: "C0", in: 0, out: 0, where: "ui/GlideHighlight.tsx" },
   themeSwitch: { cls: "C0", in: 0, out: 0, where: "theme and accent changes apply at once (lib/bootPrefs.ts, motion/themeTransition.ts)" },
   // ── C1 micro
-  hover: { cls: "C1", in: 100, out: 120, where: "--dur-hover in every :hover rule (components.css, material.css, editor.css, grid.css, shell.css, finance.css, markets.css); --dur-hover-out on the base rule" },
+  hover: { cls: "C0", in: 0, out: 160, where: "--dur-hover in every :hover rule (components.css, material.css, editor.css, grid.css, shell.css, finance.css, markets.css); --dur-hover-out on the base rule" },
   shellHover: { cls: "C1", in: 100, out: 100, where: "shell.css .emp-sb-row / .emp-sb-new, projects.css rows (background fade on :hover only)" },
-  keyPress: { cls: "C1", in: 100, out: 100, where: "scale(var(--press-scale)) .98: material.css .slab:active, .keycap[data-down], .panel[data-raise]:active, components.css .emp-pressable / .emp-choice / .emp-card[data-interactive], databases.css .edb-card, home.css .hm-start-tile, calendar.css .cal-chip / .cal-block / .cal-add / .cal-src" },
+  keyPress: { cls: "C1", in: 90, out: 90, where: "scale(var(--press-scale)) .985 and the light goes: material.css .slab:active, .keycap[data-down], .panel[data-raise]:active, components.css .emp-pressable / .emp-choice / .emp-card[data-interactive], databases.css .edb-card, home.css .hm-start-tile, calendar.css .cal-chip / .cal-block / .cal-add / .cal-src" },
   kbdPress: { cls: "C1", in: 100, out: 120, where: "motion/keycaps.ts (full-chord matches only)" },
-  checkboxTick: { cls: "C1", in: 160, out: 80, where: "components.css .emp-check-tick (kit checkbox ui/Checkbox.tsx: Home to-dos, editor to-dos, board cards, Habits; and its grid twin databases/properties/CellView.tsx MiniCheck: database checkbox cells, row selection); the ink cap fades out in 80ms" },
+  checkboxTick: { cls: "C1", in: 150, out: 80, where: "components.css .emp-check-tick (kit checkbox ui/Checkbox.tsx: Home to-dos, editor to-dos, board cards, Habits; and its grid twin databases/properties/CellView.tsx MiniCheck: database checkbox cells, row selection); the fill comes in over 100ms and leaves in 80ms" },
   strikeThrough: { cls: "C1", in: 160, out: 160, where: "components.css [data-celebrate] .emp-check-label::after, editor.css .emp-todo-inline, home.css .hm-todo-title (drawn left to right)" },
   switchThumb: { cls: "C1", in: 140, out: 140, where: ".emp-switch-thumb" },
-  menuOpen: { cls: "C1", in: 120, out: 80, where: ".emp-pop (menus, popovers, selects; pointer or keyboard; its first painted frame held to the start by steadyFade.ts installEntranceGuard), editor/menus/Floating.tsx (slash, mention, link, format bar) when opened with the pointer" },
-  tooltip: { cls: "C1", in: 120, out: 60, where: ".emp-tip (.98 → 1 + fade)" },
-  tabUnderline: { cls: "C1", in: 140, out: 140, where: "ui/TabSlider.tsx .emp-tab-slider (ui/Tabs.tsx, databases/ViewTabs.tsx): one bar slides under the active tab" },
+  menuOpen: { cls: "C1", in: 140, out: 80, where: ".emp-pop (menus, popovers, selects; pointer or keyboard; its first painted frame held to the start by steadyFade.ts installEntranceGuard), editor/menus/Floating.tsx (slash, mention, link, format bar) when opened with the pointer" },
+  tooltip: { cls: "C1", in: 140, out: 60, where: ".emp-tip (3px, .985 → 1 + fade)" },
   disclosureCaret: { cls: "C1", in: 120, out: 120, where: ".emp-caret (ui/Disclosure.tsx), shell.css sidebar carets, settings.css .st-more, editor.css .emp-chevron, database group carets" },
   sectionExpand: { cls: "C1", in: 160, out: 160, where: ".emp-collapse (ui/Disclosure.tsx Collapse: grid rows 0fr ↔ 1fr + opacity): sidebar sections, Settings 'More options', editor toggles, database groups, row properties" },
   rowInsert: { cls: "C1", in: 160, out: 0, where: "shell.css .emp-sb-row[data-fresh] (fade + 4px); motion/useHeldOrder.ts: a row that comes into view after a re-sort" },
@@ -99,8 +100,8 @@ export const REGISTER = {
   // ── C2 small
   routeChange: { cls: "C2", in: 120, out: 0, where: "app/routes.tsx RouteOutlet: .emp-route fades in once it shows real content (motion/steadyFade.ts; content only; the old route leaves at once); calendar period and view changes" },
   skeletonSwap: { cls: "C2", in: 120, out: 0, where: "ui/Skeleton.tsx SkeletonSwap; .emp-route-skeleton" },
-  dialog: { cls: "C2", in: 180, out: 100, where: "ui/Dialog.tsx OriginPanel (.98 → 1 + fade, pointer or keyboard)" },
-  palette: { cls: "C2", in: 180, out: 100, where: "search/CommandPalette.tsx when opened with the pointer (.98 → 1 + fade, steadyFade: first frame at its start); ⌘K is keyboardOverlay" },
+  dialog: { cls: "C2", in: 140, out: 100, where: "ui/Dialog.tsx OriginPanel (.985 → 1 + fade, pointer or keyboard)" },
+  palette: { cls: "C2", in: 140, out: 100, where: "search/CommandPalette.tsx when opened with the pointer (.985 → 1 + fade, steadyFade: first frame at its start); ⌘K is keyboardOverlay" },
   toast: { cls: "C2", in: 200, out: 100, where: "ui/Toast.tsx (slide up 8px + fade)" },
   sheet: { cls: "C2", in: 200, out: 140, where: "ui/Sheet.tsx via OriginPanel (slide from the right); drag snap-back" },
   sidePeek: { cls: "C2", in: 200, out: 140, where: "shell side peek" },
@@ -116,10 +117,19 @@ export const REGISTER = {
   confirmation: { cls: "C2", in: 180, out: 180, where: "motion/Celebrate.tsx celebrate(); settings/JobProgress.tsx done check" },
   shake: { cls: "C2", in: 240, out: 0, where: "presets.shake (wrong password: x only, no rotation), components.css .emp-shake" },
   blockFlash: { cls: "C2", in: 0, out: 240, where: "editor.css .emp-block.emp-flash, components.css .emp-flash (the highlight after a jump fades out); shell.css .emp-main.emp-here (the main view's ring when the peek asked for is already open)" },
+  // iPhone (docs/design/IPHONE.md §3): only `in`/`out` for what the app moves by itself; a finger moves things with no duration.
+  phonePush: { cls: "C2", in: 240, out: 200, where: "mobile/nav/Stack.tsx: a screen slides in from the right over the one below (−28%), and back" },
+  phoneSheet: { cls: "C2", in: 240, out: 200, where: "mobile/kit/Sheet.tsx and ActionSheet.tsx: up from the bottom, back down, between detents, with the keyboard" },
+  phoneSwipe: { cls: "C1", in: 160, out: 160, where: "mobile: what a screen or a row does by itself after the finger lifts (back, row actions, pull to search): at most this, less when flicked" },
+  phoneTab: { cls: "C0", in: 0, out: 0, where: "mobile/nav/TabBar.tsx: switching tabs" },
+  // ALMANAC §8: a ticked thing inks one stroke in the day band; a welcome tile fills with its area ink from the pointer.
+  dayStroke: { cls: "C1", in: 160, out: 160, where: "ui/day DayBand (one stroke per thing ticked off; transform only)" },
+  tileFill: { cls: "C2", in: 240, out: 160, where: "features/vault Onboarding/Tile.tsx (solid ink spreads from the pointer: transform only)" },
   // ── C3 signature
   vaultUnlock: { cls: "C3", in: 600, out: 440, where: "features/vault LockScreen (signature; exit card 240 + stage 200, no blur)" },
   lifeAppBuild: { cls: "C3", in: 600, out: 200, where: "features/lifeapps BuildStage and handoff.ts (per step; length = real work)" },
   reconcileSuccess: { cls: "C3", in: 600, out: 200, where: "finance reconcile (signature)" },
+  dayCatchUp: { cls: "C3", in: 600, out: 0, where: "ui/day DayBand (signature): the now line travels from when the app was last closed to now and inks the hours missed; once per launch" },
 } as const satisfies Record<string, MotionEntry>;
 
 export type MotionName = keyof typeof REGISTER;
@@ -131,7 +141,7 @@ export function motionFor(name: MotionName): MotionEntry {
 
 /**
  * Entrance duration in seconds for motion's `transition.duration`. Under reduced motion every tier is instant except
- * the three signatures, which keep a ≤ 80ms opacity crossfade.
+ * the signatures, which keep a ≤ 80ms opacity crossfade.
  */
 export function motionSeconds(name: MotionName, reduced = false): number {
   return motionMs(name, reduced) / 1000;
@@ -151,8 +161,8 @@ export function motionOutMs(name: MotionName, reduced = false): number {
   return e.out;
 }
 
-/** The three signature moments (C3). Nothing else may claim C3. */
-export const SIGNATURE_MOMENTS: MotionName[] = ["vaultUnlock", "lifeAppBuild", "reconcileSuccess"];
+/** The four signature moments (C3; ALMANAC §8). Nothing else may claim C3. */
+export const SIGNATURE_MOMENTS: MotionName[] = ["vaultUnlock", "lifeAppBuild", "reconcileSuccess", "dayCatchUp"];
 
 /**
  * Playbacks: content the person asks to watch with a Replay button, outside the tiers because the app never starts

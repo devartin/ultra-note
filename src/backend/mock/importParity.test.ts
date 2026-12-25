@@ -14,9 +14,9 @@ import { plainText, optionsOf } from '@/features/databases/engine/values';
 import { importCell, inferColumnType } from './lib/tableImport';
 
 interface Fixture {
-  cells: { type: PropType; config: Record<string, unknown>; dayFirst: boolean; cases: [string, unknown][] }[];
-  infer: { values: string[]; type: PropType }[];
-  imports: { name: string; csv: string; target: 'new' | { properties: [string, PropType, Record<string, unknown>?][]; mapping: Record<string, string> }; out: unknown }[];
+  cells: { type: PropType; config: Record<string, unknown>; dayFirst: boolean; decimalComma?: boolean; tz?: string; cases: [string, unknown][] }[];
+  infer: { values: string[]; type: PropType; region?: string }[];
+  imports: { name: string; csv: string; settings?: Record<string, unknown>; target: 'new' | { properties: [string, PropType, Record<string, unknown>?][]; mapping: Record<string, string> }; out: unknown }[];
 }
 
 const doc = JSON.parse(readFileSync(new URL('../../../crates/emp-store/tests/fixtures/import_parity.json', import.meta.url), 'utf8')) as Fixture;
@@ -53,7 +53,7 @@ describe('table import parity with Rust (shared golden fixture)', () => {
     for (const g of doc.cells) {
       const p = { id: 'p1', name: 'P', type: g.type, config: g.config, hidden: false, sortKey: 'a' } as unknown as Property;
       for (const [input, want] of g.cases) {
-        const c = importCell(p, input, g.dayFirst);
+        const c = importCell(p, input, { dayFirst: g.dayFirst, decimalComma: g.decimalComma, tz: g.tz });
         diff(out, `${g.type}${g.dayFirst ? ' (day first)' : ''} ${JSON.stringify(input)}`, typeof c === 'string' ? c : norm(p, c.value), want);
       }
     }
@@ -62,7 +62,11 @@ describe('table import parity with Rust (shared golden fixture)', () => {
 
   it('infers column types as infer_type does', () => {
     const out: string[] = [];
-    for (const c of doc.infer) diff(out, JSON.stringify(c.values).slice(0, 120), inferColumnType(c.values), c.type);
+    for (const c of doc.infer) {
+      const [locale, currency = 'USD'] = (c.region ?? 'en-US USD').split(' ');
+      const decimalComma = new Intl.NumberFormat(locale).format(1.5).includes(',');
+      diff(out, JSON.stringify(c.values).slice(0, 120), inferColumnType(c.values, { dayFirst: false, decimalComma, currency }), c.type);
+    }
     expect(out).toEqual([]);
   });
 
@@ -88,12 +92,14 @@ describe('table import parity with Rust (shared golden fixture)', () => {
         );
         target = { databaseId: made.page.id, mapping };
       }
+      await api.settings.setVault({ patch: { locale: 'en-US', baseCurrency: 'USD', dateFormat: 'full', timezone: 'UTC', ...imp.settings } });
       const grantId = ctx.grants.register(new File([imp.csv], imp.name), 'import').grantId;
       const r = await (await api.db.importCsv({ grantId, target })).result;
       const schema = await api.db.getSchema({ id: r.databaseId });
       const columns = schema.properties.map((p) => ({
         name: p.name,
         type: p.type,
+        ...(p.type === 'money' ? { currency: p.config.currency, perRowCurrency: !!p.config.perRowCurrency } : {}),
         ...(p.type === 'select' || p.type === 'multi_select' || p.type === 'status' ? { options: optionsOf(p).map((o) => ({ name: o.name, color: o.color })) } : {}),
       }));
       const rows: RowDTO[] = [];

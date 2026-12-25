@@ -1,66 +1,90 @@
 /**
- * App shell (§6.1, brief §2): sidebar (248, resizable 200–420, hide/show, hover-peek), top bar (44px), content,
- * optional right panel (320, 280–480) and the shell-level overlays (side peek, command palette, shortcuts, templates,
- * import, project pickers, link confirmation). Below 900px the sidebar becomes an overlay.
+ * App shell (LOOK.md §1 and §5): the window is a dark chassis with the sidebar in it (240, resizable 200 to 420,
+ * hide/show, hover-peek); the page is a raised sheet 8px inside it, which holds the top bar (44px), the content and the
+ * optional right panel (320, 280 to 480). Above them the shell-level overlays (side peek, command palette, shortcuts,
+ * templates, import, project pickers, link confirmation). Below 900px the sidebar becomes an overlay.
  */
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { routeKey, routePageId, useRoute, type AppRoute } from "@/app/router";
+import { entry } from "@/app/entry";
 import { CommandPaletteEntry, RouteOutlet } from "@/app/routes";
+import { registerLatePreload } from "@/app/boot";
+import { useWizard } from "@/features/lifeapps/wizardStore";
+import { guardTables } from "@/features/calendar/eventsTable";
+import { askTrashTables, useProjectDialogs } from "@/features/projects/dialogs";
+import { isPhone } from "@/lib/phone";
 import { useReauthStore } from "@/features/settings/reauthStore";
 import { writeLockIdentity } from "@/features/vault/identity";
 import { usePrivacy } from "@/stores/privacy";
 import { useTree } from "@/stores/tree";
 import { useCompactWindow, useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
-import { ProjectDialogs } from "@/features/projects/ProjectDialogs";
+import { BarSlot } from "./barSlot";
 import { loadIconSet } from "./icons";
+import { startNeeds } from "./needs";
 import { OpenExternalPrompt } from "./OpenExternalPrompt";
-import { RightPanel } from "./RightPanel";
-import { ShortcutsDialog } from "./ShortcutsDialog";
+import { ScrollThumb } from "./ScrollThumb";
 import { SidebarFrame } from "./Sidebar/Sidebar";
 import { SidePeek } from "./SidePeek";
-import { TemplatesDialog } from "./TemplatesDialog";
 import { Topbar } from "./Topbar";
+import { useWorkspaceDialog } from "./workspaces";
 import { SIDEBAR_MS, SIDEBAR_OUT_MS, flipX, useShellMotion } from "./shellMotion";
 import "./shell.css";
+
+/** --sheet-inset: the chassis shows this much round the sheet (its left margin while the sidebar is hidden). */
+const SHEET_INSET = 8;
 
 const SENSITIVE_APPS = new Set(["money-hq", "portfolio", "tax-organizer"]);
 
 const CommandPalette = CommandPaletteEntry.C;
 
-// The Import dialog is loaded the first time it is wanted (opened, or a file dropped on the window), not with Home's
-// first render (3c perf P1-8). Once mounted it stays mounted, so its close animation and state work as before.
-const ImportDialog = lazy(() => import("./ImportDialog").then((m) => ({ default: m.ImportDialog })));
-
-// The "Confirm it’s you" dialog for re-auth asked outside Settings (a page export in an encrypted workspace), loaded
-// the first time it is wanted. Settings mounts its own host; the most recent host shows the dialog.
-const ReauthHost = lazy(() => import("@/features/settings/reauth").then((m) => ({ default: m.ReauthHost })));
-
-function LazyReauthHost() {
-  const wanted = useReauthStore((s) => !!s.pending);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    if (wanted) setMounted(true);
-  }, [wanted]);
-  return mounted || wanted ? (
-    <Suspense fallback={null}>
-      <ReauthHost />
-    </Suspense>
-  ) : null;
+/**
+ * A dialog whose code comes the first time it is wanted, not with Home's first render (3c perf P1-8); in an idle moment
+ * after that all of them are fetched, so the first opening waits for nothing. Once mounted it stays mounted, so its close
+ * animation and its state work as if it had always been there.
+ */
+function onDemand(load: () => Promise<{ default: ComponentType }>, useWanted: () => boolean) {
+  const e = entry(load);
+  if (!isPhone) registerLatePreload(e.load);
+  return function OnDemand() {
+    const wanted = useWanted();
+    const [mounted, setMounted] = useState(wanted);
+    if (wanted && !mounted) setMounted(true);
+    return mounted || wanted ? <e.C /> : null;
+  };
 }
 
-function LazyImportDialog() {
-  const wanted = useUi((s) => s.importOpen || !!s.droppedFiles?.grants.length);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    if (wanted) setMounted(true);
-  }, [wanted]);
-  return mounted || wanted ? (
-    <Suspense fallback={null}>
-      <ImportDialog />
-    </Suspense>
-  ) : null;
-}
+const LazyImportDialog = onDemand(
+  () => import("./ImportDialog").then((m) => ({ default: m.ImportDialog })),
+  () => useUi((s) => s.importOpen || !!s.droppedFiles?.grants.length),
+);
+const LazyShortcutsDialog = onDemand(
+  () => import("./ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })),
+  () => useUi((s) => s.shortcutsOpen),
+);
+const LazyTemplatesDialog = onDemand(
+  () => import("./TemplatesDialog").then((m) => ({ default: m.TemplatesDialog })),
+  () => useUi((s) => s.templatesOpen),
+);
+const LazyWorkspaceDialog = onDemand(
+  () => import("./WorkspaceDialog").then((m) => ({ default: m.WorkspaceDialog })),
+  () => useWorkspaceDialog((s) => s.mode !== null),
+);
+/** The project pickers, and an app's set-up opened over a page. */
+const LazyProjectDialogs = onDemand(
+  () => import("@/features/projects/ProjectDialogs").then((m) => ({ default: m.ProjectDialogs })),
+  () => [useProjectDialogs((s) => s.dialog !== null), useWizard((s) => s.open)].some(Boolean),
+);
+const LazyRightPanel = onDemand(
+  () => import("./RightPanel").then((m) => ({ default: m.RightPanel })),
+  () => useUi((s) => s.rightPanelOpen),
+);
+/** The "Confirm it’s you" dialog for re-auth asked outside Settings (a page export in an encrypted workspace). Settings
+ *  mounts its own host; the most recent host shows the dialog. */
+const LazyReauthHost = onDemand(
+  () => import("@/features/settings/reauth").then((m) => ({ default: m.ReauthHost })),
+  () => useReauthStore((s) => !!s.pending),
+);
 
 export default function Shell() {
   const compact = useCompactWindow();
@@ -70,6 +94,8 @@ export default function Shell() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  // Where a screen's own "…" menu goes (barSlot.tsx): set before the first paint, once.
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   // The main column moves over as the sidebar slides (a FLIP: its margin changes at once, the transform glides back
   // to rest). The resting position is the margin, so a dropped animation never leaves it out of place.
   const wasHidden = useRef(hidden);
@@ -77,7 +103,7 @@ export default function Shell() {
     if (wasHidden.current === hidden) return;
     wasHidden.current = hidden;
     if (!motion) return;
-    const w = useUi.getState().sidebarWidth;
+    const w = useUi.getState().sidebarWidth - SHEET_INSET;
     flipX(mainRef.current, hidden ? w : -w, hidden ? SIDEBAR_OUT_MS : SIDEBAR_MS);
   }, [hidden, motion]);
   // The committed sidebar width is written imperatively: subscribing would re-render the whole shell (and the
@@ -131,8 +157,13 @@ export default function Shell() {
     ric(() => void loadIconSet());
   }, []);
 
+  // What the apps need from you, and the next event: read once the first route has settled and the page is idle.
+  useEffect(() => startNeeds(), []);
+  useEffect(() => guardTables(askTrashTables), []);
+
+  // The chassis itself drags the window too, above and beside the sheet: a bare attribute counts only where that element is hit.
   return (
-    <div ref={shellRef} className="emp-shell">
+    <div ref={shellRef} className="emp-shell" data-tauri-drag-region="">
       {/* First focusable element: keyboard users skip the sidebar and top bar. A button, not a #fragment link,
           because the router owns the hash. */}
       <button
@@ -148,9 +179,9 @@ export default function Shell() {
         Skip to content
       </button>
       <SidebarFrame compact={compact} />
-      <main ref={mainRef} className="emp-main" style={{ marginLeft: hidden ? 0 : "var(--sb-live-w, var(--sb-w))" }} data-route-key={routeKey(route)}>
-        <Topbar sidebarHidden={hidden} scrolled={scrolled} />
-        <div className="flex min-h-0 flex-1">
+      <main ref={mainRef} className="emp-main" style={{ marginLeft: hidden ? "var(--sheet-inset)" : "var(--sb-live-w, var(--sb-w))" }} data-route-key={routeKey(route)}>
+        <Topbar sidebarHidden={hidden} scrolled={scrolled} menuSlot={setBarSlot} />
+        <div className="emp-content-row">
           <div
             ref={scrollRef}
             className="emp-content"
@@ -161,18 +192,22 @@ export default function Shell() {
               setScrolled((cur) => (cur === s ? cur : s));
             }}
           >
-            <RouteOutlet onRouteChange={onRouteChange} />
+            <BarSlot.Provider value={barSlot}>
+              <RouteOutlet onRouteChange={onRouteChange} />
+            </BarSlot.Provider>
           </div>
-          <RightPanel />
+          <ScrollThumb scrollRef={scrollRef} className="emp-content-thumb" />
+          <LazyRightPanel />
         </div>
       </main>
       <SidePeek />
-      <ShortcutsDialog />
-      <TemplatesDialog />
+      <LazyShortcutsDialog />
+      <LazyTemplatesDialog />
       <LazyImportDialog />
       <LazyReauthHost />
       <OpenExternalPrompt />
-      <ProjectDialogs />
+      <LazyProjectDialogs />
+      <LazyWorkspaceDialog />
       <Suspense fallback={null}>
         <CommandPalette />
       </Suspense>

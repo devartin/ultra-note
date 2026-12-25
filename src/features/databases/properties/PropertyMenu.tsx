@@ -1,29 +1,35 @@
 /**
- * Column header menu (§8, Notion-style): rename, change type (with the "This may lose data" warning), sort, filter,
- * group, calculate, wrap, hide, insert left/right, duplicate, delete — and a second page with the property's
- * settings. Also the "+ New property" type picker.
+ * Column menu (§8): the name with its type beside it, sort by what the values are ("Largest first"), filter, group,
+ * hide, a column to the left or right, duplicate, settings (format, description, wrap, total), delete. Also the
+ * "Add a property" picker: the nine types most people want, then the rest, found by any name they are known by.
  */
 import { AnimatePresence, m } from 'motion/react';
 import {
-  ArrowDownWideNarrow, ArrowLeft, ArrowLeftToLine, ArrowRightToLine, ArrowUpNarrowWide, ChevronRight, Copy, EyeOff, Filter, Group,
-  Settings2, Trash2, WrapText,
+  CalendarDays,
+  ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronRight, Copy, EyeOff, Group, ListFilter, Settings2, Trash2,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as RP from '@radix-ui/react-popover';
 import { api, runJob } from '@/backend';
-import type { DbSchema, Id, Property, PropType, View } from '@/backend/types';
+import type { AggFn, DbSchema, Id, Property, PropType, View } from '@/backend/types';
 import { cn } from '@/lib/cn';
+import { identity } from '@/features/lifeapps/identity';
 import { notify } from '@/stores/toasts';
+import { useTree } from '@/stores/tree';
 import { useUndo, type UndoCommand } from '@/stores/undo';
+import { useWorkspace } from '@/stores/workspace';
 import { AlertDialog } from '@/ui/AlertDialog';
 import { keepOpenForTopLayer } from '@/ui/layer';
 import { Button } from '@/ui/Button';
+import { Select } from '@/ui/Select';
+import { Switch } from '@/ui/Switch';
 import { transitions } from '@/ui/motion/presets';
 import { conversionTargets, keepsValues } from '../engine/convert';
-import { CREATE_ORDER, defaultConfig, isGroupable, TYPE_META } from '../engine/schema';
-import { reloadSchema, useSchemas } from '../store';
+import { AGG_LABEL, aggsFor, CREATE_ORDER, defaultConfig, findTypes, FIRST_TYPES, isGroupable, sortWords, TYPE_META } from '../engine/schema';
+import { baseCurrency, reloadSchema, useSchemas } from '../store';
 import { useToastPressKeepsFocus } from './keepOpen';
 import { needsSetup, PropertyConfig, savePropConfig } from './PropertyConfig';
+import { isOnCalendar, showOnCalendar } from '../view/viewActions';
 import { TypeIcon } from './meta';
 
 function MenuBtn({ icon, children, onClick, destructive, trailing, disabled, describedBy }: { icon?: ReactNode; children: ReactNode; onClick?: () => void; destructive?: boolean; trailing?: ReactNode; disabled?: boolean; describedBy?: string }) {
@@ -138,7 +144,11 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
   };
   const convert = async (to: PropType) => {
     setBusy(true);
-    const req = to === 'select' || to === 'multi_select' || to === 'status' ? { id: prop.id, to } : { id: prop.id, to, config: defaultConfig(to) };
+    // Options and the currency come from the values themselves ("£5" makes a column of pounds), so they are not sent.
+    const req =
+      to === 'select' || to === 'multi_select' || to === 'status'
+        ? { id: prop.id, to }
+        : { id: prop.id, to, config: to === 'money' ? { decimals: 2 } : defaultConfig(to) };
     // Converts, and finds the version the store saved just before (the newest pre_bulk one of this database): restoring
     // it puts the old type and every old value back.
     const run = async () => {
@@ -166,7 +176,15 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
           },
         };
         useUndo.getState().push(cmd);
-        notify.undo(done, () => useUndo.getState().undoCommand(cmd).then(() => undefined), { type: 'success' });
+        cmd.toastId = notify.undo(done, () => useUndo.getState().undoCommand(cmd).then(() => undefined), { type: 'success' });
+        // The message offers Undo only while the change is the latest one: taken back from under a later edit, it would
+        // lose that edit, whose own undo then no longer fits the column. ⌘Z undoes them in order.
+        const off = useUndo.subscribe((s) => {
+          if (s.past[s.past.length - 1] === cmd) return;
+          off();
+          if (cmd.toastId !== undefined) notify.dismiss(cmd.toastId);
+          cmd.toastId = undefined;
+        });
       } else notify.success(done);
       setPage('edit');
     } catch (e) {
@@ -187,7 +205,13 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
   const targets = conversionTargets(prop.type);
   const types = CREATE_ORDER.filter((t) => targets.includes(t));
   const keeps = (to: PropType) => keepsValues(prop.type, to);
+  // An installed app reads this column by its role: with another type, or gone, the app's figures would be wrong while
+  // the menu said nothing was lost.
+  const appId = useTree((s) => (prop.role ? s.byId.get(dbId)?.appInstanceId : undefined));
+  const app = useWorkspace((s) => (appId ? s.lifeapps.find((i) => i.id === appId && !i.detached)?.appId : undefined));
+  const appName = app ? identity(app).name : null;
   const fixedTypeNote = useId();
+  const keptNote = useId();
   // What happens to the values, said for the change at hand (rating and progress adjust numbers as well as clearing).
   const convertNote = (to: PropType) =>
     keeps(to)
@@ -217,9 +241,6 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
               {page === 'menu' ? (
                 <m.div key="menu" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0, transition: transitions.menuIn }} exit={{ opacity: 0, x: -8, transition: transitions.menuOut }}>
                   <div className="edb-prop-head">
-                    <span className="edb-prop-head-icon">
-                      <TypeIcon type={prop.type} size={16} />
-                    </span>
                     <input
                       className="edb-input flex-1"
                       value={name}
@@ -237,35 +258,28 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                       }}
                       aria-label="Property name"
                     />
+                    {isTitle || readOnly ? null : (
+                      <button type="button" className="edb-type-key" disabled={!types.length || !!appName} aria-describedby={types.length && !appName ? undefined : fixedTypeNote} onClick={() => setPage('type')} title={types.length && !appName ? 'Change the type' : undefined} aria-label={`Type: ${TYPE_META[prop.type].label}`}>
+                        <TypeIcon type={prop.type} size={14} />
+                        <span className="truncate">{TYPE_META[prop.type].label}</span>
+                      </button>
+                    )}
                   </div>
-                  {!readOnly ? (
-                    <>
-                      <MenuBtn icon={<Settings2 size={16} />} onClick={() => setPage('edit')} trailing={<ChevronRight size={14} />}>
-                        Edit property
-                      </MenuBtn>
-                      {!isTitle ? (
-                        <MenuBtn icon={<TypeIcon type={prop.type} size={16} />} disabled={!types.length} describedBy={types.length ? undefined : fixedTypeNote} onClick={() => setPage('type')} trailing={<><span>{TYPE_META[prop.type].label}</span>{types.length ? <ChevronRight size={14} /> : null}</>}>
-                          Type
-                        </MenuBtn>
-                      ) : null}
-                      {/* A type with no in-place change says why rather than just greying out (fix round 5). */}
-                      {!isTitle && !types.length ? (
-                        <p id={fixedTypeNote} className="edb-prop-note">
-                          This type can’t change. Add a new property to use another one.
-                        </p>
-                      ) : null}
-                      <div className="emp-menu-sep" />
-                    </>
+                  {/* A type with no in-place change says why rather than just greying out (fix round 5). */}
+                  {!readOnly && !isTitle && (appName || !types.length) ? (
+                    <p id={fixedTypeNote} className="edb-prop-note">
+                      {appName ? `${appName} uses this column, so its type can’t change. Add a new property instead.` : 'This type can’t change. Add a new property to use another one.'}
+                    </p>
                   ) : null}
                   <MenuBtn icon={<ArrowUpNarrowWide size={16} />} onClick={() => sort('asc')} trailing={sorted?.dir === 'asc' ? '✓' : undefined}>
-                    Sort ascending
+                    {sortWords(prop, 'asc')}
                   </MenuBtn>
                   <MenuBtn icon={<ArrowDownWideNarrow size={16} />} onClick={() => sort('desc')} trailing={sorted?.dir === 'desc' ? '✓' : undefined}>
-                    Sort descending
+                    {sortWords(prop, 'desc')}
                   </MenuBtn>
                   {openFilter ? (
                     <MenuBtn
-                      icon={<Filter size={16} />}
+                      icon={<ListFilter size={16} />}
                       onClick={() => {
                         onOpenChange(false);
                         openFilter(prop.id);
@@ -286,37 +300,55 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                       Group by {prop.name}
                     </MenuBtn>
                   ) : null}
-                  {view.layout === 'table' ? (
-                    <MenuBtn icon={<WrapText size={16} />} onClick={() => patchView({ wrap: { ...view.wrap, [prop.id]: !view.wrap[prop.id] } })} trailing={view.wrap[prop.id] ? '✓' : undefined}>
-                      Wrap text
+                  {prop.type === 'date' && !readOnly && !schema.database.appInstanceId && !isOnCalendar(schema, prop.id) ? (
+                    <MenuBtn
+                      icon={<CalendarDays size={16} />}
+                      onClick={() => {
+                        onOpenChange(false);
+                        void showOnCalendar(schema.database.id, prop);
+                      }}
+                    >
+                      Show on Calendar
                     </MenuBtn>
                   ) : null}
                   {!isTitle ? (
                     <MenuBtn icon={<EyeOff size={16} />} onClick={hide}>
-                      Hide in view
+                      Hide
                     </MenuBtn>
                   ) : null}
                   {!readOnly ? (
                     <>
                       <div className="emp-menu-sep" />
                       {view.layout === 'table' ? (
-                        <>
-                          <MenuBtn icon={<ArrowLeftToLine size={16} />} onClick={() => void insert('left')}>
-                            Insert left
-                          </MenuBtn>
-                          <MenuBtn icon={<ArrowRightToLine size={16} />} onClick={() => void insert('right')}>
-                            Insert right
-                          </MenuBtn>
-                        </>
+                        <div className="edb-vp-export">
+                          <span className="flex-1">Add a column</span>
+                          <button type="button" className="edb-text-action" aria-label="Add a column to the left" onClick={() => void insert('left')}>
+                            Left
+                          </button>
+                          <button type="button" className="edb-text-action" aria-label="Add a column to the right" onClick={() => void insert('right')}>
+                            Right
+                          </button>
+                        </div>
                       ) : null}
                       {!isTitle ? (
+                        <MenuBtn icon={<Copy size={16} />} onClick={() => void duplicate()}>
+                          Duplicate
+                        </MenuBtn>
+                      ) : null}
+                      <MenuBtn icon={<Settings2 size={16} />} onClick={() => setPage('edit')} trailing={<ChevronRight size={14} />}>
+                        Settings
+                      </MenuBtn>
+                      {!isTitle ? (
                         <>
-                          <MenuBtn icon={<Copy size={16} />} onClick={() => void duplicate()}>
-                            Duplicate property
+                          <div className="emp-menu-sep" />
+                          <MenuBtn icon={<Trash2 size={16} />} destructive disabled={!!appName} describedBy={appName ? keptNote : undefined} onClick={() => setConfirm('delete')}>
+                            Delete column
                           </MenuBtn>
-                          <MenuBtn icon={<Trash2 size={16} />} destructive onClick={() => setConfirm('delete')}>
-                            Delete property
-                          </MenuBtn>
+                          {appName ? (
+                            <p id={keptNote} className="edb-prop-note">
+                              {appName} uses this column. You can hide it instead.
+                            </p>
+                          ) : null}
                         </>
                       ) : null}
                     </>
@@ -328,7 +360,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                     <button type="button" className="edb-back" onClick={() => setPage('menu')} aria-label="Back">
                       <ArrowLeft size={14} aria-hidden />
                     </button>
-                    <span className="font-medium">Edit property</span>
+                    <span className="font-semibold">Settings</span>
                   </div>
                   <div className="edb-prop-head">
                     <span className="edb-prop-head-icon">
@@ -339,7 +371,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                   <textarea
                     className="edb-input edb-desc"
                     defaultValue={prop.description ?? ''}
-                    placeholder="Add a description…"
+                    placeholder="What belongs in here?"
                     rows={2}
                     onKeyDown={(e) => e.stopPropagation()}
                     onBlur={(e) => {
@@ -350,6 +382,27 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                   />
                   <div className="edb-cfg">
                     <PropertyConfig schema={schema} prop={prop} onConfig={(patch) => void savePropConfig(schema, prop, patch)} />
+                    {view.layout === 'table' && view.id ? (
+                      <>
+                        <div className="edb-cfg-row">
+                          <span className="edb-cfg-label">Total</span>
+                          <div className="edb-cfg-control">
+                            <Select
+                              size="sm"
+                              value={view.footerAggs[prop.id] ?? 'none'}
+                              onValueChange={(v) => {
+                                const next = { ...view.footerAggs };
+                                if (v === 'none') delete next[prop.id];
+                                else next[prop.id] = v as AggFn;
+                                patchView({ footerAggs: next });
+                              }}
+                              options={[{ value: 'none', label: 'None' }, ...aggsFor(prop).map((f) => ({ value: f as string, label: AGG_LABEL[f] }))]}
+                            />
+                          </div>
+                        </div>
+                        <Switch size="sm" label="Wrap long text" checked={!!view.wrap[prop.id]} onCheckedChange={(on) => patchView({ wrap: { ...view.wrap, [prop.id]: on } })} />
+                      </>
+                    ) : null}
                   </div>
                 </m.div>
               ) : (
@@ -358,7 +411,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
                     <button type="button" className="edb-back" onClick={() => setPage('menu')} aria-label="Back">
                       <ArrowLeft size={14} aria-hidden />
                     </button>
-                    <span className="font-medium">Change type</span>
+                    <span className="font-semibold">Change type</span>
                   </div>
                   <div className="edb-type-list">
                     {types.map((t) => (
@@ -383,7 +436,7 @@ export function PropertyMenu({ schema, view, prop: propIn, anchor, open, onOpenC
         title={`Delete “${prop.name}”?`}
         description="The property and its values are removed from every row and view. This can’t be undone."
         tone="danger"
-        confirmLabel={busy ? 'Deleting…' : 'Delete property'}
+        confirmLabel={busy ? 'Deleting…' : 'Delete column'}
         onConfirm={() => remove()}
       />
       <AlertDialog
@@ -428,13 +481,20 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
       setQ('');
       setDraft(null);
       setHi(0);
+      setAll(false);
     }
   }, [open]);
-  const list = CREATE_ORDER.filter((t) => !q || TYPE_META[t].label.toLowerCase().includes(q.toLowerCase()));
+  const [all, setAll] = useState(false);
+  // What is typed is the column's name, or a word for a kind of column ("date"). A name that fits no kind keeps the
+  // usual ones on offer, and the column gets that name.
+  const typed = q.trim();
+  const found = typed ? findTypes(q) : [];
+  const named = typed && !found.some((t) => TYPE_META[t].label.toLowerCase().startsWith(typed.toLowerCase())) ? typed : '';
+  const list = found.length ? found : typed ? FIRST_TYPES : all ? [...FIRST_TYPES, ...CREATE_ORDER.filter((t) => !FIRST_TYPES.includes(t))] : FIRST_TYPES;
   const create = async (type: PropType, config?: Record<string, unknown>, name?: string) => {
     setBusy(true);
     try {
-      const p = await api.db.propertyCreate({ databaseId: schema.database.id, name: name ?? TYPE_META[type].label, type, config: config ?? defaultConfig(type) });
+      const p = await api.db.propertyCreate({ databaseId: schema.database.id, name: name ?? TYPE_META[type].label, type, config: config ?? defaultConfig(type, baseCurrency()) });
       patchView({ visibleProps: [...view.visibleProps.filter((id) => id !== p.id), p.id] });
       await reloadSchema(schema.database.id);
       onOpenChange(false);
@@ -447,8 +507,8 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
   };
   const pick = (type: PropType) => {
     if (needsSetup(type)) {
-      setDraft({ id: '__draft', name: TYPE_META[type].label, type, config: { ...defaultConfig(type), ...(type === 'relation' ? { twoWay: true } : {}) }, hidden: false, sortKey: '' });
-    } else void create(type);
+      setDraft({ id: '__draft', name: named || TYPE_META[type].label, type, config: { ...defaultConfig(type), ...(type === 'relation' ? { twoWay: true } : {}) }, hidden: false, sortKey: '' });
+    } else void create(type, undefined, named || undefined);
   };
   const anchorRef = useMemo(() => (anchor ? { current: anchor } : null), [anchor]);
   const ready = draft ? (draft.type === 'relation' ? !!draft.config.targetDatabaseId : draft.type === 'rollup' ? !!draft.config.relationPropId : true) : false;
@@ -501,8 +561,8 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
                 className="edb-input mb-1 w-full"
                 value={q}
                 onChange={(e) => (setQ(e.target.value), setHi(0))}
-                placeholder="Search for a property type"
-                aria-label="Search types"
+                placeholder="Name of the column, or its kind"
+                aria-label="Name or kind of the new column"
                 onKeyDown={(e) => {
                   e.stopPropagation();
                   if (e.key === 'ArrowDown') (e.preventDefault(), setHi((h) => Math.min(list.length - 1, h + 1)));
@@ -510,20 +570,24 @@ export function AddPropertyMenu({ schema, view, patchView, anchor, open, onOpenC
                   else if (e.key === 'Enter' && list[hi]) pick(list[hi]);
                 }}
               />
-              <div className="emp-menu-header">Type</div>
+              {named ? <div className="emp-menu-header">What goes into “{named}”?</div> : null}
               <div className="edb-type-list">
                 {list.map((t, i) => (
-                  <button key={t} type="button" className={cn('emp-menu-item w-full edb-type-item', i === hi && 'is-hi')} onMouseEnter={() => setHi(i)} onClick={() => pick(t)} disabled={busy}>
+                  <button key={t} type="button" className={cn('emp-menu-item w-full', i === hi && 'is-hi')} onMouseEnter={() => setHi(i)} onClick={() => pick(t)} disabled={busy}>
                     <span className="emp-menu-icon">
                       <TypeIcon type={t} size={16} />
                     </span>
-                    <span className="emp-menu-label text-left">
-                      {TYPE_META[t].label}
-                      <span className="edb-type-desc">{TYPE_META[t].description}</span>
-                    </span>
+                    <span className="emp-menu-label text-left">{TYPE_META[t].label}</span>
                   </button>
                 ))}
+                {!q.trim() && !all ? (
+                  <button type="button" className="emp-menu-item w-full" onClick={() => (setAll(true), inputRef.current?.focus())}>
+                    <span className="emp-menu-icon" />
+                    <span className="emp-menu-label text-left text-tertiary">{CREATE_ORDER.length - FIRST_TYPES.length} more types</span>
+                  </button>
+                ) : null}
               </div>
+              {list[hi] ? <p className="edb-type-foot">{TYPE_META[list[hi]].description}</p> : null}
             </>
           )}
         </RP.Content>

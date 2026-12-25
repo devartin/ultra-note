@@ -1,168 +1,268 @@
-/** Holdings table with expandable lots (account, acquired, qty, cost, gain, short/long term), by each account's cost-basis method. */
-import { ChevronRight, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
-import { m } from "motion/react";
+/**
+ * Holdings (calm plan C2): the working table. What they cost in one line, then every position; a click on the row (or
+ * Right) opens its lots, a click on the name (or Enter) its page. Kind and cost are columns you can turn on. Under it, what
+ * you did: each entry can be changed or deleted.
+ */
+import { MoreHorizontal, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Fragment, lazy, Suspense, useState } from "react";
 import { api } from "@/backend";
 import type { Id, PortfolioSummary } from "@/backend/types";
 import { navigate } from "@/app/router";
 import { useQuotes } from "@/stores/market";
+import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { AlertDialog } from "@/ui/AlertDialog";
-import { Badge } from "@/ui/Badge";
+import { Button } from "@/ui/Button";
+import { Caret } from "@/ui/Disclosure";
 import { IconButton } from "@/ui/IconButton";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/Menu";
+import { useRowKeys } from "@/ui/lists/useRowKeys";
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuTrigger } from "@/ui/Menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
 import { PriceFlash } from "@/ui/PriceFlash";
+import { Section } from "@/ui/Section";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
-import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtQty, num, todayIso, fmtWhole } from "../finance/shared/format";
-import { useFlip } from "../finance/shared/hooks";
-import { Section, Signed, disclose } from "../finance/shared/ui";
-import { ticker } from "../markets/data";
-import { type BookTxn, basisLabel, usePortfolioBook } from "./data";
+import { useRemembered } from "../finance/shared/Fold";
+import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtQty, fmtWhole, num, plural, todayIso } from "../finance/shared/format";
+import { Signed } from "../finance/shared/ui";
+import { ticker, useMarketAvailability } from "../markets/data";
+import { type BookTxn, basisLabel, priceIn, usePortfolioBook } from "./data";
+import type { MarkKind } from "./MarkDialog";
+import { classLabel, splitOf } from "./words";
 
 const TradeDialog = lazy(() => import("./TradeDialog"));
+const MarkDialog = lazy(() => import("./MarkDialog"));
+
+/** Lots at rest; the others open in place. */
+const LOTS = 12;
 
 export default function Holdings({ instanceId, summary: s }: { instanceId: Id; summary?: PortfolioSummary }) {
   const book = usePortfolioBook(instanceId);
-  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [cls, setCls] = useRemembered(instanceId, "col:class");
+  const [cost, setCost] = useRemembered(instanceId, "col:cost");
+  const [trading, setTrading] = useState<string | null>(null);
+  const [marking, setMarking] = useState<{ kind: MarkKind; symbol: string } | null>(null);
   const quotes = useQuotes((s?.holdings ?? []).map((h) => h.symbol));
-  // opening/closing lots: the rows below glide (translate FLIP); the lots fade and rise — no height animation
-  const bodyRef = useFlip<HTMLTableSectionElement>(open);
+  // "Set price" appears where the market has none to give, not while a price is on its way.
+  const missing = (s?.holdings ?? []).filter((h, i) => !quotes[i] && h.price === null).map((h) => h.symbol);
+  const market = useMarketAvailability(missing, useSettings((st) => st.vault?.offline ?? false));
+  const settled = market.status === "offline" || market.status === "unavailable" || market.waiting;
+  const visit = (symbol: string) => navigate({ t: "app", instanceId, tab: `holding:${symbol}` });
+  const show = (symbol: string, on?: boolean) =>
+    setOpen((o) => {
+      const n = new Set(o);
+      if (on ?? !n.has(symbol)) n.add(symbol);
+      else n.delete(symbol);
+      return n;
+    });
+  const keys = useRowKeys({ ids: (s?.holdings ?? []).map((h) => h.symbol), onOpen: visit, onExpand: (id, on) => show(id, on) });
   if (!s) return <Skeleton height={420} radius={10} />;
+  const cur = s.totalValue.currency;
+  const whole = (v: number | string, signed = false) => <Sensitive align="end">{fmtWhole(v, { currency: cur, signed })}</Sensitive>;
   // Summed in Rust in decimals (3c perf P2-13).
   const totalCost = num(s.totalCost?.amount);
+  const cash = num(s.cash?.amount);
+  const fees = num(s.feesPerYear.amount);
+  const cols = 7 + (cls ? 1 : 0) + (cost ? 1 : 0);
   return (
-    <div className="flex flex-col gap-4">
-    <Section title="All holdings" subtitle={<>Cost basis <Sensitive>{fmtWhole(totalCost)}</Sensitive>{num(s.cash?.amount) > 0 ? <> · <Sensitive>{fmtWhole(s.cash!.amount)}</Sensitive> cash in the accounts (sales and dividends not reinvested)</> : null} · lots matched by {basisLabel(book.accountList.map((a) => book.basisOf(a.id)), book.basisDefault)}</>} pad={false}>
-      <div className="overflow-x-auto">
-        <table className="fh-table" style={{ minWidth: 760 }}>
-        <thead>
-          <tr>
-            <th>Holding</th>
-            <th>Class</th>
-            <th className="num">Quantity</th>
-            <th className="num">Price</th>
-            <th className="num">Value</th>
-            <th className="num">Cost basis</th>
-            <th className="num">Gain</th>
-            <th className="num">Weight</th>
-          </tr>
-        </thead>
-        <tbody ref={bodyRef}>
-          {s.holdings.map((h, i) => {
-            const q = quotes[i];
-            const isOpen = open.has(h.symbol);
-            const lots = isOpen ? book.lotsFor(h.symbol) : [];
-            // No quote (offline, unknown symbol): no price, and gains read as unknown rather than −100%.
-            const price: number | null = q?.price ?? h.price ?? null;
-            return (
-              <Fragment key={h.symbol}>
-                <tr data-clickable onClick={() => setOpen((o) => { const n = new Set(o); if (n.has(h.symbol)) n.delete(h.symbol); else n.add(h.symbol); return n; })} aria-expanded={isOpen}>
-                  <td>
-                    <div className="flex items-center gap-2.5">
-                      <ChevronRight size={14} className="text-tertiary" style={{ transform: isOpen ? "rotate(90deg)" : undefined, transition: "transform 160ms cubic-bezier(.2,0,0,1)" }} />
-                      <span className="min-w-0">
-                        <button type="button" className="block font-medium hover:underline underline-offset-4" onClick={(e) => { e.stopPropagation(); navigate({ t: "app", instanceId, tab: `holding:${h.symbol}` }); }}>
-                          {ticker(h.symbol)}
-                        </button>
-                        <span className="block text-caption text-tertiary truncate max-w-[200px]" style={{ fontWeight: 400 }}>
-                          {h.name}
+    <div className="mb">
+      <section>
+        <div className="pf-tablehead">
+          <p className="mo-said">
+            They cost{" "}
+            <Popover>
+              <PopoverTrigger asChild>
+                <button type="button" className="fh-figure">{whole(totalCost)}</button>
+              </PopoverTrigger>
+              <PopoverContent className="fh-figure-pop">
+                <div className="fh-figure-title">Cost basis</div>
+                <p className="fh-figure-def">What the shares you still hold cost you. When you sell, lots are matched by {basisLabel(book.accountList.map((a) => book.basisOf(a.id)), book.basisDefault)}.</p>
+              </PopoverContent>
+            </Popover>
+            {cash > 0 ? (
+              <>
+                , with {whole(cash)} in cash <span className="text-tertiary">(sales and dividends not invested again)</span>
+              </>
+            ) : null}
+            .{fees > 0.5 ? <> Fund fees take {whole(fees)} a year, {fmtPct(fees / Math.max(1, num(s.totalValue.amount)), 2)} of it all.</> : null}
+          </p>
+          <Menu>
+            <MenuTrigger asChild>
+              <IconButton icon={SlidersHorizontal} size="sm" label="Columns" />
+            </MenuTrigger>
+            <MenuContent align="end" width={180}>
+              <MenuCheckboxItem checked={cls} onCheckedChange={() => setCls(!cls)}>
+                Kind of asset
+              </MenuCheckboxItem>
+              <MenuCheckboxItem checked={cost} onCheckedChange={() => setCost(!cost)}>
+                Cost
+              </MenuCheckboxItem>
+            </MenuContent>
+          </Menu>
+        </div>
+        <div className="fh-table-scroll">
+          <table className="fh-table pf-table">
+            <thead>
+              <tr>
+                <th>Holding</th>
+                {cls ? <th>Kind</th> : null}
+                <th className="num">Price</th>
+                <th className="num pf-col-day">Today</th>
+                <th className="num fh-col-opt">Shares</th>
+                <th className="num">Value</th>
+                {cost ? <th className="num">Cost</th> : null}
+                <th className="num">Gain</th>
+                <th className="num fh-col-opt">Share</th>
+              </tr>
+            </thead>
+            <tbody {...keys.list} aria-label="Holdings. Enter opens one, Right shows its lots.">
+              {s.holdings.map((h, i) => {
+                const q = quotes[i];
+                const isOpen = open.has(h.symbol);
+                // No quote (offline, unknown symbol): no price, and gains read as unknown rather than −100%.
+                const price = priceIn(cur, q, h);
+                const day = q ? q.changePct : h.dayPct;
+                return (
+                  <Fragment key={h.symbol}>
+                    <tr data-clickable onClick={() => show(h.symbol)} aria-expanded={isOpen} data-open={isOpen ? "" : undefined} {...keys.row(h.symbol)}>
+                      <td>
+                        <span className="mo-named">
+                          <button type="button" tabIndex={-1} className="pf-name" onClick={(e) => { e.stopPropagation(); visit(h.symbol); }}>
+                            {h.name}
+                          </button>
+                          {h.name === ticker(h.symbol) ? null : <span className="mo-note">{ticker(h.symbol)}</span>}
+                          <Caret open={isOpen} className="pf-caret" />
                         </span>
-                      </span>
-                    </div>
-                  </td>
-                  <td>
-                    <span className="text-secondary">{h.assetClass}</span>
-                  </td>
-                  <td className="num"><Sensitive align="end">{fmtQty(h.qty)}</Sensitive></td>
-                  <td className="num">
-                    {price === null ? <span className="text-tertiary">—</span> : <PriceFlash value={price} symbol={h.symbol}>{fmtPrice(price)}</PriceFlash>}
-                  </td>
-                  <td className="num font-medium"><Sensitive align="end">{fmtWhole(q ? q.price * num(h.qty) : h.value.amount)}</Sensitive></td>
-                  <td className="num text-secondary"><Sensitive align="end">{fmtWhole(h.costBasis.amount, { currency: h.costBasis.currency })}</Sensitive></td>
-                  <td className="num">
-                    {/* No price (offline, never fetched): the gain is unknown, not zero — like the lot rows. */}
-                    {price === null ? (
-                      <span className="text-tertiary" title="No price yet">—</span>
-                    ) : (
-                      <>
-                        <Signed value={num(h.gain.amount)}><Sensitive align="end">{fmtWhole(h.gain.amount, { signed: true, currency: h.gain.currency })}</Sensitive></Signed>
-                        <div className="text-caption text-tertiary">{fmtPct(h.gainPct, 1, true)}</div>
-                      </>
-                    )}
-                  </td>
-                  <td className="num text-secondary">{(h.weight * 100).toFixed(1)}%</td>
-                </tr>
-                {isOpen ? (
-                  <tr className="pf-lots-row">
-                    <td colSpan={8} style={{ padding: 0, height: "auto" }}>
-                      <m.div initial={disclose.initial} animate={disclose.animate}>
-                        <div className="pf-lots">
-                          {book.loading ? (
-                            <Skeleton height={60} />
-                          ) : (
-                            <table className="fh-table pf-lots-table">
-                              <thead>
-                                <tr>
-                                  <th>Account</th>
-                                  <th>Acquired</th>
-                                  <th className="num">Quantity</th>
-                                  <th className="num">Cost / share</th>
-                                  <th className="num">Basis</th>
-                                  <th className="num">Gain</th>
-                                  <th>Term</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {lots.slice(-12).reverse().map((l, k) => {
-                                  const gain = price === null ? null : price * l.qty - l.basis;
-                                  const long = daysBetween(l.acquired, todayIso()) > 365;
-                                  return (
-                                    <tr key={k}>
-                                      <td>
-                                        {l.accountName}
-                                        <span className="text-caption text-tertiary ml-1.5">{l.taxTreatment === "taxable" ? "taxable" : l.taxTreatment === "deferred" ? "tax-deferred" : "tax-free"}</span>
-                                      </td>
-                                      <td className="text-secondary">{dayLabel(l.acquired, true)}</td>
-                                      <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
-                                      <td className="num text-secondary">{fmtPrice(l.costPerUnit)}</td>
-                                      <td className="num"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
-                                      <td className="num">{gain === null ? <span className="text-tertiary">—</span> : <Signed value={gain}><Sensitive align="end">{fmtWhole(gain, { signed: true })}</Sensitive></Signed>}</td>
-                                      <td>{l.taxTreatment === "taxable" ? <Badge tone={long ? "neutral" : "warning"}>{long ? "Long-term" : "Short-term"}</Badge> : <span className="text-tertiary text-caption">Sheltered</span>}</td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          )}
-                          {lots.length > 12 ? <div className="text-caption text-tertiary px-4 pb-3">Showing the 12 newest of {lots.length} lots.</div> : null}
-                        </div>
-                      </m.div>
-                    </td>
-                  </tr>
-                ) : null}
-              </Fragment>
-            );
-          })}
-        </tbody>
-        </table>
-      </div>
-    </Section>
-    <Activity instanceId={instanceId} book={book} />
+                      </td>
+                      {cls ? <td className="text-secondary">{classLabel(h.assetClass)}</td> : null}
+                      <td className="num" title={!q && h.ownPriceOn ? `Your price, ${dayLabel(h.ownPriceOn, true)}` : undefined}>
+                        {price === null && !settled ? null : price === null ? (
+                          <Button size="sm" variant="link" tabIndex={-1} onClick={(e) => { e.stopPropagation(); setMarking({ kind: "price", symbol: h.symbol }); }}>
+                            Set price
+                          </Button>
+                        ) : (
+                          <PriceFlash value={price} symbol={h.symbol}>{fmtPrice(price, cur)}</PriceFlash>
+                        )}
+                      </td>
+                      <td className="num pf-col-day">{day !== undefined && day !== null ? <Signed value={day}>{fmtPct(day, 2, true)}</Signed> : null}</td>
+                      <td className="num text-secondary fh-col-opt">
+                        <Sensitive align="end">{fmtQty(h.qty)}</Sensitive>
+                      </td>
+                      <td className="num font-medium">{whole(price === null ? h.value.amount : price * num(h.qty))}</td>
+                      {cost ? <td className="num text-secondary">{whole(h.costBasis.amount)}</td> : null}
+                      <td className="num">
+                        {/* No price (offline, never fetched): the gain is unknown, not zero, like the lots. */}
+                        {price === null ? null : (
+                          <Signed value={num(h.gain.amount)}>
+                            {whole(h.gain.amount, true)} <span className="pf-pct">{fmtPct(h.gainPct, 1, true)}</span>
+                          </Signed>
+                        )}
+                      </td>
+                      <td className="num text-secondary fh-col-opt">{fmtPct(h.weight, 1)}</td>
+                    </tr>
+                    {isOpen ? (
+                      <tr className="pf-lots-row">
+                        <td colSpan={cols}>
+                          <Lots book={book} symbol={h.symbol} price={price} currency={cur} onOpen={() => visit(h.symbol)} onTrade={() => setTrading(ticker(h.symbol))} onMark={(kind) => setMarking({ kind, symbol: h.symbol })} ownPrice={q || price === null ? undefined : h.ownPriceOn} quoted={!!q} kind={classLabel(h.assetClass)} cost={h.costBasis.amount} />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <Activity instanceId={instanceId} book={book} currency={cur} />
+      <Suspense fallback={null}>{trading ? <TradeDialog instanceId={instanceId} book={book} start={{ symbol: trading }} onClose={() => setTrading(null)} onDone={book.reload} /> : null}</Suspense>
+      <Suspense fallback={null}>{marking ? <MarkDialog instanceId={instanceId} book={book} kind={marking.kind} symbol={marking.symbol} onClose={() => setMarking(null)} onDone={book.reload} /> : null}</Suspense>
     </div>
   );
 }
 
-const TXN_LABEL: Record<string, string> = { buy: "Buy", sell: "Sell", dividend: "Dividend", reinvest: "Reinvested dividend", fee: "Fee", split: "Split", transfer_in: "Transfer in", transfer_out: "Transfer out", return_of_capital: "Return of capital", interest: "Interest" };
+function Lots({ book, symbol, price, currency, kind, cost, onOpen, onTrade, onMark, ownPrice, quoted }: { book: ReturnType<typeof usePortfolioBook>; symbol: string; price: number | null; currency: string; kind: string; cost: string; onOpen: () => void; onTrade: () => void; onMark: (kind: MarkKind) => void; ownPrice?: string; quoted: boolean }) {
+  const [all, setAll] = useState(false);
+  if (book.loading) return <Skeleton height={60} />;
+  const lots = book.lotsFor(symbol).slice().reverse();
+  const shown = all ? lots : lots.slice(0, LOTS);
+  const whole = (v: number | string, signed = false) => <Sensitive align="end">{fmtWhole(v, { currency, signed })}</Sensitive>;
+  return (
+    <div className="pf-lots">
+      <div className="pf-lots-head">
+        <span className="mo-note">
+          {kind}, cost <Sensitive>{fmtWhole(cost, { currency })}</Sensitive>, {plural(lots.length, "lot")}
+          {ownPrice ? `, your price from ${dayLabel(ownPrice, true)}` : null}
+        </span>
+        <Button size="sm" variant="link" onClick={onOpen}>
+          Open {ticker(symbol)}
+        </Button>
+        <Button size="sm" variant="link" onClick={onTrade}>
+          Add trade
+        </Button>
+        {quoted ? null : (
+          <Button size="sm" variant="link" onClick={() => onMark("price")}>
+            Set price
+          </Button>
+        )}
+        <Button size="sm" variant="link" onClick={() => onMark("split")}>
+          Stock split
+        </Button>
+      </div>
+      <table className="fh-table pf-lots-table">
+        <thead>
+          <tr>
+            <th>Account</th>
+            <th>Bought</th>
+            <th className="num">Shares</th>
+            <th className="num">Cost a share</th>
+            <th className="num">Cost</th>
+            <th className="num">Gain</th>
+            <th>For tax</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((l, k) => {
+            const gain = price === null ? null : price * l.qty - l.basis;
+            const long = daysBetween(l.acquired, todayIso()) > 365;
+            return (
+              <tr key={k}>
+                <td>{l.accountName}</td>
+                <td className="text-secondary">{dayLabel(l.acquired, true)}</td>
+                <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
+                <td className="num text-secondary"><Sensitive align="end">{fmtPrice(l.costPerUnit, currency)}</Sensitive></td>
+                <td className="num">{whole(l.basis)}</td>
+                <td className="num">{gain === null ? null : <Signed value={gain}>{whole(gain, true)}</Signed>}</td>
+                <td className={l.taxTreatment === "taxable" && !long ? "" : "text-tertiary"}>{l.taxTreatment === "taxable" ? (long ? "Long-term" : "Short-term") : l.taxTreatment === "deferred" ? "Tax-deferred" : "Tax-free"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {lots.length > shown.length ? (
+        <Button size="sm" variant="link" onClick={() => setAll(true)}>
+          {lots.length - shown.length} more
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+const TXN_LABEL: Record<string, string> = { buy: "Buy", sell: "Sell", dividend: "Dividend", reinvest: "Reinvested dividend", fee: "Fee", split: "Stock split", price: "Price set", transfer_in: "Transfer in", transfer_out: "Transfer out", return_of_capital: "Return of capital", interest: "Interest" };
 
 /** The row label: a transfer without a holding is cash moved in or out of the account. */
 const txnLabel = (t: BookTxn) => (!t.symbol && t.type === "transfer_in" ? "Cash added" : !t.symbol && t.type === "transfer_out" ? "Cash withdrawn" : (TXN_LABEL[t.type] ?? t.type));
 /** Rows the trade dialog can edit (the others can be deleted). */
-const editable = (t: BookTxn) => ["buy", "sell", "dividend"].includes(t.type) || (!t.symbol && (t.type === "transfer_in" || t.type === "transfer_out"));
+const editable = (t: BookTxn) => ["buy", "sell", "dividend", "split", "price"].includes(t.type) || (!t.symbol && (t.type === "transfer_in" || t.type === "transfer_out"));
+
+/** Rows at rest. */
+const ACTIVITY = 7;
 
 /** The latest investment transactions (`portfolio_book.txns`, newest first), each with Edit and Delete. */
-function Activity({ instanceId, book }: { instanceId: Id; book: ReturnType<typeof usePortfolioBook> }) {
-  const rows = book.txns.slice(0, 20);
+function Activity({ instanceId, book, currency }: { instanceId: Id; book: ReturnType<typeof usePortfolioBook>; currency: string }) {
+  const [count, setCount] = useState(ACTIVITY);
+  const rows = book.txns.slice(0, count);
   const [editing, setEditing] = useState<BookTxn | null>(null);
   const [deleting, setDeleting] = useState<BookTxn | null>(null);
   const remove = async (t: BookTxn) => {
@@ -175,23 +275,23 @@ function Activity({ instanceId, book }: { instanceId: Id; book: ReturnType<typeo
     }
   };
   return (
-    <Section title="Recent activity" subtitle={book.txns.length > 20 ? `The 20 latest of ${book.txns.length}` : undefined} pad={false}>
+    <Section title="Activity" summary={book.txns.length ? plural(book.txns.length, "entry", "entries") : undefined}>
       {book.loading ? (
-        <div className="p-4"><Skeleton height={120} /></div>
+        <Skeleton height={120} />
       ) : !rows.length ? (
-        <div className="px-4 py-5 text-body-sm text-tertiary">No investment transactions yet.</div>
+        <p className="mo-none">Nothing recorded yet.</p>
       ) : (
         <div className="fh-table-scroll">
           <table className="fh-table" aria-label="Recent investment transactions">
             <thead>
               <tr>
                 <th>Date</th>
-                <th>Type</th>
+                <th>What</th>
                 <th>Holding</th>
                 <th>Account</th>
                 <th className="num">Shares</th>
-                <th className="num">Amount</th>
                 <th className="w-10"><span className="sr-only">Actions</span></th>
+                <th className="num">Amount</th>
               </tr>
             </thead>
             <tbody>
@@ -201,12 +301,11 @@ function Activity({ instanceId, book }: { instanceId: Id; book: ReturnType<typeo
                   <td>{txnLabel(t)}</td>
                   <td className="font-medium">{t.symbol ? ticker(t.symbol) : "Cash"}</td>
                   <td className="text-secondary">{book.accounts.get(t.accountId)?.name ?? ""}</td>
-                  <td className="num"><Sensitive align="end">{t.qty !== null ? fmtQty(t.qty) : ""}</Sensitive></td>
-                  <td className="num"><Sensitive align="end">{t.amount !== null ? fmtWhole(t.amount) : ""}</Sensitive></td>
+                  <td className="num"><Sensitive align="end">{t.qty === null ? "" : t.type === "split" ? splitOf(t.qty).join(" for ") : fmtQty(t.qty)}</Sensitive></td>
                   <td className="num">
                     <Menu>
                       <MenuTrigger asChild>
-                        <IconButton icon={MoreHorizontal} size="xs" label={`Actions for ${txnLabel(t)} ${t.symbol ? ticker(t.symbol) : "cash"}`} />
+                        <IconButton icon={MoreHorizontal} size="sm" className="pf-more" label={`Actions for ${txnLabel(t)} ${t.symbol ? ticker(t.symbol) : "cash"}`} />
                       </MenuTrigger>
                       <MenuContent align="end" width={180}>
                         <MenuItem icon={Pencil} onSelect={() => setEditing(t)} disabled={!editable(t)}>
@@ -218,13 +317,28 @@ function Activity({ instanceId, book }: { instanceId: Id; book: ReturnType<typeo
                       </MenuContent>
                     </Menu>
                   </td>
+                  <td className="num"><Sensitive align="end">{t.type === "price" ? fmtPrice(t.price, currency) : t.amount !== null && t.type !== "split" ? fmtWhole(t.amount, { currency }) : ""}</Sensitive></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <Suspense fallback={null}>{editing ? <TradeDialog instanceId={instanceId} book={book} edit={editing} onClose={() => setEditing(null)} onDone={book.reload} /> : null}</Suspense>
+      {book.txns.length > rows.length || book.dbs.transactions ? (
+        <div className="mo-more">
+          {book.txns.length > rows.length ? (
+            <Button size="sm" variant="link" onClick={() => setCount((n) => (n === ACTIVITY ? 20 : n + 50))}>
+              Show more
+            </Button>
+          ) : null}
+          {book.dbs.transactions ? (
+            <Button size="sm" variant="link" onClick={() => navigate({ t: "db", id: book.dbs.transactions! })}>
+              All as a table
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      <Suspense fallback={null}>{editing && (editing.type === "split" || editing.type === "price") ? <MarkDialog instanceId={instanceId} book={book} kind={editing.type} edit={editing} onClose={() => setEditing(null)} onDone={book.reload} /> : editing ? <TradeDialog instanceId={instanceId} book={book} edit={editing} onClose={() => setEditing(null)} onDone={book.reload} /> : null}</Suspense>
       <AlertDialog
         open={!!deleting}
         onOpenChange={(o) => !o && setDeleting(null)}

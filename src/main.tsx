@@ -11,8 +11,11 @@ import App from "@/app/App";
 import { boot, showWindow } from "@/app/boot";
 import { initAppearance } from "@/lib/bootPrefs";
 import { mark } from "@/lib/perf";
+import { isPhone } from "@/lib/phone";
 
 mark("main:start");
+// Before the first render, so no desktop style shows for a frame (docs/design/IPHONE.md §5.1).
+if (isPhone) document.documentElement.setAttribute("data-phone", "");
 initAppearance();
 
 const el = document.getElementById("root");

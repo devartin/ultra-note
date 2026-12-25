@@ -95,7 +95,7 @@ pub struct IncomeEvent {
     pub amount: Decimal,
     /// Reinvested.
     pub reinvested: bool,
-    /// Shares held on the date (for per-share figures).
+    /// Shares held on the date, counted in today's shares (later splits applied), so that amounts per share compare.
     pub qty_held: Decimal,
 }
 
@@ -190,6 +190,57 @@ fn pool(lots: &mut [Lot]) {
     }
 }
 
+/// Largest "old shares" of a split written as a fraction ("3 new shares for every 2").
+const MAX_SPLIT_OLD: i64 = 1000;
+
+/// `qty` shares after a split of `ratio` new shares per old one. A ratio is stored as a decimal, so "1 for every 3"
+/// arrives as 0.33333333: it is read back as the fraction it was, and 30 shares become exactly 10.
+#[must_use]
+pub fn split_shares(qty: Decimal, ratio: Decimal) -> Decimal {
+    let near = Decimal::new(1, 8);
+    for old in 1..=MAX_SPLIT_OLD {
+        let old = Decimal::from(old);
+        let Some(new) = ratio.checked_mul(old).map(|x| x.round()) else {
+            break;
+        };
+        if new > Decimal::ZERO && (new / old - ratio).abs() <= near {
+            return qty
+                .checked_mul(new)
+                .map_or(qty, |x| normalize(x / old).normalize());
+        }
+    }
+    qty.checked_mul(ratio).map_or(qty, normalize)
+}
+
+/// Whether the split `t` counts for `account_id`: a split without an account is the company's, for every account.
+#[must_use]
+pub fn split_applies(t: &InvTxn, account_id: &str, security: &str) -> bool {
+    t.kind == InvTxnType::Split
+        && t.security == security
+        && (t.account_id.is_empty() || t.account_id == account_id)
+}
+
+/// `qty` shares of `security` held by `account_id` at the end of `on`, in the shares of the last transaction: every
+/// split after that day applied. Price histories come adjusted the same way.
+#[must_use]
+pub fn in_todays_shares(
+    txns: &[InvTxn],
+    account_id: &str,
+    security: &str,
+    on: NaiveDate,
+    qty: Decimal,
+) -> Decimal {
+    let mut later: Vec<&InvTxn> = txns
+        .iter()
+        .filter(|t| t.date > on && split_applies(t, account_id, security))
+        .collect();
+    later.sort_by_key(|t| t.date);
+    later
+        .iter()
+        .filter_map(|t| t.ratio.filter(|r| *r > Decimal::ZERO))
+        .fold(qty, split_shares)
+}
+
 fn term(acquired: NaiveDate, sold: NaiveDate, days: i64) -> Term {
     if (sold - acquired).num_days() > days {
         Term::Long
@@ -271,10 +322,17 @@ impl Ctx<'_> {
     }
 }
 
-/// Replays transactions (sorted by date; same-day order preserved) into lots, realised gains and income.
+/// Replays transactions (sorted by date; same-day order preserved) into lots, realised gains and income. A split comes
+/// before the day's trades: the market opens with the new shares.
 pub fn rebuild(txns: &[InvTxn], opts: &RebuildOptions) -> LotBook {
     let mut sorted: Vec<(usize, &InvTxn)> = txns.iter().enumerate().collect();
-    sorted.sort_by(|a, b| a.1.date.cmp(&b.1.date).then(a.0.cmp(&b.0)));
+    let after_split = |t: &InvTxn| t.kind != InvTxnType::Split;
+    sorted.sort_by(|a, b| {
+        a.1.date
+            .cmp(&b.1.date)
+            .then(after_split(a.1).cmp(&after_split(b.1)))
+            .then(a.0.cmp(&b.0))
+    });
     let lt_days = if opts.long_term_days > 0 {
         opts.long_term_days
     } else {
@@ -417,8 +475,17 @@ pub fn rebuild(txns: &[InvTxn], opts: &RebuildOptions) -> LotBook {
                     ));
                     continue;
                 };
-                for lot in cx.open.entry(key).or_default() {
-                    lot.qty = normalize(lot.qty * r);
+                for ((account, security), lots) in &mut cx.open {
+                    if split_applies(t, account, security) {
+                        for lot in lots {
+                            lot.qty = split_shares(lot.qty, r);
+                        }
+                    }
+                }
+                for i in &mut cx.book.income {
+                    if split_applies(t, &i.account_id, &i.security) {
+                        i.qty_held = split_shares(i.qty_held, r);
+                    }
                 }
             }
             InvTxnType::TransferOut => {
@@ -477,10 +544,12 @@ pub fn rebuild(txns: &[InvTxn], opts: &RebuildOptions) -> LotBook {
                     });
                 }
                 if need > Decimal::ZERO {
-                    cx.book.warnings.push(format!(
-                        "{}: transfer in without known basis; using price × quantity",
-                        t.id
-                    ));
+                    // Entered with a price (a holding owned before it was recorded here), the cost is known.
+                    if price.is_zero() {
+                        cx.book
+                            .warnings
+                            .push(format!("{}: transfer in without known basis", t.id));
+                    }
                     lots.push(Lot {
                         source_id: t.id.clone(),
                         account_id: t.account_id.clone(),
@@ -779,6 +848,74 @@ mod tests {
                 .any(|l| l.acquired.to_string() == "2025-01-01" && l.account_id == "ira")
         );
         assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+    }
+
+    /// By hand: 10 shares bought at 1,200 cost 12,000. After 10 new shares for every 1 there are 100 at 120 each. Selling
+    /// 50 at 130 takes 6,000 of the cost and gains 500, and they are still the shares bought in January 2025.
+    #[test]
+    fn a_split_keeps_the_cost_and_the_date_bought() {
+        use InvTxnType::*;
+        let split = |id: &str, acct: &str, ratio: &str| {
+            let mut t = tx(id, "2026-06-10", Split, acct, "NVDA", "", "");
+            t.ratio = Some(dec(ratio));
+            t
+        };
+        let mut div = tx("d", "2025-07-01", Dividend, "a", "NVDA", "", "");
+        div.amount = Some(dec("10"));
+        let txns = vec![
+            tx("b1", "2025-01-10", Buy, "a", "NVDA", "10", "1200"),
+            div.clone(),
+            tx("b2", "2025-02-10", Buy, "ira", "NVDA", "3", "1000"),
+            // Bought the day the split counts, after it in the list or before it: at the new price, not multiplied.
+            tx("b3", "2026-06-10", Buy, "b", "NVDA", "7", "121"),
+            split("sp", "", "10"),
+            tx("s", "2026-07-01", Sell, "a", "NVDA", "50", "130"),
+        ];
+        let b = rebuild(&txns, &opts(CostMethod::Fifo));
+        let pos = b.positions();
+        assert_eq!(pos[&("a".into(), "NVDA".into())], dec("50"));
+        // A split without an account is the company's: it counts in every account.
+        assert_eq!(pos[&("ira".into(), "NVDA".into())], dec("30"));
+        assert_eq!(pos[&("b".into(), "NVDA".into())], dec("7"));
+        let sold = &b.realized[0];
+        assert_eq!(
+            (sold.basis, sold.proceeds, sold.gain),
+            (dec("6000"), dec("6500"), dec("500"))
+        );
+        assert_eq!(sold.acquired.to_string(), "2025-01-10");
+        assert_eq!(sold.term, Term::Long);
+        // The dividend was paid on 10 old shares, which are 100 of today's.
+        assert_eq!(b.income[0].qty_held, dec("100"));
+        assert_eq!(
+            in_todays_shares(&txns, "a", "NVDA", "2025-12-31".parse().unwrap(), dec("10")),
+            dec("100")
+        );
+        assert_eq!(
+            in_todays_shares(
+                &txns,
+                "a",
+                "NVDA",
+                "2026-06-10".parse().unwrap(),
+                dec("100")
+            ),
+            dec("100")
+        );
+        // In one account only: the others keep their shares.
+        let one = rebuild(
+            &[txns[0].clone(), txns[2].clone(), split("sp", "a", "10")],
+            &opts(CostMethod::Fifo),
+        );
+        assert_eq!(one.positions()[&("ira".into(), "NVDA".into())], dec("3"));
+    }
+
+    /// 1 new share for every 3 is stored as 0.33333333; 30 shares are still exactly 10, and 3 for 2 makes 15 of 10.
+    #[test]
+    fn a_ratio_is_the_fraction_it_was_written_as() {
+        assert_eq!(split_shares(dec("30"), dec("0.33333333")), dec("10"));
+        assert_eq!(split_shares(dec("700"), dec("0.14285714")), dec("100"));
+        assert_eq!(split_shares(dec("10"), dec("1.5")), dec("15"));
+        assert_eq!(split_shares(dec("12.5"), dec("20")), dec("250"));
+        assert_eq!(split_shares(dec("10"), dec("0.0333333")), dec("0.333333"));
     }
 
     #[test]

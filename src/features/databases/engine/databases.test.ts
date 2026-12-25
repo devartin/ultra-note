@@ -3,7 +3,7 @@ import { createMockBackend } from '@/backend/mock';
 import type { DbQueryResult, DbSchema, RowDTO } from '@/backend/types';
 import { compile, evaluate, toComputed, type FormulaHost } from './formula';
 import { parseCsv } from './csv';
-import { inferColumnType } from '@/backend/mock/lib/tableImport';
+import { inferColumnType } from './tableImport';
 import { plainText } from './values';
 
 const host: FormulaHost = { now: Date.UTC(2026, 10, 26), value: () => null, resolveRow: () => null };
@@ -32,7 +32,7 @@ describe('formula engine', () => {
 });
 
 describe('csv', () => {
-  // Column types come from the port of Rust's `infer_type` (backend/mock/lib/tableImport.ts, checked against Rust by
+  // Column types come from the port of Rust's `infer_type` (tableImport.ts, checked against Rust by
   // importParity.test.ts); csv.ts only reads the file (r5-csv-dead removed its older guesser).
   it('parses quotes, and the parsed columns infer as on desktop', () => {
     const rows = parseCsv('Name,Amount,When\n"Smith, J",$12.50,2026-01-02\nLee,$3,2026-02-03\n');

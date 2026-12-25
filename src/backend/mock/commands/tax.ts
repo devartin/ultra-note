@@ -17,7 +17,7 @@
  *     `'auto'` carry no entries, so neither the cash-gift deduction nor `itemizedWouldBe` applies.
  *   - Itemised charitable gifts count only above 0.5% of AGI from 2026 (same source).
  */
-import type { CellValue, Id, TaxDocStatus, TaxEstimate, TaxInput, TaxPackInfo, TaxRecords } from '../../types';
+import type { CellValue, Id, TaxContributionLimits, TaxDocStatus, TaxEstimate, TaxInput, TaxPackInfo, TaxRecords } from '../../types';
 import type { MockCtx, MockHandlers } from '../ctx';
 import { TAX_DEDUCTION_CATEGORIES, taxDeductionCategory } from '../../taxDeductions';
 import { taxSets } from '../seed/finance';
@@ -50,6 +50,7 @@ interface PackJson {
   socialSecurity?: { base1: StatusMap<Dec>; base2: StatusMap<Dec> };
   itemizedRules?: { kind: string; cap?: StatusMap<Dec>; capPhasedown?: { start: StatusMap<Dec>; rate: Dec; floor: StatusMap<Dec> }; agiFloorPct?: Dec }[];
   nonItemizerCharity?: { kinds: string[]; cap: StatusMap<Dec> };
+  limits?: TaxContributionLimits;
   estimated?: { periods: { id: string; due: string }[]; safeHarbor: { priorYearPct: Dec; highIncomePct: Dec; highIncomeAgi: StatusMap<Dec>; currentYearPct: Dec }; minimumBalance?: Dec };
   rounding: 'whole_dollar_half_up' | 'cents_half_up';
 }
@@ -77,7 +78,8 @@ function currencyOf(p: PackJson): string | undefined {
 
 function infoOf(p: PackJson, selectedYear: number, today: string): TaxPackInfo {
   const currency = currencyOf(p);
-  return { id: p.id, name: p.name, year: p.year, tier: p.tier as TaxPackInfo['tier'], version: p.version, verifiedOn: p.verifiedOn ?? '', stale: isStale(p, selectedYear, today), ...(currency ? { currency } : {}) };
+  const floors = (p.itemizedRules ?? []).filter((r) => r.agiFloorPct !== undefined).map((r) => [r.kind, String(r.agiFloorPct)] as const);
+  return { id: p.id, name: p.name, year: p.year, tier: p.tier as TaxPackInfo['tier'], version: p.version, verifiedOn: p.verifiedOn ?? '', stale: isStale(p, selectedYear, today), ...(currency ? { currency } : {}), ...(p.limits ? { limits: p.limits } : {}), ...(floors.length ? { itemizedFloors: Object.fromEntries(floors) } : {}) };
 }
 
 /** Rust `TaxPack::is_stale`: another year, unverified, or verified more than 13 months before today. */
@@ -103,7 +105,8 @@ const get = (m: StatusMap<Dec> | undefined, status: string) => n(m ? (m[status] 
 function roundHalfUp(x: number, dp: number): number {
   const f = 10 ** dp;
   const v = Math.abs(x) * f;
-  const r = Math.round(v + 1e-7 * Math.max(1, v / 1e6)) / f;
+  // The nudge covers binary noise just under a half; it stays far below the last digit kept.
+  const r = Math.round(v + 1e-7 * Math.max(1, v / 1e9)) / f;
   return x < 0 ? -r : r === 0 ? 0 : r;
 }
 const money = (x: number) => roundHalfUp(x, 2).toFixed(2);
@@ -377,6 +380,12 @@ export function estimate(input: TaxInput, today: string): TaxEstimate {
     stale: isStale(p, input.year, today),
     disclaimer: `Estimates for planning only, using the ${p.name} rules${p.verifiedOn ? `, checked on ${p.verifiedOn}` : ', not checked against official figures'}. Not tax advice: check important figures with official sources or a tax professional.`,
     ...(currencyOf(p) ? { currency: currencyOf(p) } : {}),
+    addlMedicare: dec(c.addlMedicare),
+    refundableCredits: dec(c.refundable),
+    withheld: dec(withheld),
+    estimatedPaid: dec(estimatedPaid),
+    filingStatus: input.filingStatus,
+    packId: p.id,
   };
 }
 
@@ -634,38 +643,32 @@ export const handlers: MockHandlers = {
   tax_quarterly_plan: (req, ctx) => {
     const pk = packFor(req.packId) ?? PACKS[0];
     const est0 = (pk.estimated ?? PACKS[0].estimated)!;
-    const p = {
-      periods: est0.periods,
-      safeHarbor: { prior: n(est0.safeHarbor.priorYearPct), high: n(est0.safeHarbor.highIncomePct), highAgi: { '*': get(est0.safeHarbor.highIncomeAgi, '*') }, current: n(est0.safeHarbor.currentYearPct) },
-    };
     const today = ctx.clock.today();
     const year = req.year || pk.year;
-    const shift = (d: string) => d.replace(/^\d{4}/, (y) => String(Number(y) + (year - pk.year)));
-    const periods = p.periods.map((x) => ({ id: x.id, due: shift(x.due) }));
+    // Rust `plan`: the pack's schedule on the asked year's dates, each on the next working day.
+    const periods = est0.periods.map((x) => ({ id: x.id, due: nextWorkingDay(x.due.replace(/^\d{4}/, (y) => String(Number(y) + (year - pk.year)))) }));
     const paidList = (req.paid ?? []).map((x) => ({ date: x.date, amount: n(x.amount) })).sort((a, b) => (a.date < b.date ? -1 : 1));
-    // Allocate payments to periods in order (each payment covers the earliest period whose due date it precedes).
+    // Payments count toward the first period whose due date is on or after the payment.
     const paidBy = new Map<string, number>();
     for (const pay of paidList) {
-      const per = periods.find((x) => pay.date <= addDays(x.due, 0)) ?? periods[periods.length - 1];
+      const per = periods.find((x) => pay.date <= x.due) ?? periods[periods.length - 1];
       paidBy.set(per.id, (paidBy.get(per.id) ?? 0) + pay.amount);
     }
     const est = req.estimate;
     const total = n(est.totalTax);
-    const withheld = Math.max(0, total - n(est.balance) - paidList.reduce((s, x) => s + x.amount, 0));
-    const remaining = periods.filter((x) => x.due >= today && !(paidBy.get(x.id) ?? 0));
-    const k = Math.max(1, remaining.length);
     const already = paidList.reduce((s, x) => s + x.amount, 0);
+    const withheld = n(est.withheld);
     let required = 0;
     let note = '';
     if (req.method === 'safe_harbor') {
-      const agi = n(req.priorYearAgi);
-      const high = agi > p.safeHarbor.highAgi['*'];
-      const pct = high ? p.safeHarbor.high : p.safeHarbor.prior;
+      const sh = est0.safeHarbor;
+      const pct = n(req.priorYearAgi) > get(sh.highIncomeAgi, est.filingStatus ?? '*') ? n(sh.highIncomePct) : n(sh.priorYearPct);
       required = Math.max(0, pct * n(req.priorYearTax) - withheld - already);
       note = `Safe harbor: ${Math.round(pct * 100)}% of last year’s tax, minus expected withholding and payments made.`;
     } else if (req.method === 'current_90') {
-      required = Math.max(0, p.safeHarbor.current * total - withheld - already);
-      note = `${Math.round(p.safeHarbor.current * 100)}% of this year’s estimated tax, minus expected withholding and payments made.`;
+      const pct = n(est0.safeHarbor.currentYearPct);
+      required = Math.max(0, pct * total - withheld - already);
+      note = `${Math.round(pct * 100)}% of this year’s estimated tax, minus expected withholding and payments made.`;
     } else {
       required = Math.max(0, n(est.balance));
       note = 'The estimated balance due, split evenly over the remaining periods.';
@@ -674,23 +677,36 @@ export const handlers: MockHandlers = {
     // disclaimer is the screen's footer, not repeated here (MO-N08).
     const minBal = est0.minimumBalance !== undefined ? n(est0.minimumBalance) : null;
     if (minBal !== null && n(est.balance) < minBal) note += ` With an estimated balance under ${moneyWords(minBal, currencyOf(pk))}, quarterly payments may not be required.`;
-    const each = Math.ceil(required / k);
+    const remaining = periods.filter((x) => x.due >= today).length;
+    const each = remaining ? roundHalfUp(required / remaining, 0) : 0;
+    // What a period already past should have had, so a missed one reads as past due.
+    const pastShare = roundHalfUp((required + already) / Math.max(1, periods.length), 0);
     const due = periods.map((x) => {
       const paid = paidBy.get(x.id) ?? 0;
-      const isRemaining = remaining.some((r) => r.id === x.id);
       const days = Math.round((new Date(`${x.due}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86_400_000);
-      const suggested = isRemaining ? each : 0;
+      const suggested = days >= 0 ? each : pastShare;
       // Like Rust `plan`: nothing suggested and nothing paid is "no payment needed", never "late" or "Paid $0".
-      const status: 'upcoming' | 'due_soon' | 'paid' | 'late' = paid > 0 && paid >= suggested ? 'paid' : suggested === 0 && paid === 0 ? 'upcoming' : days < 0 ? 'late' : days <= 21 ? 'due_soon' : 'upcoming';
+      const status: 'upcoming' | 'due_soon' | 'paid' | 'late' = paid > 0 && paid >= suggested ? 'paid' : suggested === 0 && paid === 0 ? 'upcoming' : days < 0 ? 'late' : days <= 14 ? 'due_soon' : 'upcoming';
       return { period: x.id, date: x.due, suggested: suggested.toFixed(2), paid: paid.toFixed(2), status };
     });
     return { due, method: req.method, note };
   },
 };
 
-function addDays(day: string, k: number): string {
-  const d = new Date(`${day}T12:00:00`);
-  d.setDate(d.getDate() + k);
+/**
+ * Rust `HolidayCalendar::us_irs(..).next_business_day_on_or_after` for the days estimated payments fall on: past
+ * weekends, Martin Luther King Jr. Day (January 15) and Emancipation Day as observed (April 15).
+ */
+function nextWorkingDay(day: string): string {
+  const d = new Date(`${day}T12:00:00Z`);
+  const off = () => {
+    const [m, dd, wd] = [d.getUTCMonth(), d.getUTCDate(), d.getUTCDay()];
+    if (wd === 0 || wd === 6) return true;
+    if (m === 0) return wd === 1 && dd >= 15 && dd <= 21;
+    // April 16, observed on the Friday before a Saturday and the Monday after a Sunday.
+    return m === 3 && (dd === 16 || (dd === 15 && wd === 5) || (dd === 17 && wd === 1));
+  };
+  while (off()) d.setUTCDate(d.getUTCDate() + 1);
   return d.toISOString().slice(0, 10);
 }
 

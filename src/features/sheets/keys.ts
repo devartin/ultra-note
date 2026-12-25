@@ -4,20 +4,25 @@
 import { isMac } from '@/lib/platform';
 import { cellName, MAX_COLS, MAX_ROWS } from './engine/addr';
 import type { GridController } from './GridController';
+import { PERCENT_FORMAT } from './numberEntry';
+import { todayText } from './sheetActions';
 
 export interface GridKeyUi {
   openFind(replace?: boolean): void;
   openFormatMenu?(): void;
   /** Opens the cell menu at the active cell (Shift+F10, the Menu key). */
   openContextMenu?(): void;
+  /** Puts the keyboard in the toolbar (F10); Escape there comes back. */
+  focusTools?(): void;
 }
 
 const mod = (e: KeyboardEvent | React.KeyboardEvent) => (isMac ? e.metaKey : e.ctrlKey);
 
-function today(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+/** The row of the selection's moving end (Shift+Home keeps the rows already selected). */
+const headRow = (ctrl: GridController): number => {
+  const p = ctrl.primary;
+  return ctrl.sel.anchor.r === p.r0 ? p.r1 : p.r0;
+};
 
 /** Returns true when the key was handled (the caller prevents the default). */
 export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: GridKeyUi): boolean {
@@ -38,6 +43,8 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
           ctrl.openFilterMenu(a.c);
           return true;
         }
+        // …and in a cell with a dropdown list, the list.
+        if (ctrl.openList()) return true;
       }
       const dr = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
       const dc = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0;
@@ -56,11 +63,13 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       ctrl.advance(shift ? 'left' : 'right', { tab: true });
       return true;
     case 'Home':
-      if (m) ctrl.select({ r: 0, c: 0 });
-      else ctrl.select({ r: ctrl.active.r, c: ctrl.frozen.cols && ctrl.active.c >= ctrl.frozen.cols ? 0 : 0 });
+      // With Shift, from the cell the selection started at to the first column (or A1), as in Excel.
+      ctrl.select({ r: m ? 0 : shift ? headRow(ctrl) : ctrl.active.r, c: 0 }, { extend: shift });
+      // A1 may sit in a frozen part that is always in view: the rest goes home as well.
+      if (m && !shift) ctrl.scrollTo?.(0, 0);
       return true;
     case 'End':
-      if (m) ctrl.select({ r: ctrl.sheet?.maxRow ?? 0, c: ctrl.sheet?.maxCol ?? 0 });
+      if (m) ctrl.select({ r: ctrl.sheet?.maxRow ?? 0, c: ctrl.sheet?.maxCol ?? 0 }, { extend: shift });
       else ctrl.jump(0, 1, shift);
       return true;
     case 'PageDown':
@@ -81,7 +90,13 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       ctrl.beginEdit({ mode: 'edit' });
       return true;
     case 'F10':
-      if (!shift || m || !ui.openContextMenu) return false;
+      if (m) return false;
+      if (!shift) {
+        if (!ui.focusTools) return false;
+        ui.focusTools();
+        return true;
+      }
+      if (!ui.openContextMenu) return false;
       ui.openContextMenu();
       return true;
     case 'ContextMenu':
@@ -118,10 +133,42 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
     default:
       break;
   }
+  // Alt+= starts a sum of the numbers above or beside (Excel's AutoSum); on a Mac Alt types another character, so the
+  // physical key is read.
+  if (e.altKey && !m && !e.ctrlKey && !e.metaKey && !shift && (e.code === 'Equal' || k === '=')) {
+    void ctrl.autoSum();
+    return true;
+  }
+  // Number formats, with Control on a Mac too: ⌘⇧4 and ⌘⇧5 take screenshots there.
+  if (shift && !e.altKey && e.ctrlKey && !e.metaKey) {
+    const digit = /^Digit([145])$/.exec(e.code ?? '')?.[1] ?? ({ '1': '1', '!': '1', '4': '4', $: '4', '5': '5', '%': '5' } as Record<string, string>)[k];
+    if (digit) {
+      void ctrl.setNumFmt(digit === '1' ? '#,##0.00' : digit === '4' ? ctrl.moneyFormat : PERCENT_FORMAT);
+      return true;
+    }
+  }
+  // ⌘⌥F: find and replace on a Mac (⌘H hides the app there).
+  if (isMac && m && e.altKey && !shift && e.code === 'KeyF') {
+    ui.openFind(true);
+    return true;
+  }
+  // Whole rows or columns selected: Ctrl+- deletes them and Ctrl+Shift+= adds as many before them. On a Mac with
+  // Control; ⌘- and ⌘= zoom the app.
+  if (isMac && e.ctrlKey && !m && !e.altKey) {
+    const axis = ctrl.selectedIndices('rows').length ? 'rows' : ctrl.selectedIndices('cols').length ? 'cols' : null;
+    if (axis && (k === '-' || k === '_')) {
+      void ctrl.deleteSpan(axis);
+      return true;
+    }
+    if (axis && (k === '+' || (k === '=' && shift))) {
+      void ctrl.insert(axis, 'before');
+      return true;
+    }
+  }
   // ⌘⌥ / Ctrl+Alt combinations are the app's (⌘⌥D, Today's note): none is a grid key.
   if (!m || e.altKey) return false;
   const key = k.length === 1 ? k.toLowerCase() : k;
-  // With Shift, only the grid keys that mean something with it (⌘⇧Z, ⌘⇧F, ⌘⇧;, ⌘⇧1/4/5): the rest are the app's
+  // With Shift, only the grid keys that mean something with it (⌘⇧Z, ⌘⇧F, ⌘⇧;, ⌘⇧S, ⌘⇧V): the rest are the app's
   // (⌘⇧D theme, ⌘⇧H hide numbers, ⌘⇧U parent page …) and must reach it instead of changing cells.
   if (shift && (key === 'a' || key === 'b' || key === 'i' || key === 'u' || key === 'y' || key === 'd' || key === 'r' || key === 'h')) return false;
   switch (key) {
@@ -158,28 +205,23 @@ export function handleGridKey(e: React.KeyboardEvent, ctrl: GridController, ui: 
       }
       ui.openFind(false);
       return true;
+    case 'v':
+      // ⌘⇧V: values only (⌘V is the browser's paste event).
+      if (!shift) return false;
+      void ctrl.pasteValues();
+      return true;
     case 'h':
       if (isMac) return false;
       ui.openFind(true);
       return true;
     case ';':
     case ':':
-      ctrl.beginEdit({ mode: 'enter', text: shift ? new Date().toTimeString().slice(0, 5) : today() });
+      ctrl.beginEdit({ mode: 'enter', text: shift ? new Date().toTimeString().slice(0, 5) : todayText() });
       return true;
-    case '1':
-    case '!':
+    case 's':
+      // ⌘S alone is the app's (everything is saved already).
       if (!shift) return false;
-      void ctrl.setNumFmt('#,##0.00');
-      return true;
-    case '4':
-    case '$':
-      if (!shift) return false;
-      void ctrl.setNumFmt('$#,##0.00');
-      return true;
-    case '5':
-    case '%':
-      if (!shift) return false;
-      void ctrl.setNumFmt('0%');
+      void ctrl.toggleFont('s');
       return true;
     case '\\':
       return false;

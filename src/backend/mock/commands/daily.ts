@@ -1,7 +1,7 @@
 /** daily_note_open — finds or creates the note for a date under "Journal", newest first. */
 import { BackendError } from '../../errors';
-import type { MockHandlers, PageRecord } from '../ctx';
-import { dailyNoteDoc, dailyTitle, isIsoDate } from '../lib/templates';
+import type { MockHandlers, PageRecord, WorkspaceRecord } from '../ctx';
+import { dailyNoteDoc, dailyTitle, isIsoDate, templateDoc } from '../lib/templates';
 
 export const handlers: MockHandlers = {
   daily_note_open: (req, ctx) => {
@@ -22,6 +22,7 @@ export const handlers: MockHandlers = {
         templateKey: 'daily:root',
       });
     }
+    const own = ctx.db.table<WorkspaceRecord>('workspaces').get(workspaceId)?.dailyTemplateId;
     // Keep notes in descending date order.
     const siblings = ctx.pages.children(root.id, workspaceId).filter((p) => p.templateKey?.startsWith('daily:'));
     const before = siblings.find((p) => (p.templateKey as string).slice(6) < req.date);
@@ -33,7 +34,7 @@ export const handlers: MockHandlers = {
       icon: { t: 'lucide', v: req.date === ctx.clock.today() ? 'sun' : 'calendar' },
       templateKey: key,
       beforeId: before?.id,
-      doc: dailyNoteDoc(),
+      doc: (own && templateDoc(ctx, own, req.date)?.doc) || dailyNoteDoc(),
     });
     return ctx.pages.toMeta(rec);
   },

@@ -273,15 +273,16 @@ export default async function run({ shots }) {
     await openSettings(s, u, 'data');
     const before = snapshotsIn(dataHome).length;
     await u.click('Back up now', { within: '.st-pane' });
-    await u.waitText('Set a backup password', 10000);
+    // The dialog starts with a password made for the person; the spec types its own.
+    await u.click('Type my own');
     await u.fill('Backup password', BACKUP_PASSWORD);
-    await u.fill('Confirm', BACKUP_PASSWORD);
+    await u.fill('Confirm password', BACKUP_PASSWORD);
     // "Also back up automatically" is ticked by default, so this also turns automatic backups on (checked below).
-    await u.click('Save and back up');
-    await u.waitText('Backup saved', 30000);
-    // walk-enc#20c: the finished job row is titled "Backup saved" beside its check, not still "Backing up".
-    const jobTitle = await s.exec(`return [...document.querySelectorAll('.st-job[data-phase="done"] .st-job-title')].map(e=>e.textContent.trim())`);
-    check(jobTitle.length === 1 && jobTitle[0] === 'Backup saved', `finished backup row titled ${JSON.stringify(jobTitle)} (want "Backup saved")`);
+    await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Also back up automatically/.test(d.innerText));[...d.querySelectorAll('button')].find(b=>b.textContent.trim()==='Back up now').click()`);
+    await u.waitText('Backed up today', 30000);
+    // The status at the top says it, once: no finished row beside it (walk-enc#20c was about that row's title).
+    const jobTitle = await s.exec(`return [...document.querySelectorAll('.st-job')].length`);
+    check(jobTitle === 0, 'a finished backup still shows its progress row');
     await sleep(800);
     const snaps = snapshotsIn(dataHome);
     check(snaps.length === before + 1, `Back up now wrote ${snaps.length - before} snapshot files`);
@@ -293,10 +294,15 @@ export default async function run({ shots }) {
     // ── walk-plain#3: Connections says how keys are kept in this unencrypted workspace (no lock, no "stored
     // encrypted" claim), in the security checklist's words.
     await openSettings(s, u, 'connections');
+    // On the first screen only when keys are not protected; else it is the last line of Saved keys.
+    await u.click('More options', { within: '.st-pane' });
+    await sleep(300);
+    await u.click('Saved keys', { within: '.st-pane' });
+    await sleep(400);
     const connLine = await s.exec(`return document.querySelector('.st-pane .st-desc, .st-pane .st-title + p, .st-pane p')?.textContent.trim() ?? ''`);
     const paneText = await s.exec(`return document.querySelector('.st-pane')?.innerText ?? ''`);
     check(!/only while Ultranote is unlocked|keys are stored encrypted/.test(paneText), `Connections claims a lock or encrypted keys in an unencrypted workspace: ${JSON.stringify(connLine)}`);
-    check(/keychain|obfuscated/.test(paneText), `Connections does not say how keys are kept: ${JSON.stringify(connLine)}`);
+    check(/keychain|scrambled/.test(paneText), `Connections does not say how keys are kept: ${JSON.stringify(connLine)}`);
     // The key fields say the same (review fix1-shell #4): a market-data key field and Google's client secret.
     await u.click('Sources and keys');
     const keyHelpers = await (async () => {
@@ -330,7 +336,11 @@ export default async function run({ shots }) {
     tempDirs.push(removeOnExit(folder));
     let folderOk = false;
     try {
-      await u.click('Choose folder…', { within: '.st-pane' });
+      await u.click('More options', { within: '.st-pane' });
+      await sleep(300);
+      await u.click('Folder and how many to keep', { within: '.st-pane' });
+      await sleep(400);
+      await u.click('Choose folder…', { within: '.st-pane [data-setting="backup-location"]' });
       await pickFolder(folder);
       await u.waitText('New backups go to that folder', 15000);
       folderOk = true;
@@ -347,7 +357,7 @@ export default async function run({ shots }) {
       } else problems.push('no toast after choosing a folder');
       await sleep(1100); // a new snapshot id (ms timestamp)
       await u.click('Back up now', { within: '.st-pane' });
-      await u.waitText('Backup saved', 30000);
+      await u.waitText('Backed up today', 30000);
       await sleep(600);
       const inFolder = snapshotsIn(folder);
       check(inFolder.length === 1, `the chosen folder holds ${inFolder.length} snapshots`);
@@ -356,7 +366,7 @@ export default async function run({ shots }) {
       // Back to the data folder: both backups stay listed (the folder one as "a folder chosen before").
       await u.click('Use default', { within: '.st-pane' });
       await u.waitText('New backups go to Ultranote’s data folder', 10000);
-      await u.click('More options', { within: '.st-pane' });
+      await u.click('Backup history', { within: '.st-pane' });
       await waitFor(s, `document.querySelectorAll('.st-more[data-open] [data-setting="snapshot-list"] .st-snap').length>=2`, 8000, 'x').catch(() => undefined);
       const hist = await s.exec(`return [...document.querySelectorAll('[data-setting="snapshot-list"] .st-snap-meta')].map(e=>e.textContent.trim())`);
       check(hist.length === 2, `backup history after "Use default": ${JSON.stringify(hist)}`);
@@ -366,7 +376,7 @@ export default async function run({ shots }) {
 
     // ── Export everything works on an unencrypted workspace (no password to confirm): a folder with a manifest.
     try {
-      await u.click('Export everything…', { within: '.st-pane' });
+      await u.click('Export…', { within: '.st-pane' });
       await u.waitText('Export everything', 8000);
       await sleep(300);
       await u.click('Export…', { within: '.emp-dialog:not(.st-dialog)', selector: 'button' });
@@ -412,11 +422,13 @@ export default async function run({ shots }) {
     // Review fix1-shell r2 #4: the FAQ says how keys are kept in this unencrypted workspace, in the key fields' words
     // (never "always stored encrypted").
     const faqQ = 'Does Ultranote connect to the internet?';
+    await u.click('How encryption works', { within: '.st-pane' });
+    await sleep(400);
     await s.exec(`const b=[...document.querySelectorAll('.st-faq-q')].find(b=>b.textContent.trim()===arguments[0]);if(b){b.scrollIntoView({block:'center'});b.click()}`, [faqQ]);
-    const keysKept = keyHelpers.some((h) => h.startsWith('Protected by this computer’s keychain')) ? /protected by this computer’s keychain/ : /obfuscated on this computer, not protected/;
+    const keysKept = keyHelpers.some((h) => h.startsWith('Protected by this computer’s keychain')) ? /protected by this computer’s keychain/ : /scrambled on this computer, not protected/;
     let faq = null;
     for (const t0 = Date.now(); Date.now() - t0 < 5000; await sleep(150)) {
-      faq = await s.exec(`const b=[...document.querySelectorAll('.st-faq-q')].find(b=>b.textContent.trim()===arguments[0]);const it=b&&b.closest('.st-faq-item');return it&&it.hasAttribute('data-open')?it.querySelector('.st-faq-a').textContent:null`, [faqQ]);
+      faq = await s.exec(`const b=[...document.querySelectorAll('.st-faq-q')].find(b=>b.textContent.trim()===arguments[0]);const it=b&&b.closest('.st-faq-item');return it&&b.getAttribute('aria-expanded')==='true'?it.querySelector('.st-faq-a').textContent:null`, [faqQ]);
       if (faq && keysKept.test(faq)) break;
     }
     await u.shot('05b-about-faq');
@@ -469,6 +481,8 @@ export default async function run({ shots }) {
     const original = (await call(s, 'backup_vaults')).find((v) => v.current)?.dir;
     check(!!original, 'backup_vaults lists no current workspace');
     await u.click('More options', { within: '.st-pane' });
+    await sleep(300);
+    await u.click('Backup history', { within: '.st-pane' });
     await waitFor(s, `!!document.querySelector('.st-more[data-open] [data-setting="snapshot-list"] .st-snap')`, 8000, 'the backup history is empty');
     await u.clickSel('[data-setting="snapshot-list"] .st-snap button:last-child');
     await u.waitText('Restore from a backup', 8000);

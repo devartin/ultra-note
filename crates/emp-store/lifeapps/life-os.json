@@ -2,49 +2,13 @@
   "id": "life-os",
   "version": "1.0.0",
   "title": "Tasks",
-  "tagline": "Tasks, lists and a daily plan.",
+  "tagline": "To-dos, lists and a plan for the day.",
   "icon": "kanban",
   "color": "blue",
   "category": "planning",
   "sensitivity": "normal",
   "estMinutes": 4,
   "steps": [
-    {
-      "id": "style",
-      "kind": "choice_cards",
-      "title": "How do you like to plan?",
-      "quick": true,
-      "skippable": false,
-      "recommend": "recommend_lifeos_style",
-      "default": "simple",
-      "options": [
-        {
-          "value": "simple",
-          "label": "Simple",
-          "description": "One inbox for everything, then a few lists: Next, Scheduled, Waiting and Someday."
-        },
-        {
-          "value": "gtd",
-          "label": "Inbox and next steps",
-          "description": "Collect everything in one inbox, pick the next step for each list and look back once a week."
-        },
-        {
-          "value": "time_blocking",
-          "label": "Plan by the hour",
-          "description": "Give each task a time on your calendar."
-        },
-        {
-          "value": "para",
-          "label": "Projects and areas",
-          "description": "Sort everything into projects, areas of your life, reference notes and an archive."
-        },
-        {
-          "value": "mix",
-          "label": "A bit of everything",
-          "description": "An inbox, times on the calendar and areas, together."
-        }
-      ]
-    },
     {
       "id": "areas",
       "kind": "multi_chips",
@@ -100,73 +64,9 @@
       ]
     },
     {
-      "id": "priority",
-      "kind": "choice_cards",
-      "title": "How do you prioritise?",
-      "quick": false,
-      "skippable": true,
-      "default": "p1_p4",
-      "options": [
-        {
-          "value": "p1_p4",
-          "label": "Four priority levels",
-          "description": "1 is for today, 2 for this week, 3 for soon and 4 for whenever."
-        },
-        {
-          "value": "eisenhower",
-          "label": "Urgent and important",
-          "description": "Sort tasks by how urgent and how important they are: do now, schedule, hand off or drop."
-        },
-        {
-          "value": "top3",
-          "label": "Top 3 per day",
-          "description": "Pick the three things that would make today a success."
-        }
-      ]
-    },
-    {
-      "id": "hours",
-      "kind": "choice_cards",
-      "title": "Your working hours",
-      "quick": false,
-      "skippable": true,
-      "default": {
-        "days": [
-          "mon",
-          "tue",
-          "wed",
-          "thu",
-          "fri"
-        ],
-        "start": "09:00",
-        "end": "17:30",
-        "focus": "09:00-11:30",
-        "maxFocusBlocks": 2
-      },
-      "itemSchema": {
-        "days": "multi",
-        "start": "time",
-        "end": "time",
-        "focus": "text",
-        "maxFocusBlocks": "number"
-      }
-    },
-    {
-      "id": "calendar",
-      "kind": "connect",
-      "title": "Show your Google Calendar?",
-      "quick": false,
-      "skippable": true,
-      "default": {
-        "connect": false,
-        "calendars": []
-      },
-      "help": "Read-only. Events appear on the Today timeline."
-    },
-    {
       "id": "rituals",
       "kind": "recurrence",
-      "title": "Planning rituals",
+      "title": "Would you like reminders?",
       "quick": true,
       "skippable": true,
       "why": "A daily plan and a weekly review are the habits that keep a task system trusted.",
@@ -281,7 +181,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "## Capture everything\nAnything on your mind goes to the **Inbox**. Quick add understands dates like “tomorrow 3pm” and tags like `#home`. Capturing is not committing; it gets things out of your head.\n\n## Clarify and organise\nWhen you process the inbox, decide for each item:\n- **Is it actionable?** No → delete it, file it as a resource, or move it to *Someday*.\n- **Takes under two minutes?** Do it now.\n- **Waiting on someone?** Status *Waiting*, and note who.\n- **Has a date?** Give it a *Due* date only when there is a real deadline; use *Scheduled* for when you plan to do it.\n- **More than one step?** It is a **list**: give it an outcome and one *Next* action.\n\n## Prioritise\n{{if(answers.priority == \"eisenhower\", \"You chose urgent and important: do what is both now, schedule what is important, hand off what is only urgent and drop the rest. The Tasks database has an *Urgent and important* board that groups tasks this way.\", if(answers.priority == \"top3\", \"You chose Top 3 per day: pick the three tasks that would make today a success in your morning plan; everything else is a bonus.\", \"You chose four priority levels: 1 is for today, 2 for this week, 3 for soon and 4 for whenever. Keep level 1 to a handful.\"))}}\n\n## Plan the day, then shut down\nEach morning look at **Due** in Tasks, choose your top 3 and give focus work a time block. At the end of the day run the shutdown checklist so work stays at work.\n\n## Weekly review\nOnce a week: get clear (inbox to zero), get current (calendar, lists without a next action, waiting list) and get creative (someday list). This is what keeps the system trusted."
+            "md": "## Capture everything\nAnything on your mind goes to the **Inbox**. Quick add understands dates like “tomorrow 3pm” and tags like `#home`. Capturing is not committing; it gets things out of your head.\n\n## Clarify and organise\nWhen you process the inbox, decide for each item:\n- **Is it actionable?** No → delete it, file it as a resource, or move it to *Someday*.\n- **Takes under two minutes?** Do it now.\n- **Waiting on someone?** Status *Waiting*, and note who.\n- **Has a date?** Give it a *Due* date only when there is a real deadline; use *Scheduled* for when you plan to do it.\n- **More than one step?** It is a **list**: give it an outcome and one *Next* action.\n\n## Prioritise\n{{if(answers.priority == \"eisenhower\", \"You chose urgent and important: do what is both now, schedule what is important, hand off what is only urgent and drop the rest. The Tasks database has an *Urgent and important* board that groups tasks this way.\", if(answers.priority == \"top3\", \"You chose Top 3 per day: pick the three tasks that would make today a success in your morning plan; everything else is a bonus.\", \"There are four priority levels: 1 is for today, 2 for this week, 3 for soon and 4 for whenever. Keep level 1 to a handful.\"))}}\n\n## Plan the day, then shut down\nEach morning look at **Due** in Tasks, choose your top 3 and give focus work a time block. At the end of the day run the shutdown checklist so work stays at work.\n\n## Weekly review\nOnce a week: get clear (inbox to zero), get current (calendar, lists without a next action, waiting list) and get creative (someday list). This is what keeps the system trusted."
           }
         ]
       }
@@ -1188,12 +1088,6 @@
       ]
     },
     {
-      "name": "working_min_today",
-      "kind": "rust",
-      "fn": "life.working_min_today",
-      "deps": []
-    },
-    {
       "name": "projects_without_next",
       "kind": "rust",
       "fn": "life.projects_without_next",
@@ -1280,23 +1174,6 @@
       "actions": [
         {
           "label": "Review overdue",
-          "route": "app:tasks"
-        }
-      ]
-    },
-    {
-      "id": "overbooked",
-      "when": "metrics.today_scheduled_min > metrics.working_min_today",
-      "severity": "warn",
-      "title": "Today is overbooked",
-      "body": "{{metrics.today_scheduled_min}} minutes of tasks are scheduled into {{metrics.working_min_today}} working minutes.",
-      "mathMetrics": [
-        "today_scheduled_min",
-        "working_min_today"
-      ],
-      "actions": [
-        {
-          "label": "Open tasks",
           "route": "app:tasks"
         }
       ]

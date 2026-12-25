@@ -13,7 +13,7 @@ export const COPY_METRICS = {
   needs_attention: '"Needs attention"',
   dollar_job: '"Give every dollar a job"',
   we_voice: 'the app as "we" ("we spotted…", "we\'ll", "let\'s"); security truths ("we can\'t…") excepted',
-  device_verb: 'touch verbs on a desktop app ("tap", "long-press", "swipe")',
+  device_verb: 'touch verbs on a desktop app ("tap", "long-press", "swipe"); the iPhone app (src/mobile/) is exempt',
   exclamation: 'UI string ending in "!"',
   em_dash: 'em dash in a UI string',
   coming_soon: '"Coming soon"',
@@ -169,7 +169,10 @@ export function tsCopyCounts(file: string, f: TsFacts, nouns: ReturnType<typeof 
   const strings = f.strings.filter((s) => !s.inClass).map((s) => ({ text: s.text, label: isLabel(s), copy: isCopy(s) }));
   // Seed data (src/backend/mock) is demo content: banned phrases count, but its labels are user data (account and
   // category names), so the sentence-case heuristic only runs on UI code.
-  return copyCountsForStrings(strings, nouns, !file.startsWith('src/backend/'));
+  const counts = copyCountsForStrings(strings, nouns, !file.startsWith('src/backend/'));
+  // On the phone "tap" and "swipe" are the right words; everything else in the copy rules still applies there.
+  if (file.startsWith('src/mobile/')) delete counts.device_verb;
+  return counts;
 }
 
 const MANIFEST_COPY_KEYS = new Set([...COPY_KEYS, 'text', 'disclaimer', 'md', 'items', 'tabs']);

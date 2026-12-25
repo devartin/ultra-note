@@ -1,11 +1,12 @@
 /**
  * HTML for the clipboard (§7.7, §9.15). Copy writes semantic HTML (so Docs/Word/Mail keep lists and headings) plus the
  * block JSON in a `data-emp` attribute (WebKitGTK fallback). Pasted HTML is normalised (Google Docs / Word quirks,
- * nested lists, to-dos, table cells), sanitised with the §9.15 DOMPurify profile, and only then parsed by the schema.
+ * nested lists, to-dos, quotes, captions, table cells), sanitised with the §9.15 DOMPurify profile, and only then parsed by the schema.
  */
 import DOMPurify from 'dompurify';
 import type { TipTapNode } from '@/backend/types';
-import { internalHref } from './links';
+import { headingOf, rowInfo } from './rowInfo';
+import { internalHref, rowHref } from './links';
 import { pageInfo } from './pageInfo';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -55,9 +56,14 @@ function inlineHtml(nodes: TipTapNode[] | undefined): string {
       if (n.attrs?.kind === 'date') {
         const d = n.attrs.date as { start?: string } | null;
         out += `<span data-mention data-kind="date" data-date="${esc(JSON.stringify(d ?? null))}">${esc(d?.start ?? '')}</span>`;
+      } else if (n.attrs?.kind === 'row') {
+        const row = String(n.attrs.rowId ?? '');
+        out += `<a href="${esc(rowHref(row))}">${esc(rowInfo(row)?.title || String(n.attrs.label ?? '') || 'Untitled')}</a>`;
       } else {
         const id = String(n.attrs?.pageId ?? '');
-        out += `<a href="${esc(internalHref(id))}">${esc(pageInfo(id)?.title || 'Untitled')}</a>`;
+        const block = n.attrs?.blockId ? String(n.attrs.blockId) : undefined;
+        const heading = headingOf(n.attrs ?? {});
+        out += `<a href="${esc(internalHref(id, block))}">${esc(`${pageInfo(id)?.title || 'Untitled'}${heading ? `: ${heading}` : ''}`)}</a>`;
       }
     }
   }
@@ -168,7 +174,7 @@ export function extractEmpPayload(html: string): unknown | null {
 
 export const PURIFY_CONFIG = {
   USE_PROFILES: { html: true },
-  FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input', 'svg', 'math', 'template', 'base', 'link', 'meta'],
+  FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input', 'svg', 'math', 'template', 'base', 'link', 'meta', 'video', 'audio', 'source'],
   FORBID_ATTR: ['style', 'srcset', 'formaction', 'xlink:href'],
   ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|emp:\/\/page\/)/i,
 };
@@ -202,9 +208,12 @@ function wrapStyled(el: HTMLElement): void {
 function prepare(doc: Document): void {
   // Google Docs wraps everything in <b style="font-weight:normal" id="docs-internal-guid-…">.
   doc.querySelectorAll('b[id^="docs-internal-guid"]').forEach(unwrap);
-  // Word: <o:p> and conditional comments.
+  // Word: <o:p> and conditional comments; lists before the span pass, which would take their markers for code.
   doc.querySelectorAll('o\\:p').forEach((e) => e.remove());
+  wordLists(doc);
   doc.querySelectorAll('span[style], font[style]').forEach((e) => wrapStyled(e as HTMLElement));
+  // The sanitiser drops `start` (its address rule applies to it), so the number a list starts at travels as data.
+  doc.querySelectorAll('ol[start]').forEach((ol) => ol.setAttribute('data-start', ol.getAttribute('start') ?? ''));
   // To-dos: checkbox inputs (GitHub, Notion, TipTap) and aria-checked markers.
   doc.querySelectorAll('li').forEach((li) => {
     const box = li.querySelector(':scope > input[type="checkbox"], :scope > label > input[type="checkbox"], :scope > p > input[type="checkbox"]');
@@ -223,21 +232,100 @@ function prepare(doc: Document): void {
   });
 }
 
+/**
+ * Word writes a list as paragraphs, each with its level in `mso-list` and its marker as text. A run of them becomes real
+ * lists, nested by level.
+ */
+function wordLists(doc: Document): void {
+  const levelOf = (el: Element | null): { level: number; list: string } | null => {
+    const style = el?.tagName === 'P' ? (el.getAttribute('style') ?? '') : '';
+    const m = /mso-list\s*:\s*(l\d+)?[^;]*?level(\d+)/i.exec(style);
+    return m ? { list: m[1] ?? '', level: Math.max(1, Number(m[2])) } : null;
+  };
+  doc.querySelectorAll('p[style*="mso-list"]').forEach((first) => {
+    if (!first.isConnected || !levelOf(first)) return;
+    const run: Element[] = [];
+    for (let el: Element | null = first; el && levelOf(el); el = el.nextElementSibling) run.push(el);
+    const out: Element[] = [];
+    // The open lists, outermost first.
+    let open: { el: Element; level: number; tag: string }[] = [];
+    let list = '';
+    for (const p of run) {
+      const at = levelOf(p)!;
+      const ignore = p.querySelector('span[style*="mso-list:Ignore" i], span[style*="mso-list: Ignore" i]');
+      const marker = (ignore?.textContent ?? '').replace(/\u00a0/g, ' ').trim();
+      ignore?.remove();
+      // "1." "a)" "(iv)" are numbers; a lone "o" is Word's second bullet.
+      const tag = /^\(?(\d+|[a-z]{1,4})[.)]/i.test(marker) ? 'OL' : 'UL';
+      if (at.level === 1 && list && at.list !== list) open = [];
+      list = at.level === 1 ? at.list : list || at.list;
+      while (open.length && (open[open.length - 1].level > at.level || (open[open.length - 1].level === at.level && open[open.length - 1].tag !== tag))) open.pop();
+      if (!open.length || open[open.length - 1].level < at.level) {
+        const el = doc.createElement(tag);
+        const into = open[open.length - 1]?.el.lastElementChild;
+        if (into) into.appendChild(el);
+        else out.push(el);
+        open.push({ el, level: at.level, tag });
+      }
+      const li = doc.createElement('li');
+      li.append(...Array.from(p.childNodes));
+      open[open.length - 1].el.appendChild(li);
+    }
+    run[0].before(...out);
+    run.forEach((p) => p.remove());
+  });
+}
+
+/** Paragraphs inside an element that can only hold inline content become lines of it. */
 function blockChildrenToInline(el: Element): void {
   const doc = el.ownerDocument;
-  const blocks = Array.from(el.children).filter((c) => /^(P|DIV|H[1-6])$/.test(c.tagName));
-  blocks.forEach((b, i) => {
-    if (i > 0) b.before(doc.createElement('br'));
-    unwrap(b);
-  });
+  const beside = (n: Node, dir: 'previousSibling' | 'nextSibling'): Node | null => {
+    let s = n[dir];
+    while (s && s.nodeType === 3 && !s.textContent?.trim()) s = s[dir];
+    return s;
+  };
+  for (let depth = 0; depth < 10; depth++) {
+    const blocks = Array.from(el.children).filter((c) => /^(P|DIV|H[1-6])$/.test(c.tagName));
+    if (!blocks.length) return;
+    for (const b of blocks) {
+      const prev = beside(b, 'previousSibling');
+      const next = beside(b, 'nextSibling');
+      if (prev && prev.nodeName !== 'BR') b.before(doc.createElement('br'));
+      if (next && next.nodeName !== 'BR' && !blocks.includes(next as Element)) b.after(doc.createElement('br'));
+      unwrap(b);
+    }
+  }
 }
 
 function convertList(list: Element): Element[] {
   const doc = list.ownerDocument;
   const ordered = list.tagName === 'OL';
   const out: Element[] = [];
-  for (const li of Array.from(list.children)) {
-    if (li.tagName !== 'LI') continue;
+  /** Lists inside the item made last. */
+  const nest = (kids: Element[]) => {
+    const last = out[out.length - 1];
+    if (!last) return void out.push(...kids);
+    let group = last.querySelector(':scope > [data-node-type="blockGroup"]');
+    if (!group) {
+      group = doc.createElement('div');
+      group.setAttribute('data-node-type', 'blockGroup');
+      last.appendChild(group);
+    }
+    group.append(...kids);
+  };
+  for (const child of Array.from(list.childNodes)) {
+    // Google Docs puts a nested list next to the item it belongs to, not inside it.
+    if (child instanceof Element && (child.tagName === 'UL' || child.tagName === 'OL')) {
+      nest(convertList(child));
+      continue;
+    }
+    let li: Element;
+    if (child instanceof Element && child.tagName === 'LI') li = child;
+    else {
+      if (!child.textContent?.trim()) continue;
+      li = doc.createElement('li');
+      li.appendChild(child);
+    }
     const todo = li.getAttribute('data-todo');
     const type = todo != null ? 'todoItem' : ordered ? 'numberedItem' : 'bulletItem';
     const container = doc.createElement('div');
@@ -245,10 +333,13 @@ function convertList(list: Element): Element[] {
     const content = doc.createElement('div');
     content.setAttribute('data-content-type', type);
     if (todo === 'true') content.setAttribute('data-checked', 'true');
+    // "5." stays 5: only the first item carries where the list starts.
+    const start = ordered && !out.length ? Number(list.getAttribute('data-start')) : 0;
+    if (start > 1 && type === 'numberedItem') content.setAttribute('start', String(start));
     const nested: Element[] = [];
-    for (const child of Array.from(li.childNodes)) {
-      if (child instanceof Element && (child.tagName === 'UL' || child.tagName === 'OL')) nested.push(child);
-      else content.appendChild(child);
+    for (const part of Array.from(li.childNodes)) {
+      if (part instanceof Element && (part.tagName === 'UL' || part.tagName === 'OL')) nested.push(part);
+      else content.appendChild(part);
     }
     blockChildrenToInline(content);
     container.appendChild(content);
@@ -260,14 +351,49 @@ function convertList(list: Element): Element[] {
     }
     out.push(container);
   }
-  list.replaceWith(...out);
   return out;
+}
+
+/** An element holding only inline content and paragraphs: those become lines of one block. */
+const BLOCKS = 'ul, ol, pre, table, blockquote, details, hr, img, [data-node-type]';
+
+/** `<blockquote>`: its first text is the quote, further paragraphs are lines of it, lists and the rest go inside it. */
+function convertQuote(q: Element): void {
+  if (!q.querySelector(BLOCKS)) return blockChildrenToInline(q);
+  const doc = q.ownerDocument;
+  const container = doc.createElement('div');
+  container.setAttribute('data-node-type', 'blockContainer');
+  const content = doc.createElement('blockquote');
+  const group = doc.createElement('div');
+  group.setAttribute('data-node-type', 'blockGroup');
+  for (const n of Array.from(q.childNodes)) {
+    const block = n instanceof Element && (n.matches(BLOCKS) || !!n.querySelector(BLOCKS));
+    if (group.childNodes.length || block) group.appendChild(n);
+    else content.appendChild(n);
+  }
+  blockChildrenToInline(content);
+  container.append(content, group);
+  q.replaceWith(container);
+}
+
+/** `<figure>`: the caption belongs to the picture. */
+function convertFigure(f: Element): void {
+  const cap = f.querySelector('figcaption');
+  const img = f.querySelector('img');
+  if (cap && img) {
+    const text = (cap.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (text) img.setAttribute('data-caption', text.slice(0, 500));
+    cap.remove();
+  }
+  unwrap(f);
 }
 
 function normalise(root: DocumentFragment | HTMLElement): void {
   // Lists, deepest first so nested conversions see plain <li> children.
   const lists = Array.from(root.querySelectorAll('ul, ol')).filter((l) => !l.parentElement?.closest('ul, ol'));
-  lists.forEach((l) => convertList(l));
+  lists.forEach((l) => l.replaceWith(...convertList(l)));
+  root.querySelectorAll('figure').forEach(convertFigure);
+  Array.from(root.querySelectorAll('blockquote')).reverse().forEach(convertQuote);
   root.querySelectorAll('td, th').forEach(blockChildrenToInline);
   root.querySelectorAll('details').forEach((d) => {
     const doc = d.ownerDocument;
@@ -306,7 +432,8 @@ export function normalisePastedHtml(html: string): string {
   prepare(doc);
   const clean = DOMPurify.sanitize(doc.body, { ...PURIFY_CONFIG, RETURN_DOM_FRAGMENT: true }) as unknown as DocumentFragment;
   normalise(clean);
-  const holder = document.createElement('div');
+  // In a document of its own: a picture in the live one would be fetched before anybody agreed to it (a11y-dark #19).
+  const holder = document.implementation.createHTMLDocument('').createElement('div');
   holder.appendChild(clean);
   return holder.innerHTML;
 }

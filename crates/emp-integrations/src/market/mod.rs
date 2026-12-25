@@ -12,6 +12,7 @@ pub mod finnhub;
 pub mod frankfurter;
 pub mod provider;
 pub mod router;
+pub mod session;
 pub mod stooq;
 pub mod symbols;
 pub mod tiingo;
@@ -126,6 +127,38 @@ impl Quote {
                 .iter()
                 .flatten()
                 .all(|v| v.is_finite())
+    }
+
+    /// The same quote with its prices in `currency`, `rate` units of it per unit of the quote's own.
+    #[must_use]
+    pub fn converted(mut self, rate: f64, currency: &str) -> Self {
+        for v in [
+            Some(&mut self.price),
+            Some(&mut self.change),
+            self.open.as_mut(),
+            self.high.as_mut(),
+            self.low.as_mut(),
+            self.prev_close.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *v *= rate;
+        }
+        currency.clone_into(&mut self.currency);
+        self
+    }
+}
+
+/// The currency a price unit belongs to, and what one unit is of it: London quotes shares in pence, Johannesburg in
+/// cents, Tel Aviv in agorot.
+pub(crate) fn major_unit(currency: &str) -> (String, f64) {
+    let c = currency.trim();
+    match c {
+        "GBX" | "GBp" => ("GBP".into(), 0.01),
+        "ZAC" | "ZAc" => ("ZAR".into(), 0.01),
+        "ILA" | "ILa" => ("ILS".into(), 0.01),
+        _ => (c.to_ascii_uppercase(), 1.0),
     }
 }
 

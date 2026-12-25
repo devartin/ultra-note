@@ -105,6 +105,18 @@ export const useTree = create<TreeState>()((set, get) => {
     const fixed = withHasChildren(byId, children);
     set((s) => ({ byId: fixed, children, version: s.version + 1 }));
   };
+  /**
+   * The end of a change shown ahead of the store as rev `ahead`: what the store answered, or the page as it was when it
+   * refused. A move does not raise the store's own rev, so by rev alone its answer would look older than what is on screen
+   * (undoing a move then changed nothing here). Something newer still from elsewhere keeps its fields; only the place is taken.
+   */
+  const settle = (meta: PageMeta, ahead: number) => {
+    const cur = get().byId.get(meta.id);
+    if (!cur) return;
+    const byId = new Map(get().byId);
+    byId.set(meta.id, cur.rev > ahead ? { ...cur, parentId: meta.parentId, sortKey: meta.sortKey } : meta);
+    commit(byId);
+  };
 
   return {
     workspaceId: null,
@@ -239,7 +251,7 @@ export const useTree = create<TreeState>()((set, get) => {
         const saved = await api.page.updateMeta({ id, patch });
         get().upsert([saved]);
       } catch (e) {
-        get().upsert([prev]);
+        settle(prev, prev.rev + 1);
         notify.fromError(e, "Couldn’t update the page");
       }
     },
@@ -286,13 +298,14 @@ export const useTree = create<TreeState>()((set, get) => {
 
       const doMove = async (to: Id | null, p: { beforeId?: Id; afterId?: Id }, optimisticKey?: string) => {
         const before = get().byId.get(id);
-        if (before && optimisticKey) get().upsert([{ ...before, parentId: to, sortKey: optimisticKey, rev: before.rev + 1 }]);
+        const ahead = (before?.rev ?? 0) + (before && optimisticKey ? 1 : 0);
+        if (before && optimisticKey) get().upsert([{ ...before, parentId: to, sortKey: optimisticKey, rev: ahead }]);
         try {
           const saved = await api.page.move({ id, parentId: to, ...p });
-          get().upsert([saved]);
+          settle(saved, ahead);
           if (to) get().setExpanded(to, true);
         } catch (e) {
-          if (before) get().upsert([before]);
+          if (before) settle(before, ahead);
           throw e;
         }
       };
@@ -313,7 +326,7 @@ export const useTree = create<TreeState>()((set, get) => {
     },
 
     async trash(ids) {
-      if (!ids.length) return;
+      if (!ids.length || (trashGuard && !(await trashGuard(ids)))) return;
       const { byId } = get();
       const titles = ids.map((id) => byId.get(id)?.title || 'Untitled');
       // Optimistically hide the pages and their subtrees.
@@ -486,7 +499,7 @@ export function isAppOwned(meta: Pick<PageMeta, 'id' | 'appInstanceId'>, apps: A
  *   apps        a live app's hub page (one row; detached hubs are ordinary pages)
  *   projects    `flags.project`
  *   sheets      spreadsheets
- *   documents   everything else: documents, databases, dashboards that no app owns
+ *   documents   everything else: documents, databases, dashboards that no app owns; not the Calendar's own table
  */
 export function rootSectionOf(meta: PageMeta, apps: AppIndex): SidebarSection | null {
   if (!isTreeVisible(meta)) return null;
@@ -494,7 +507,44 @@ export function rootSectionOf(meta: PageMeta, apps: AppIndex): SidebarSection | 
   if (isAppOwned(meta, apps)) return null;
   if (isProject(meta)) return 'projects';
   if (meta.kind === 'sheet') return 'sheets';
+  if (isCalendarTable(meta.id)) return null;
   return 'documents';
+}
+
+const CALENDAR_KEY = 'emp.sb.calendar';
+/** The tables the Calendar keeps your own events in, remembered per device so the sidebar's first frame is right. */
+let calendarPages: ReadonlySet<Id> = new Set(
+  (() => {
+    try {
+      return (localStorage.getItem(CALENDAR_KEY) ?? '').split(' ').filter(Boolean);
+    } catch {
+      return [];
+    }
+  })(),
+);
+/** Whether this is the table behind your own calendar. Nobody made it by hand: it opens from the Calendar and from search. */
+export const isCalendarTable = (id: Id): boolean => calendarPages.has(id);
+/** Keeps up with what the Calendar remembers (features/calendar/prefs.ts); every list of documents follows. */
+export function keepCalendarTables(prefs: { eventsDb?: Id; eventsDbs?: Record<Id, Id> }): void {
+  const own = Object.values(prefs.eventsDbs ?? {});
+  const ids = own.length || !prefs.eventsDb ? own : [prefs.eventsDb];
+  if (ids.length === calendarPages.size && ids.every((id) => calendarPages.has(id))) return;
+  calendarPages = new Set(ids);
+  try {
+    localStorage.setItem(CALENDAR_KEY, ids.join(' '));
+  } catch {
+    /* storage unavailable: known for this session */
+  }
+  useTree.setState((s) => ({ byId: new Map(s.byId), version: s.version + 1 }));
+}
+
+/** Asked before pages go to Trash (features/calendar/EventsTrash.tsx): `false` leaves them where they are. */
+let trashGuard: ((ids: Id[]) => Promise<boolean>) | null = null;
+export function guardTrash(ask: (ids: Id[]) => Promise<boolean>): () => void {
+  trashGuard = ask;
+  return () => {
+    if (trashGuard === ask) trashGuard = null;
+  };
 }
 
 const sectionCache = new Map<string, { version: number; apps: string; rows: TreeRow[] }>();
@@ -505,16 +555,32 @@ const sectionCache = new Map<string, { version: number; apps: string; rows: Tree
  * wherever they are, so an app's generated pages never list. Memoised per (section, version, apps.key) with its own
  * cache key, so each section's selector is cheap to call from a store selector.
  */
-export function selectSectionRows(s: Pick<TreeState, 'byId' | 'children' | 'expanded' | 'version'> & { leaving?: ReadonlySet<Id> }, section: SidebarSection, apps: AppIndex = EMPTY_APPS): TreeRow[] {
-  const hit = sectionCache.get(section);
+export function selectSectionRows(s: RowsState, section: SidebarSection, apps: AppIndex = EMPTY_APPS): TreeRow[] {
+  return cachedRows(section, s, apps, (push) => {
+    for (const id of s.children.get(null) ?? []) {
+      const meta = s.byId.get(id);
+      if (meta && rootSectionOf(meta, apps) === section) push(meta, 0);
+    }
+  });
+}
+
+/** The visible rows inside one page (its pages at depth 1, then theirs while open): what an open favourite lists. */
+export function selectInsideRows(s: RowsState, pageId: Id, apps: AppIndex = EMPTY_APPS): TreeRow[] {
+  return cachedRows(`in:${pageId}`, s, apps, (push) => {
+    for (const id of s.children.get(pageId) ?? []) {
+      const meta = s.byId.get(id);
+      if (meta && isTreeVisible(meta)) push(meta, 1);
+    }
+  });
+}
+
+type RowsState = Pick<TreeState, 'byId' | 'children' | 'expanded' | 'version'> & { leaving?: ReadonlySet<Id> };
+
+function cachedRows(key: string, s: RowsState, apps: AppIndex, roots: (push: (meta: PageMeta, depth: number) => void) => void): TreeRow[] {
+  const hit = sectionCache.get(key);
   if (hit && hit.version === s.version && hit.apps === apps.key) return hit.rows;
   const rows: TreeRow[] = [];
   const seen = new Set<Id>();
-  const visibleKids = (id: Id) =>
-    (s.children.get(id) ?? []).filter((c) => {
-      const m = s.byId.get(c);
-      return !!m && isTreeVisible(m);
-    });
   const push = (meta: PageMeta, depth: number) => {
     if (seen.has(meta.id)) return;
     seen.add(meta.id);
@@ -524,16 +590,16 @@ export function selectSectionRows(s: Pick<TreeState, 'byId' | 'children' | 'expa
       rows.push({ id: meta.id, depth, hasChildren: false, expanded: false, meta, hub, leaving });
       return;
     }
-    const kids = visibleKids(meta.id);
+    const kids = (s.children.get(meta.id) ?? []).filter((c) => {
+      const m = s.byId.get(c);
+      return !!m && isTreeVisible(m);
+    });
     const expanded = s.expanded.has(meta.id);
     rows.push({ id: meta.id, depth, hasChildren: kids.length > 0, expanded, meta, leaving });
     if (expanded) for (const k of kids) push(s.byId.get(k) as PageMeta, depth + 1);
   };
-  for (const id of s.children.get(null) ?? []) {
-    const meta = s.byId.get(id);
-    if (meta && rootSectionOf(meta, apps) === section) push(meta, 0);
-  }
-  sectionCache.set(section, { version: s.version, apps: apps.key, rows });
+  roots(push);
+  sectionCache.set(key, { version: s.version, apps: apps.key, rows });
   return rows;
 }
 

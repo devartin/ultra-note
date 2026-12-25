@@ -158,7 +158,7 @@ impl Store {
 }
 
 /// Reads and decodes the vault settings row (defaults when there is none).
-fn read_vault(conn: &Connection, codec: &Codec) -> Result<VaultSettings> {
+pub(crate) fn read_vault(conn: &Connection, codec: &Codec) -> Result<VaultSettings> {
     let row: Option<(i64, Vec<u8>)> = conn
         .prepare_cached("SELECT enc, payload FROM settings WHERE scope = 'vault' AND key = ?1")?
         .query_row([VAULT_KEY], |r| Ok((r.get(0)?, r.get(1)?)))

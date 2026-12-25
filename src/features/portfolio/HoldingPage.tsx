@@ -1,31 +1,49 @@
 /**
- * Holding page (§16.3 template): live quote, candlestick chart (SMA overlays at "Advanced" experience), your
- * position and lots, dividends received, and a research note (thesis, what would change my mind, risks, review
- * date) saved per holding in kv `ui.portfolio`.
+ * A holding (calm plan C5): its price and chart, what you hold of it and why, and the lots. The chart opens as a plain line;
+ * candles and moving averages are for those who said "Advanced" in setup, or choose them. "Why I own this" is saved for each
+ * holding (kv `ui.portfolio`); risks and a review date join it on request and then stay.
  */
-import { appName } from "@/features/lifeapps/identity";
-import { ArrowLeft, NotebookPen } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Plus, Split, Tag } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { Id, PortfolioSummary } from "@/backend/types";
 import { navigate } from "@/app/router";
+import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
+import { appName } from "@/features/lifeapps/identity";
 import { useQuote } from "@/stores/market";
-import { Badge } from "@/ui/Badge";
+import { useSettings } from "@/stores/settings";
 import { Button } from "@/ui/Button";
 import { Delta } from "@/ui/Delta";
 import { Input } from "@/ui/Input";
+import { MenuItem } from "@/ui/Menu";
+import { useScreenKeys } from "@/ui/lists/useScreenKeys";
 import { PriceFlash } from "@/ui/PriceFlash";
+import { Section } from "@/ui/Section";
 import { Sensitive } from "@/ui/Sensitive";
 import { Skeleton } from "@/ui/Skeleton";
 import { Textarea } from "@/ui/Textarea";
-import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtPriceMove, fmtQty, num, todayIso, fmtWhole, plural } from "../finance/shared/format";
-import { Disclaimer, FreshnessBadge, MarketStateChip, Section, Signed, Stat } from "../finance/shared/ui";
+import { daysBetween, dayLabel, fmtPct, fmtPrice, fmtPriceMove, fmtQty, fmtWhole, num, plural, todayIso } from "../finance/shared/format";
+import { Disclaimer, FreshnessBadge, HubPage, Signed } from "../finance/shared/ui";
+import { LineChart } from "@/charts/Line";
 import PriceChart from "../markets/CandleChart";
-import { ticker, useMarketAvailability, useSymbolInfo } from "../markets/data";
-import { useSettings } from "@/stores/settings";
+import { hasHours, ticker, useMarketAvailability, useSymbolInfo } from "../markets/data";
+import { priceState } from "../markets/session";
+import { PriceDay } from "../markets/PriceDay";
 import "../markets/markets.css";
-import { basisLabel, usePortfolioBook } from "./data";
+import { baseCurrency } from "../finance/shared/currency";
+import { basisLabel, priceIn, usePortfolioBook } from "./data";
+import type { MarkKind } from "./MarkDialog";
+import { chartDay, chartFullDay, classLabel, ownPoints } from "./words";
+import "../finance/MoneyHQ/money.css";
 import "./portfolio.css";
+
+const TradeDialog = lazy(() => import("./TradeDialog"));
+const MarkDialog = lazy(() => import("./MarkDialog"));
+
+const OWN_SERIES = [{ key: "price", label: "Your price" }];
+
+/** Lots at rest; the others open in place. */
+const LOTS = 7;
 
 interface Note {
   thesis: string;
@@ -44,139 +62,200 @@ export default function HoldingPage({ instanceId, symbol, summary }: { instanceI
   const book = usePortfolioBook(instanceId);
   const h = summary?.holdings.find((x) => x.symbol === symbol);
   const lots = useMemo(() => book.lotsFor(symbol), [book, symbol]);
+  const own = useMemo(() => ownPoints(book.txns, symbol), [book.txns, symbol]);
   const divs = useMemo(() => book.income.filter((t) => t.symbol === symbol && t.kind === "dividend"), [book.income, symbol]);
   const divTotal = divs.reduce((a, t) => a + Math.round(Math.abs(t.amount) * 100), 0) / 100;
   // Without a quote the holding is valued at cost by the backend (`h.value`); lots then show no gain.
-  const price: number | null = q?.price ?? h?.price ?? null;
+  const currency = summary?.totalValue.currency ?? baseCurrency();
+  const price = priceIn(currency, q, h);
   const value = h ? (price === null ? num(h.value.amount) : price * num(h.qty)) : 0;
-  const [experience, setExperience] = useState<string>("advanced");
-  useEffect(() => {
-    api.kv.get({ ns: "ui.portfolio", key: "experience" }).then((v) => typeof v === "string" && setExperience(v)).catch(() => undefined);
-  }, []);
+  const advanced = useAdvanced(instanceId);
+  const [trading, setTrading] = useState(false);
+  const [marking, setMarking] = useState<MarkKind | null>(null);
+  const [all, setAll] = useState(false);
+  useScreenKeys({ n: () => setTrading(true) });
+  const cost = h ? num(h.costBasis.amount) : 0;
+  const gain = value - cost;
+  const whole = (v: number, signed = false) => <Sensitive align="end">{fmtWhole(v, { signed, currency })}</Sensitive>;
+  const shown = all ? lots.slice().reverse() : lots.slice().reverse().slice(0, LOTS);
   return (
-    <div className="fh-page">
-      <div className="flex items-center gap-2 mb-4">
-        <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={() => navigate({ t: "app", instanceId, tab: "holdings" })}>
-          {appName("portfolio")}
-        </Button>
-      </div>
-      <header className="flex items-start gap-4 mb-5">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <h1 className="fh-title">{info?.name ?? ticker(symbol)}</h1>
-            <Badge tone="outline">{ticker(symbol)}</Badge>
-            {h ? <Badge tone="neutral">{h.assetClass}</Badge> : null}
-          </div>
-          <div className="flex items-baseline gap-3 mt-1">
+    <HubPage
+      title={info?.name ?? h?.name ?? ticker(symbol)}
+      subtitle={
+        <>
+          {[(info?.name ?? h?.name ?? ticker(symbol)) === ticker(symbol) ? null : ticker(symbol), h ? classLabel(h.assetClass) : null].filter(Boolean).join(", ")}.{" "}
+          {!summary ? null : !h ? (
+            "You don’t hold this right now."
+          ) : price === null ? (
+            "No price yet, so it is shown at what it cost."
+          ) : (
+            <>
+              {gain < 0 ? "Down" : "Up"} <Sensitive>{fmtWhole(Math.abs(gain), { currency })}</Sensitive>
+              {cost > 0 ? <> ({fmtPct(Math.abs(gain) / cost, 0)}) on a cost of <Sensitive>{fmtWhole(cost, { currency })}</Sensitive></> : null}.
+            </>
+          )}
+        </>
+      }
+      actions={
+        <>
+          <Button size="md" variant="ghost" icon={ArrowLeft} onClick={() => navigate({ t: "app", instanceId, tab: "holdings" })}>
+            Holdings
+          </Button>
+          <Button size="md" variant="secondary" onClick={() => navigate({ t: "markets", symbol })}>
+            Open in Markets
+          </Button>
+          <Button size="md" variant="primary" icon={Plus} onClick={() => setTrading(true)}>
+            Add trade
+          </Button>
+        </>
+      }
+      menu={
+        <AppMenuFor
+          instanceId={instanceId}
+          title={appName("portfolio")}
+          extra={
+            <>
+              <MenuItem icon={Split} onSelect={() => setMarking("split")} disabled={!h}>
+                Stock split…
+              </MenuItem>
+              {q ? null : (
+                <MenuItem icon={Tag} onSelect={() => setMarking("price")}>
+                  Set price…
+                </MenuItem>
+              )}
+            </>
+          }
+        />
+      }
+      footer={<Disclaimer>For your own records. Not investment advice. Ultranote never places trades.</Disclaimer>}
+    >
+      <div className="mo-two">
+        <section className="min-w-0" aria-label="Price">
+          <div className="mo-stand">
+            <p className="mo-label">Price</p>
             {q ? (
               <>
-                <span className="mk-price">
+                <div className="mo-figure md-when">
                   <PriceFlash value={q.price} symbol={symbol}>{fmtPrice(q.price, q.currency)}</PriceFlash>
-                </span>
-                <Delta text={fmtPriceMove(q.change, q.price, q.currency)} percent={q.changePct} digits={2} label="today" />
-                <FreshnessBadge freshness={q.freshness} source={q.source} delayedMin={q.delayedMin} />
-                <MarketStateChip state={q.marketState} asOf={q.asOf} />
+                </div>
+                <p className="mo-said pf-status">
+                  <Delta text={fmtPriceMove(q.change, q.price, q.currency)} percent={q.changePct} digits={2} label={<PriceDay quote={q} hours={hasHours(symbol)} />} />
+                  {priceState(q, hasHours(symbol)) ? null : <FreshnessBadge freshness={q.freshness} source={q.source} delayedMin={q.delayedMin} />}
+                </p>
               </>
-            ) : down ? (
-              <span className="text-body-sm text-tertiary">
-                {market.status === "offline" ? "No price: offline mode is on" : "No price right now"}
-                {h?.price === null || h?.price === undefined ? " · valued at cost" : ""}
-              </span>
-            ) : market.waiting ? (
-              <span className="text-body-sm text-tertiary">No price yet</span>
+            ) : price !== null ? (
+              <>
+                <div className="mo-figure md-when">{fmtPrice(price, currency)}</div>
+                <p className="mo-said pf-status">
+                  {h?.ownPriceOn ? `Your price, ${dayLabel(h.ownPriceOn, true)}` : null}
+                  <Button size="sm" variant="link" onClick={() => setMarking("price")}>
+                    Set a new price
+                  </Button>
+                </p>
+              </>
+            ) : down || market.waiting ? (
+              <p className="mo-said">{market.status === "offline" ? "No price: offline mode is on." : market.waiting ? "No price yet." : "No price right now."}{" "}
+                {h ? (
+                  <Button size="sm" variant="link" onClick={() => setMarking("price")}>
+                    Set price
+                  </Button>
+                ) : null}
+              </p>
             ) : (
-              <Skeleton width={220} height={30} />
+              <Skeleton width={180} height={36} radius={6} />
             )}
           </div>
-        </div>
-        <Button size="sm" variant="secondary" onClick={() => navigate({ t: "markets", symbol })}>
-          Open in Markets
-        </Button>
-      </header>
-      <div className="fh-grid">
-        <Section className="fh-span-8">
-          <PriceChart symbol={symbol} height={320} defaultRange="1y" defaultMode={experience === "advanced" ? "candles" : "line"} indicators={experience === "advanced"} unavailable={down && !q ? (market.status as "offline" | "unavailable") : undefined} waiting={market.waiting} />
-        </Section>
-        <div className="fh-span-4 flex flex-col gap-3">
-          <div className="fh-card">
-            <div className="text-caption text-secondary" style={{ fontWeight: 500 }}>Your position</div>
-            <div className="tabular mt-1 text-kpi-xl">
-              <Sensitive>{h ? fmtWhole(value) : "—"}</Sensitive>
-            </div>
-            {h ? (
-              <div className="text-body-sm text-secondary">
-                <Sensitive>{fmtQty(h.qty)} shares</Sensitive> · {(h.weight * 100).toFixed(1)}% of portfolio
-              </div>
+          <div className="mt-4">
+            {!q && own.length ? (
+              <LineChart data={own} x="t" series={OWN_SERIES} height={300} curve="linear" colorBySign={false} xFormat={chartDay} xTooltipFormat={chartFullDay} format={(n) => fmtPrice(n, currency)} empty={own.length < 2 ? "Set a price now and then, and your chart grows here." : undefined} summaryLabel="The prices you set" />
             ) : (
-              <div className="text-body-sm text-tertiary">You don’t hold this right now.</div>
+            <PriceChart symbol={symbol} currency={q?.currency} height={300} defaultRange="1y" key={String(advanced)} defaultMode={advanced ? "candles" : "line"} indicators={advanced} unavailable={down && !q ? (market.status as "offline" | "unavailable") : undefined} waiting={market.waiting} />
             )}
-            {h ? (
-              <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-subtle">
-                <Stat label="Cost basis" value={<Sensitive>{fmtWhole(h.costBasis.amount, { currency: h.costBasis.currency })}</Sensitive>} size="sm" />
-                {price === null ? (
-                  <Stat label="Unrealised" value={<span className="text-tertiary">—</span>} sub="No price yet" size="sm" />
-                ) : (
-                  <Stat label="Unrealised" value={<Signed value={value - num(h.costBasis.amount)}><Sensitive>{fmtWhole(value - num(h.costBasis.amount), { signed: true })}</Sensitive></Signed>} sub={fmtPct(num(h.costBasis.amount) ? (value - num(h.costBasis.amount)) / num(h.costBasis.amount) : 0, 1, true)} size="sm" />
-                )}
-                <Stat label="Avg cost" value={fmtPrice(num(h.costBasis.amount) / Math.max(1e-9, num(h.qty)))} size="sm" />
-                <Stat label="Dividends received" value={<Sensitive>{fmtWhole(divTotal)}</Sensitive>} sub={plural(divs.length, "payment")} size="sm" />
-              </div>
-            ) : null}
           </div>
+        </section>
+        <div className="flex flex-col gap-8 min-w-0">
+          {h ? (
+            <Section title="What you hold">
+              <dl className="mo-slow pf-hold-facts">
+                <div><dt>Worth</dt><dd><b>{whole(value)}</b></dd></div>
+                <div><dt>Shares</dt><dd><Sensitive>{fmtQty(h.qty)}</Sensitive></dd></div>
+                <div><dt>Cost</dt><dd>{whole(cost)}</dd></div>
+                <div><dt>Average price</dt><dd><Sensitive>{fmtPrice(cost / Math.max(1e-9, num(h.qty)), currency)}</Sensitive></dd></div>
+                {price !== null ? <div><dt>Gain</dt><dd><Signed value={gain}>{whole(gain, true)}</Signed></dd></div> : null}
+                {divTotal > 0 ? <div><dt>Dividends received</dt><dd>{whole(divTotal)} <span className="text-tertiary">in {plural(divs.length, "payment")}</span></dd></div> : null}
+                <div><dt>Share of it all</dt><dd>{fmtPct(h.weight, 1)}</dd></div>
+              </dl>
+            </Section>
+          ) : null}
           <ResearchNote symbol={symbol} />
         </div>
-        <Section className="fh-span-12" title="Lots" subtitle={book.loading ? undefined : `${lots.length} open ${lots.length === 1 ? "lot" : "lots"} · ${basisLabel(lots.length ? lots.map((l) => book.basisOf(l.accountId)) : book.accountList.map((a) => book.basisOf(a.id)), book.basisDefault)}`} pad={false}>
-          {book.loading ? (
-            <div className="p-4"><Skeleton height={120} /></div>
-          ) : (
-            <div className="fh-table-scroll">
-              <table className="fh-table">
-                <thead>
-                  <tr>
-                    <th>Acquired</th>
-                    <th>Account</th>
-                    <th className="num">Quantity</th>
-                    <th className="num">Cost / share</th>
-                    <th className="num">Basis</th>
-                    <th className="num">Value</th>
-                    <th className="num">Gain</th>
-                    <th>Holding period</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {lots.slice().reverse().map((l, i) => {
-                    const g = price === null ? null : price * l.qty - l.basis;
-                    const days = daysBetween(l.acquired, todayIso());
-                    return (
-                      <tr key={i}>
-                        <td>{dayLabel(l.acquired, true)}</td>
-                        <td className="text-secondary">{l.accountName}</td>
-                        <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
-                        <td className="num text-secondary">{fmtPrice(l.costPerUnit)}</td>
-                        <td className="num"><Sensitive align="end">{fmtWhole(l.basis)}</Sensitive></td>
-                        <td className="num">{price === null ? <span className="text-tertiary">—</span> : <Sensitive align="end">{fmtWhole(price * l.qty)}</Sensitive>}</td>
-                        <td className="num">{g === null ? <span className="text-tertiary">—</span> : <Signed value={g}><Sensitive align="end">{fmtWhole(g, { signed: true })}</Sensitive></Signed>}</td>
-                        <td>
-                          {l.taxTreatment !== "taxable" ? (
-                            <span className="text-caption text-tertiary">Sheltered account</span>
-                          ) : days > 365 ? (
-                            <Badge tone="neutral">Long-term</Badge>
-                          ) : (
-                            <Badge tone="warning">Short-term · long in {365 - days + 1}d</Badge>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Section>
       </div>
-      <Disclaimer>For your own records and education. Not investment advice. Ultranote never places trades.</Disclaimer>
-    </div>
+      {lots.length ? (
+        <Section title="Lots" summary={`${lots.length}, sold ${basisLabel(lots.map((l) => book.basisOf(l.accountId)), book.basisDefault)}`}>
+          <div className="fh-table-scroll">
+            <table className="fh-table pf-table">
+              <thead>
+                <tr>
+                  <th>Bought</th>
+                  <th>Account</th>
+                  <th className="num">Shares</th>
+                  <th className="num fh-col-opt">Cost a share</th>
+                  <th className="num">Cost</th>
+                  <th className="num fh-col-opt">Value</th>
+                  <th className="num">Gain</th>
+                  <th>For tax</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((l, i) => {
+                  const g = price === null ? null : price * l.qty - l.basis;
+                  const days = daysBetween(l.acquired, todayIso());
+                  return (
+                    <tr key={i}>
+                      <td>{dayLabel(l.acquired, true)}</td>
+                      <td className="text-secondary">{l.accountName}</td>
+                      <td className="num"><Sensitive align="end">{fmtQty(l.qty)}</Sensitive></td>
+                      <td className="num text-secondary fh-col-opt"><Sensitive align="end">{fmtPrice(l.costPerUnit, currency)}</Sensitive></td>
+                      <td className="num">{whole(l.basis)}</td>
+                      <td className="num fh-col-opt">{price === null ? null : whole(price * l.qty)}</td>
+                      <td className="num">{g === null ? null : <Signed value={g}>{whole(g, true)}</Signed>}</td>
+                      <td className={l.taxTreatment === "taxable" && days <= 365 ? "" : "text-tertiary"}>{l.taxTreatment !== "taxable" ? "No tax on a sale" : days > 365 ? "Long-term" : `Short-term, long in ${plural(366 - days, "day")}`}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {lots.length > shown.length ? (
+            <Button size="sm" variant="link" onClick={() => setAll(true)}>
+              {lots.length - shown.length} more
+            </Button>
+          ) : null}
+        </Section>
+      ) : null}
+      <Suspense fallback={null}>{trading ? <TradeDialog instanceId={instanceId} book={book} start={{ symbol }} onClose={() => setTrading(false)} onDone={book.reload} /> : null}</Suspense>
+      <Suspense fallback={null}>{marking ? <MarkDialog instanceId={instanceId} book={book} kind={marking} symbol={symbol} onClose={() => setMarking(null)} onDone={book.reload} /> : null}</Suspense>
+    </HubPage>
   );
+}
+
+/**
+ * Whether setup was told "Advanced" (kv ui.lifeapps answers:<instance>): only then do charts open as candles with moving
+ * averages. Everyone else gets a line, and the Candles switch.
+ */
+function useAdvanced(instanceId: Id): boolean {
+  const [advanced, setAdvanced] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.kv
+      .get({ ns: "ui.lifeapps", key: `answers:${instanceId}` })
+      .then((v) => live && setAdvanced((v as { experience?: unknown } | null)?.experience === "advanced"))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [instanceId]);
+  return advanced;
 }
 
 function ResearchNote({ symbol }: { symbol: string }) {
@@ -198,14 +277,25 @@ function ResearchNote({ symbol }: { symbol: string }) {
       t.current = setTimeout(() => api.kv.set({ ns: "ui.portfolio", key, value: next }).then(() => setState("saved")).catch(() => setState("idle")), 500);
       return next;
     });
-  if (!note) return <Skeleton height={240} radius={10} />;
+  const [more, setMore] = useState(false);
+  if (!note) return <Skeleton height={96} radius={10} />;
+  // Once one of them is filled in, they stay in sight.
+  const open = more || !!(note.change || note.risks || note.review);
   return (
-    <Section title={<span className="inline-flex items-center gap-2"><NotebookPen size={14} />Research note</span>} subtitle={state === "saving" ? "Saving…" : state === "saved" ? "Saved" : "Why you own it, in your own words"}>
-      <div className="flex flex-col gap-2.5">
-        <Textarea placeholder="Thesis: why I own this" value={note.thesis} onChange={(e) => update({ thesis: e.target.value })} aria-label="Thesis" />
-        <Textarea placeholder="What would change my mind" value={note.change} onChange={(e) => update({ change: e.target.value })} aria-label="What would change my mind" />
-        <Textarea placeholder="Risks I’m accepting" value={note.risks} onChange={(e) => update({ risks: e.target.value })} aria-label="Risks" />
-        <Input type="date" label="Review by" value={note.review} onChange={(e) => update({ review: e.target.value })} />
+    <Section title="Why I own this" summary={state === "saving" ? "Saving" : state === "saved" ? "Saved" : undefined}>
+      <div className="flex flex-col gap-3">
+        <Textarea placeholder="In your own words" value={note.thesis} onChange={(e) => update({ thesis: e.target.value })} aria-label="Why I own this" />
+        {open ? (
+          <>
+            <Textarea placeholder="What would change my mind" value={note.change} onChange={(e) => update({ change: e.target.value })} aria-label="What would change my mind" />
+            <Textarea placeholder="Risks I’m accepting" value={note.risks} onChange={(e) => update({ risks: e.target.value })} aria-label="Risks" />
+            <Input type="date" label="Look at it again on" value={note.review} onChange={(e) => update({ review: e.target.value })} />
+          </>
+        ) : (
+          <Button size="sm" variant="link" className="self-start" onClick={() => setMore(true)}>
+            Add risks and a review date
+          </Button>
+        )}
       </div>
     </Section>
   );

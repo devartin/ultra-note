@@ -1,5 +1,5 @@
-/* Projects (brief §2.2): the contents between a project's header and its notes, and the project pickers. Ink only,
-   ruled not boxed, monochrome glyphs, tabular nothing (there are no figures here). Tokens only. */
+/* Projects (brief §2.2): the contents between a project's header and its notes, and the project pickers. Even rows, no lines;
+   the wash reaches --row-bleed past the text (LOOK.md §5 and §6). Tokens only. */
 
 .emp-project {
   display: contents;
@@ -16,14 +16,14 @@
   display: flex;
   align-items: baseline;
   gap: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 6px;
 }
 .emp-project-head h2,
 .emp-project-notes-head {
   margin: 0;
-  font-size: 1rem;
-  line-height: calc(20 / 14);
+  font-size: calc(15rem / 14);
+  line-height: calc(20 / 15);
+  letter-spacing: -0.01em;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -40,25 +40,24 @@
   align-self: center;
 }
 
-/* A group: a 12/500 label with its count, then 36px ruled rows. */
-.emp-project-group {
-  margin-top: 16px;
+/* A kind's own head, in a long list only. */
+.emp-project-group[data-head] {
+  margin-top: 14px;
 }
-.emp-project-group h3 {
+.emp-project-group[data-head] h3 {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin: 0 0 2px;
-  padding: 0 4px 6px;
+  margin: 0;
+  padding: 0 0 4px;
   font-size: calc(12rem / 14);
   line-height: calc(16 / 12);
   font-weight: 500;
   color: var(--text-tertiary);
-  border-bottom: 1px solid var(--border-subtle);
 }
 .emp-project-group h3 .count {
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
-  color: var(--text-disabled);
 }
 .emp-project-group ul {
   margin: 0;
@@ -69,33 +68,31 @@
   position: relative;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid var(--border-subtle);
-  border-radius: 0;
-  transition: background-color var(--dur-fast) var(--ease-out);
+  margin-inline: calc(var(--row-bleed) * -1);
+  padding-inline: var(--row-bleed);
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
 .emp-project-row:hover,
 .emp-project-row:focus-within,
 .emp-project-row[data-menu-open] {
   background: var(--state-hover);
+  transition-duration: 0ms;
 }
 .emp-project-open {
   display: flex;
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-height: var(--row-list);
-  padding: 0 4px;
   text-align: left;
   color: var(--text-primary);
   outline: none;
 }
-.emp-project-open:active {
-  background: var(--state-active);
-}
-.emp-project-open:focus-visible {
-  outline: 1.5px solid var(--ring);
-  outline-offset: -1.5px;
+.emp-project-row:has(> .emp-project-open:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .emp-project-open .glyph {
   display: flex;
@@ -104,7 +101,7 @@
   justify-content: center;
   width: 16px;
   height: 16px;
-  color: var(--text-secondary);
+  color: var(--icon);
 }
 .emp-project-open .glyph svg {
   width: 16px;
@@ -116,36 +113,38 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: calc(14rem / 14);
-  font-weight: 500;
+  font-size: 1rem;
 }
 .emp-project-open .edited {
   flex: none;
-  font-size: calc(12rem / 14);
+  font-size: calc(13rem / 14);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
+/* a row's menu takes the place of its date while the pointer or the keyboard is on it */
 .emp-project-more {
+  position: absolute;
+  top: 50%;
+  right: 8px;
   display: flex;
-  flex: none;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin: 0 4px 0 2px;
-  border-radius: 4px;
-  color: var(--text-tertiary);
+  width: 28px;
+  height: 28px;
+  margin-top: -14px;
+  border-radius: var(--radius-sm);
+  color: var(--icon);
   opacity: 0;
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
 }
 .emp-project-more svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 .emp-project-row:is(:hover, :focus-within, [data-menu-open]) .emp-project-more {
   opacity: 1;
+}
+.emp-project-row:is(:hover, :focus-within, [data-menu-open]) .edited {
+  visibility: hidden;
 }
 .emp-project-more:hover {
   background: var(--state-active);
@@ -153,7 +152,7 @@
 }
 .emp-project-more:focus-visible {
   opacity: 1;
-  outline: 1.5px solid var(--ring);
+  outline: 2px solid var(--ring);
   outline-offset: -1px;
 }
 .emp-project-notes-head {
@@ -161,11 +160,15 @@
   padding-bottom: 2px;
 }
 
+/* The project's tasks: the rows of the Tasks app on this page's margin, then the field for another. */
+.emp-project-tasks { margin-bottom: 10px; }
+.emp-project-tasks > .lo-field { margin-top: 8px; }
+.emp-project-tasks-foot { display: flex; align-items: center; gap: 4px; margin: 4px 0 0 -10px; }
+.emp-project-tasks-foot .emp-btn { color: var(--text-secondary); }
+
 /* Empty project: one sentence and the four add buttons. */
 .emp-project-empty {
-  padding: 14px 0 6px;
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 6px;
 }
 .emp-project-empty p {
   margin: 0 0 12px;
@@ -182,7 +185,7 @@
   margin-top: 8px;
 }
 
-/* Pickers: a search field over a ruled list of 36px rows. */
+/* Pickers: a search field over a list of even rows. */
 .emp-pick-body {
   display: flex;
   flex-direction: column;
@@ -194,7 +197,6 @@
   list-style: none;
   max-height: min(380px, 52vh);
   overflow-y: auto;
-  border-top: 1px solid var(--border-subtle);
   scrollbar-width: thin;
 }
 .emp-pick-row {
@@ -203,22 +205,23 @@
   align-items: center;
   gap: 10px;
   min-height: var(--row-list);
-  padding: 4px 6px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
   text-align: left;
   color: var(--text-primary);
-  font-size: calc(14rem / 14);
-  transition: background-color var(--dur-fast) var(--ease-out);
+  font-size: 1rem;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
 button.emp-pick-row:hover:not(:disabled) {
   background: var(--state-hover);
+  transition-duration: 0ms;
 }
 button.emp-pick-row:active:not(:disabled) {
   background: var(--state-active);
 }
 button.emp-pick-row:focus-visible {
-  outline: 1.5px solid var(--ring);
-  outline-offset: -1.5px;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 button.emp-pick-row:disabled {
   cursor: default;
@@ -231,7 +234,7 @@ button.emp-pick-row:disabled {
   justify-content: center;
   width: 16px;
   height: 16px;
-  color: var(--text-secondary);
+  color: var(--icon);
 }
 .emp-pick-row .glyph svg {
   width: 16px;
@@ -274,7 +277,6 @@ button.emp-pick-row:disabled {
 }
 
 :root[data-motion="reduced"] .emp-project-row,
-:root[data-motion="reduced"] .emp-project-more,
 :root[data-motion="reduced"] .emp-pick-row {
   transition: none;
 }

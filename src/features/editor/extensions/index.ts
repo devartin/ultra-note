@@ -8,13 +8,14 @@ import { BlockKeymap } from './keymap';
 import { BlockSelection } from './blockSelection';
 import { Clipboard } from './clipboard';
 import { CodeHighlight } from './codeHighlight';
+import { DateReminders } from './dateReminders';
 import { FindReplace } from './findReplace';
 import { InlineDatabases } from './inlineDatabases';
 import { MarkdownShortcuts } from './inputRules';
 import { Placeholders } from './placeholder';
 import { Suggest } from './suggest';
 
-export function editorExtensions(opts: { readOnly?: boolean } = {}): AnyExtension[] {
+export function editorExtensions(opts: { readOnly?: boolean; placeholder?: string } = {}): AnyExtension[] {
   const base: AnyExtension[] = [...schemaExtensions(), EditorContextExt, BlockIds, CodeHighlight, FindReplace];
   if (opts.readOnly) return base;
   return [
@@ -26,7 +27,8 @@ export function editorExtensions(opts: { readOnly?: boolean } = {}): AnyExtensio
     Clipboard,
     BlockKeymap,
     MarkdownShortcuts,
-    Placeholders,
+    opts.placeholder ? Placeholders.configure({ emptyDoc: opts.placeholder }) : Placeholders,
     InlineDatabases,
+    DateReminders,
   ];
 }

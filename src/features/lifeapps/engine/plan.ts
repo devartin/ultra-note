@@ -317,12 +317,22 @@ function packScope(m: LifeAppManifest, answers: Record<string, unknown>): Record
   return { id: p.id, deadlines: p.deadlines, estimatedPeriods: p.periods, selectedDocuments: p.selectedDocuments };
 }
 
+function ruleOff(rule: unknown, answers: Record<string, unknown>): boolean {
+  const path = typeof rule === 'string' ? /^\$\{answers\.([\w.]+)\}$/.exec(rule.trim())?.[1] : undefined;
+  if (!path) return false;
+  const given = path.split('.').reduce<unknown>((v, k) => (isObj(v) ? v[k] : undefined), answers);
+  return typeof given === 'string' && !given.trim();
+}
+
 function templateCount(m: LifeAppManifest, t: Template, scope: Scope, now: number): number | undefined {
   // Reminder templates count the reminders they make, as Rust's dry-run build counts them (reminderPlan.ts).
   const planned = plannedReminders(m.id, t.key, scope.answers ?? {}, now);
   if (planned) return planned.length;
   // Databases count the rows they are seeded with ("Document checklist ×2").
   if (t.kind === 'database') return seededRows(m.id, t.key, scope.answers ?? {}, scope.pack, scope.today);
+  // A ritual that is off makes nothing, as in Rust. Off is a rule that was given and is empty: answers without a word
+  // about a ritual (older ones, `{ billDays: 3 }`) leave it at its default, which is what setup made.
+  if (t.kind === 'recurring' && ruleOff(isObj(t.spec) ? t.spec.rrule : undefined, scope.answers ?? {})) return 0;
   const c = ((t.spec ?? {}) as TemplateSpec).count;
   if (c === undefined) return undefined;
   if (typeof c === 'number') return c;

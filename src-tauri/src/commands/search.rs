@@ -51,6 +51,9 @@ pub struct SearchQueryReq {
     q: String,
     #[serde(default)]
     filters: Option<SearchFilters>,
+    /// The open workspace: other workspaces' pages and rows are left out (calendar events are shared).
+    #[serde(default)]
+    workspace_id: Option<String>,
     limit: u32,
     req_id: u64,
 }
@@ -72,7 +75,7 @@ fn check_filters(f: &SearchFilters) -> ApiResult<()> {
     Ok(())
 }
 
-/// `search_query({ q, filters?, limit, reqId }) → { reqId, hits, indexReady, tookMs }`. Also parses
+/// `search_query({ q, filters?, workspaceId?, limit, reqId }) → { reqId, hits, indexReady, tookMs }`. Also parses
 /// `in:` / `type:` / `db:` / `edited:` operators inside `q`.
 #[tauri::command]
 pub async fn search_query(app: AppHandle, req: SearchQueryReq) -> ApiResult<SearchQueryResult> {
@@ -81,10 +84,17 @@ pub async fn search_query(app: AppHandle, req: SearchQueryReq) -> ApiResult<Sear
     if let Some(f) = &req.filters {
         check_filters(f)?;
     }
+    validate::opt_id("workspaceId", req.workspace_id.as_deref())?;
     blocking(move || {
         let store = app.state::<AppState>().session()?;
         ensure_calendar_events(&store);
-        Ok(store.search_query(&req.q, req.filters.as_ref(), limit, req.req_id)?)
+        Ok(store.search_query_in(
+            req.workspace_id.as_deref(),
+            &req.q,
+            req.filters.as_ref(),
+            limit,
+            req.req_id,
+        )?)
     })
     .await
 }

@@ -840,7 +840,12 @@ fn sensitive_apps_preview_no_encryption_upsell() {
 #[test]
 fn studio_dates_follow_the_workspace_date_format() {
     let e = env(false);
-    let r = install(&e, "spreadsheet-studio", json!({"intent": "loan"}), None);
+    let r = install(
+        &e,
+        "spreadsheet-studio",
+        json!({"intent": "loan", "structure": ["inputs", "calculations", "output", "checks", "changelog"]}),
+        None,
+    );
     let first_payment = |id: &str| {
         let info = e.store.sheet_workbook_get(id).unwrap();
         let inputs = info.sheets.iter().find(|s| s.name == "Inputs").unwrap();
@@ -1102,7 +1107,7 @@ fn inventory_and_timesheet_templates_grow_with_their_data() {
         "{reorder:?}"
     );
     // 4×32 + 12×18 + 10×1.2 + 2×9 + 1×4
-    assert_eq!(shown(&calc, 0, 1).replace(',', ""), "378.00");
+    assert_eq!(shown(&calc, 0, 1), "$378.00");
 
     // Timesheet: every week with entries gets its own total.
     let ts = e
@@ -1151,33 +1156,34 @@ fn split_expenses_stay_live_for_new_people_and_payments() {
         .unwrap();
     let info = e.store.sheet_workbook_get(&wb.id).unwrap();
     let sheet = |n: &str| info.sheets.iter().find(|s| s.name == n).unwrap().id.clone();
-    let (inputs, expenses, balances) = (sheet("Inputs"), sheet("Expenses"), sheet("Balances"));
-    set_cells(&e, &inputs, &[(6, 0, "Dee")]);
+    // One sheet: the payments at the left, the people and who owes what beside them.
+    let expenses = sheet("Expenses");
+    set_cells(&e, &expenses, &[(7, 5, "Dee")]);
     set_cells(
         &e,
         &expenses,
         &[
-            (4, 0, "2026-11-23"),
-            (4, 1, "Hotel"),
-            (4, 2, "Cy"),
-            (4, 3, "300"),
+            (7, 0, "2026-11-23"),
+            (7, 1, "Hotel"),
+            (7, 2, "Cy"),
+            (7, 3, "300"),
         ],
     );
     let num = |row: u32, col: u32| {
         e.store
-            .sheet_get_cell(&balances, row, col)
+            .sheet_get_cell(&expenses, row, col)
             .unwrap()
             .display
-            .replace(',', "")
+            .replace([',', '$'], "")
             .parse::<f64>()
             .unwrap_or(f64::NAN)
     };
     // 495 spent by four people: 123.75 each. Ana paid 150, Ben 45, Cy 300, Dee 0.
-    let nets: Vec<f64> = (1..5).map(|row| num(row, 1)).collect();
+    let nets: Vec<f64> = (4..8).map(|row| num(row, 7)).collect();
     assert_eq!(nets, vec![26.25, -78.75, 176.25, -123.75], "{nets:?}");
-    assert!((num(2, 3) - 78.75).abs() < 0.001, "Ben pays in");
-    assert!((num(3, 4) - 176.25).abs() < 0.001, "Cy gets back");
-    assert_eq!(e.store.sheet_get_cell(&balances, 5, 0).unwrap().display, "");
+    assert!((num(5, 8) - 78.75).abs() < 0.001, "Ben pays in");
+    assert!((num(6, 9) - 176.25).abs() < 0.001, "Cy gets back");
+    assert_eq!(e.store.sheet_get_cell(&expenses, 8, 6).unwrap().display, "");
 }
 
 #[test]

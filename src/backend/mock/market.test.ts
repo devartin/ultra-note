@@ -58,4 +58,27 @@ describe('mock market determinism', () => {
     expect(homeFirst.holdings.map((h) => [h.symbol, h.value.amount])).toEqual(portfolioFirst.holdings.map((h) => [h.symbol, h.value.amount]));
     expect(nwHomeFirst.netWorth).toEqual(nwPortfolioFirst.netWorth);
   });
+
+  it('history stays at levels a real market had, and today’s price does not move for it', () => {
+    resetMarketCache();
+    for (const i of INSTRUMENTS) expect(closeOn(i.key, Date.UTC(2026, 5, 1, 21)), i.key).toBeCloseTo(i.start, i.type === 'fx' ? 3 : 1);
+    const btc = barsFor('BTC:CRYPTO', '1wk', '2021-11-26', '2026-11-26', NOW)!;
+    // It peaked near $1.8 million, and the demo had bought at $847,000 a coin.
+    expect(Math.max(...btc.h)).toBeLessThan(200_000);
+    expect(Math.min(...btc.l)).toBeGreaterThan(8_000);
+    for (const i of INSTRUMENTS) {
+      const w = barsFor(i.key, '1mo', '2019-01-02', '2026-11-26', NOW)!;
+      for (let k = 1; k < w.c.length; k++) expect(w.c[k] / w.c[k - 1], `${i.key} month ${k}`).toBeLessThan(2.6);
+    }
+  });
+
+  it('the demo portfolio reads like one: no holding far below its cost, the broad fund up over the years', async () => {
+    const { api, backend } = await mockApi({ freeze: NOW });
+    const s = await api.portfolio.summary({ instanceId: backend.ctx.seedRefs.get('finance.instance.portfolio')! });
+    const pct = Object.fromEntries(s.holdings.map((h) => [h.symbol.split(':')[0], h.gainPct]));
+    for (const [k, v] of Object.entries(pct)) expect(v, `${k} ${v}`).toBeGreaterThan(-0.3);
+    expect(pct.AXIS).toBeGreaterThan(0.05);
+    expect(pct.BTC).toBeGreaterThan(0.2);
+    expect(s.unrealizedPct).toBeGreaterThan(0);
+  });
 });

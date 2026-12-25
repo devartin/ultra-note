@@ -81,7 +81,9 @@ describe('one definition per headline figure', () => {
     expect(b.remaining).toBeCloseTo(Math.max(0, b.assigned - b.spent), 2);
     // Savings transfers and debt payments never count as spending.
     const line = (group: string, assigned: string, activity: string): BudgetLine => ({ categoryId: group, name: group, group, color: 'gray', assigned: { amount: assigned, currency: 'USD' }, activity: { amount: activity, currency: 'USD' }, available: { amount: '0', currency: 'USD' }, pace: 0.5 });
-    expect(spendingBudget([line('Bills', '100', '-40'), line('Savings & Debt', '500', '-500'), line('Income', '0', '3000')])).toEqual({ assigned: 100, spent: 40, remaining: 60, ratio: 0.4 });
+    expect(spendingBudget([line('Bills', '100', '-40'), line('Savings & Debt', '500', '-500'), line('Income', '0', '3000')])).toEqual({ assigned: 100, spent: 40, uncategorized: 0, remaining: 60, ratio: 0.4 });
+    // Money that went out without a category yet is not left either.
+    expect(spendingBudget([line('Bills', '100', '-40')], { amount: '25' })).toEqual({ assigned: 100, spent: 40, uncategorized: 25, remaining: 35, ratio: 0.65 });
   });
 
   it('life-app metrics (KPI tiles, insights, Show math) are the overview figures, never a second formula', async () => {
@@ -90,7 +92,7 @@ describe('one definition per headline figure', () => {
     const ov = await api.finance.overview({ instanceId: inst, month: '2026-11' });
     const m = await api.lifeapp.metrics({ instanceId: inst, names: [] });
     expect(m.net_worth.value).toBeCloseTo(num(ov.netWorth), 2);
-    expect(m.net_worth.math.map((l) => l.label)).toEqual(['Assets', 'Liabilities', 'of which Portfolio']);
+    expect(m.net_worth.math.map((l) => l.label)).toEqual(['Assets', 'Liabilities', 'of which Investments']);
     expect(m.net_worth_delta_30d.value).toBeCloseTo(num(ov.netWorthDelta30d), 2);
     expect(m.savings_rate_3m.value).toBeCloseTo(ov.savingsRate3m, 9);
     expect(m.essential_monthly_spend.value).toBeCloseTo(num(ov.essentialMonthly), 2);

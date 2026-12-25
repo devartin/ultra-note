@@ -1,7 +1,8 @@
+import { sendsPassword } from "./newPassword";
 import { describe, expect, it } from 'vitest';
 import type { PasswordStrength } from '@/backend/types';
 import { handlers, MIN_GUESSES_LOG10 as MOCK_FLOOR } from '@/backend/mock/commands/password';
-import { LEVEL_LABEL, LEVEL_STARTS_SECONDS, MIN_GUESSES_LOG10, levelForSeconds, strengthAccepted, strengthLevel, strengthTip } from './strength';
+import { LEVEL_LABEL, LEVEL_STARTS_SECONDS, MIN_GUESSES_LOG10, levelForSeconds, guessTime, refusalFor, strengthAccepted, strengthLevel, strengthTip } from './strength';
 
 const res = (p: Partial<PasswordStrength>): PasswordStrength => ({ score: 3, crackTime: 'x', suggestions: [], common: false, ...p });
 const YEAR = 365.25 * 86_400;
@@ -48,6 +49,22 @@ describe('password meter words (walk-enc#9)', () => {
     expect(strengthAccepted(12, res({ score: 4 }))).toBe(false);
   });
 
+  it('a refused password is told why, and an accepted one is not (P2: Continue was greyed out without a word)', () => {
+    expect(refusalFor(res({ score: 3, guessesLog10: 17 }), 9)).toBe('Use at least 10 characters.');
+    expect(refusalFor(res({ common: true, guessesLog10: 14 }), 12)).toMatch(/leaked passwords/);
+    // "SunnyDays2024!": 2 days.
+    expect(refusalFor(res({ score: 4, guessesLog10: 11.2 }), 14)).toBe('This one is too easy to guess. Add another word.');
+    expect(refusalFor(res({ score: 0, crackTime: 'n/a', warning: 'Passwords are limited to 1,024 bytes' }), 2000)).toBe('Passwords are limited to 1,024 bytes.');
+    expect(refusalFor(res({ score: 4, guessesLog10: 14.18 }), 21)).toBeNull();
+    // Refused and accepted never overlap.
+    for (const g of [5, 9, 12, 12.42, 12.43, 13, 18]) for (const n of [8, 10, 20]) expect(refusalFor(res({ guessesLog10: g }), n) === null).toBe(strengthAccepted(n, res({ guessesLog10: g })));
+  });
+
+  it('the time to guess warns below the floor and reassures above it', () => {
+    expect(guessTime(res({ crackTime: '2 days', guessesLog10: 11.2 }))).toBe('Could be guessed in 2 days');
+    expect(guessTime(res({ crackTime: '8 months', guessesLog10: 13.3 }))).toBe('Would take 8 months to guess');
+  });
+
   it('tells you what to do next', () => {
     expect(strengthTip(res({ score: 3, guessesLog10: 9.5 }), 8)).toBe('Use at least 10 characters.');
     expect(strengthTip(res({ score: 3, guessesLog10: 9.5, warning: 'Avoid dates' }), 12)).toBe('Avoid dates');
@@ -65,5 +82,15 @@ describe('password meter words (walk-enc#9)', () => {
     const ok = (await handlers.password_strength!({ password: 'correct horse battery' }, undefined as never)) as PasswordStrength;
     expect(LEVEL_LABEL[strengthLevel(ok, 21)]).toBe('Fair');
     expect(ok.crackTime).toMatch(/years?$/);
+  });
+});
+
+describe("Enter in a password field", () => {
+  it("sends it once: not again when the key comes up, not while it is held (the lock was made twice)", () => {
+    const key = (type: string, key = "Enter", repeat = false) => sendsPassword({ type, key, repeat });
+    expect(key("keydown")).toBe(true);
+    expect(key("keyup")).toBe(false);
+    expect(key("keydown", "Enter", true)).toBe(false);
+    expect(key("keydown", "a")).toBe(false);
   });
 });

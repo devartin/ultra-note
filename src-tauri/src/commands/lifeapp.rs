@@ -244,7 +244,7 @@ pub async fn lifeapp_install(
 fn already_installed(name: &str) -> ApiError {
     ApiError::new(
         ErrorCode::Conflict,
-        format!("{name} is already set up. Use Tune up to change it."),
+        format!("{name} is already set up. To change it, choose Change setup in its menu."),
     )
     .with_field("appId")
 }
@@ -970,7 +970,6 @@ fn money_balances(
 /// `Activity` (the month's net spending in the category, negative = spent) and `Available` (what is left at month
 /// end, rollover included) of every budget line, from `emp-finance`'s budget engine.
 fn budget_lines(store: &Store, instance_id: &str, l: &super::finance::Ledger) -> ApiResult<()> {
-    use emp_finance::budget::{BudgetInput, compute};
     use emp_finance::period::YearMonth;
     let Some(b) = l.dbs.get("budgets") else {
         return Ok(());
@@ -1005,27 +1004,8 @@ fn budget_lines(store: &Store, instance_id: &str, l: &super::finance::Ledger) ->
             Some((r.id.clone(), m, c))
         })
         .collect();
-    let (Some(first_line), Some(last_line)) = (
-        lines.iter().map(|x| x.1).min(),
-        lines.iter().map(|x| x.1).max(),
-    ) else {
-        return Ok(());
-    };
-    let first_txn = l
-        .txns
-        .iter()
-        .map(|t| YearMonth::of(t.date))
-        .min()
-        .unwrap_or(first_line);
-    let from = first_txn.min(first_line).max(last_line.plus_months(-120));
-    let cfg = super::finance::budget_config(store, instance_id);
-    let input = BudgetInput {
-        config: &cfg,
-        categories: &l.categories,
-        txns: &l.txns,
-        assignments: &l.assignments,
-    };
-    let months = compute(&input, from, last_line).map_err(super::finance::fin_err)?;
+    let wanted: std::collections::BTreeSet<YearMonth> = lines.iter().map(|x| x.1).collect();
+    let months = super::finance::budget_months(store, instance_id, l, &wanted)?;
     let mut updates = Vec::new();
     for (row, m, cat) in &lines {
         let Some(c) = months
@@ -1052,7 +1032,6 @@ fn recurring_next(
     l: &super::finance::Ledger,
     today: chrono::NaiveDate,
 ) -> ApiResult<()> {
-    use emp_store::life::recurrence::{Rule, next_after};
     let Some(r) = l.dbs.get("recurring") else {
         return Ok(());
     };
@@ -1065,22 +1044,22 @@ fn recurring_next(
     let Some(sched) = r.col_id("rec.schedule", &["Schedule"]) else {
         return Ok(());
     };
-    let Some(before) = (today - chrono::Duration::days(1)).and_hms_opt(23, 59, 59) else {
-        return Ok(());
-    };
     let mut updates = Vec::new();
     for row in &r.rows {
         let Some(CellValue::Recurrence { v: Some(rv) }) = row.values.get(&sched) else {
             continue;
         };
-        let Ok(rule) = Rule::parse(&rv.rrule, &rv.dtstart, rv.tz.as_deref()) else {
+        // The days the forecast projects (a bill due on the 31st falls on the last day of a shorter month): within
+        // the year, else within ten.
+        let next = [400, 3_660].into_iter().find_map(|days| {
+            super::finance::due_days(rv, today, today + chrono::Duration::days(days))?
+                .first()
+                .copied()
+        });
+        let Some(next) = next else {
             continue;
         };
-        let Some(next) = next_after(&rule, before, emp_store::dbmodel::RecurrenceMode::Schedule)
-        else {
-            continue;
-        };
-        let day = next.date().format("%Y-%m-%d").to_string();
+        let day = next.format("%Y-%m-%d").to_string();
         updates.push((
             row.id.clone(),
             next_col.clone(),
@@ -1125,7 +1104,7 @@ pub fn portfolio_metric_overrides(
     if let Some(r) = router {
         let held = super::portfolio::PortfolioData::held(&book);
         for k in held.into_keys().take(super::portfolio::MAX_SYMBOLS) {
-            if let Some((q, _)) = r.cached_quote(&k)
+            if let Some((q, _)) = r.cached_quote_in(&k, &data.currency)
                 && q.is_sane()
                 && let Some(as_of) =
                     chrono::DateTime::from_timestamp_millis(q.as_of).map(|t| t.date_naive())

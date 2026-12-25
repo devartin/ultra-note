@@ -2,7 +2,7 @@
   "id": "spreadsheet-studio",
   "version": "1.0.0",
   "title": "Spreadsheet Studio",
-  "tagline": "Calculators and trackers built on sheets.",
+  "tagline": "Ready-made sheets for loans, budgets and trips.",
   "icon": "sheet",
   "color": "iris",
   "category": "sheets",
@@ -19,39 +19,48 @@
       "options": [
         {
           "value": "loan",
-          "label": "Loan / mortgage calculator"
+          "label": "Loan or mortgage",
+          "description": "Payment and what you owe"
         },
         {
           "value": "budget",
-          "label": "Budget sheet"
+          "label": "Budget",
+          "description": "Planned against actual"
         },
         {
           "value": "decision",
-          "label": "Decision matrix"
+          "label": "Decision matrix",
+          "description": "Score options, see a winner"
         },
         {
           "value": "project",
-          "label": "Project budget"
+          "label": "Project budget",
+          "description": "Estimates against actuals"
         },
         {
           "value": "timesheet",
-          "label": "Timesheet"
+          "label": "Timesheet",
+          "description": "Hours, breaks, overtime"
         },
         {
           "value": "inventory",
-          "label": "Inventory"
+          "label": "Inventory",
+          "description": "What to reorder"
         },
         {
           "value": "split",
-          "label": "Split expenses"
+          "label": "Split expenses",
+          "description": "Who paid, who owes"
         },
         {
           "value": "compound",
-          "label": "Savings / compound interest"
+          "label": "Savings growth",
+          "description": "How savings grow"
         },
         {
           "value": "blank",
-          "label": "Blank with best-practice structure"
+          "label": "Blank with checks",
+          "description": "Inputs, sums, answers, checks"
         },
         {
           "value": "import",
@@ -64,15 +73,14 @@
     {
       "id": "structure",
       "kind": "multi_chips",
-      "title": "Spreadsheet structure",
+      "title": "Sheets in each template",
       "quick": false,
       "skippable": true,
       "default": [
         "inputs",
         "calculations",
         "output",
-        "checks",
-        "changelog"
+        "checks"
       ],
       "why": "Separating inputs, calculations and outputs is a spreadsheet best practice: it makes models easier to check and reuse.",
       "options": [
@@ -117,7 +125,7 @@
         "blocks": [
           {
             "t": "md",
-            "md": "Spreadsheets built with best-practice structure:\n\n- **Inputs** hold every assumption in blue cells, named so formulas read like sentences (`=PMT(Rate/PPY, Years*PPY, -Principal)`).\n- **Calculations** reference inputs by name, with no hard-coded constants.\n- **Output** summarises results in bold for readers.\n- **Checks** turn the tab green when everything adds up, red when something is off.\n- **Changelog** records what changed and why.\n\nHeader rows are frozen and dates show in your workspace’s date format (Settings, General). The advisor runs sheet checks and points out `#REF!`, `#DIV/0!`, circular references, numbers stored as text and other common mistakes."
+            "md": "Spreadsheets built with best-practice structure:\n\n- **Inputs** hold every assumption in blue cells, named so formulas read like sentences (`=PMT(Rate/PPY, Years*PPY, -Principal)`).\n- **Calculations** reference inputs by name, with no hard-coded constants.\n- **Output** summarises results in bold for readers.\n- **Checks** turn the tab green when everything adds up, red when something is off.\n- **Changelog** records what changed and why.\n\nHeader rows are frozen and dates show in your workspace’s date format (Settings, General)."
           },
           {
             "t": "checklist",
@@ -155,7 +163,7 @@
                     "Loan / mortgage calculator"
                   ],
                   [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
                   ],
                   [],
                   [
@@ -227,11 +235,11 @@
               },
               {
                 "range": "B4",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "B8",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "B9",
@@ -248,7 +256,7 @@
               },
               {
                 "range": "E5:E6",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "E7",
@@ -256,13 +264,13 @@
               },
               {
                 "range": "E8",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               }
             ],
             "colWidths": {
               "A": 220,
               "B": 140,
-              "D": 180,
+              "D": 220,
               "E": 130
             }
           },
@@ -334,7 +342,7 @@
               },
               {
                 "range": "B2:B3",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "B5",
@@ -347,15 +355,15 @@
               },
               {
                 "range": "B24:D2016",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "G24:G2016",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "B6",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               }
             ],
             "freeze": [
@@ -439,7 +447,7 @@
               },
               {
                 "range": "B2:B4",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "B5",
@@ -447,7 +455,7 @@
               },
               {
                 "range": "B6",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               }
             ],
             "colWidths": {
@@ -559,7 +567,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -572,11 +580,11 @@
       "spec": {
         "title": "Budget sheet",
         "names": {
-          "Income": "Inputs!$B$4"
+          "Income": "Budget!$C$4"
         },
         "sheets": [
           {
-            "name": "Inputs",
+            "name": "Budget",
             "grid": [
               {
                 "at": "A1",
@@ -585,12 +593,114 @@
                     "Monthly budget"
                   ],
                   [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
                   ],
                   [],
                   [
                     "Monthly take-home income",
+                    "",
                     "4200"
+                  ],
+                  [
+                    "Left to assign",
+                    "",
+                    "=Income-C16"
+                  ]
+                ]
+              },
+              {
+                "at": "A7",
+                "rows": [
+                  [
+                    "Category",
+                    "Group",
+                    "Planned",
+                    "Actual",
+                    "Difference"
+                  ],
+                  [
+                    "Rent",
+                    "Needs",
+                    "1500",
+                    "1500",
+                    "=C8-D8"
+                  ],
+                  [
+                    "Groceries",
+                    "Needs",
+                    "450",
+                    "480",
+                    "=C9-D9"
+                  ],
+                  [
+                    "Utilities",
+                    "Needs",
+                    "160",
+                    "142",
+                    "=C10-D10"
+                  ],
+                  [
+                    "Transport",
+                    "Needs",
+                    "120",
+                    "95",
+                    "=C11-D11"
+                  ],
+                  [
+                    "Dining out",
+                    "Wants",
+                    "200",
+                    "240",
+                    "=C12-D12"
+                  ],
+                  [
+                    "Fun",
+                    "Wants",
+                    "150",
+                    "110",
+                    "=C13-D13"
+                  ],
+                  [
+                    "Emergency fund",
+                    "Savings",
+                    "400",
+                    "400",
+                    "=C14-D14"
+                  ],
+                  [
+                    "Retirement",
+                    "Savings",
+                    "420",
+                    "420",
+                    "=C15-D15"
+                  ],
+                  [
+                    "Total",
+                    "",
+                    "=SUM(C8:C15)",
+                    "=SUM(D8:D15)",
+                    "=SUM(E8:E15)"
+                  ]
+                ]
+              },
+              {
+                "at": "G7",
+                "rows": [
+                  [
+                    "Share of income",
+                    ""
+                  ],
+                  [
+                    "Needs",
+                    "=SUMIFS(C8:C16, B8:B16, \"Needs\")/Income"
+                  ],
+                  [
+                    "Wants",
+                    "=SUMIFS(C8:C16, B8:B16, \"Wants\")/Income"
+                  ],
+                  [
+                    "Savings",
+                    "=SUMIFS(C8:C16, B8:B16, \"Savings\")/Income"
                   ]
                 ]
               }
@@ -605,187 +715,72 @@
                 "italic": true
               },
               {
-                "range": "B4",
+                "range": "C4",
                 "role": "input",
                 "fill": "#E8F0FE",
                 "color": "#1A56DB"
               },
               {
-                "range": "B4",
-                "numFmt": "#,##0.00"
-              }
-            ],
-            "colWidths": {
-              "A": 240
-            }
-          },
-          {
-            "name": "Calculations",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Category",
-                    "Group",
-                    "Planned",
-                    "Actual",
-                    "Difference"
-                  ],
-                  [
-                    "Rent",
-                    "Needs",
-                    "1500",
-                    "1500",
-                    "=C2-D2"
-                  ],
-                  [
-                    "Groceries",
-                    "Needs",
-                    "450",
-                    "480",
-                    "=C3-D3"
-                  ],
-                  [
-                    "Utilities",
-                    "Needs",
-                    "160",
-                    "142",
-                    "=C4-D4"
-                  ],
-                  [
-                    "Transport",
-                    "Needs",
-                    "120",
-                    "95",
-                    "=C5-D5"
-                  ],
-                  [
-                    "Dining out",
-                    "Wants",
-                    "200",
-                    "240",
-                    "=C6-D6"
-                  ],
-                  [
-                    "Fun",
-                    "Wants",
-                    "150",
-                    "110",
-                    "=C7-D7"
-                  ],
-                  [
-                    "Emergency fund",
-                    "Savings",
-                    "400",
-                    "400",
-                    "=C8-D8"
-                  ],
-                  [
-                    "Retirement",
-                    "Savings",
-                    "420",
-                    "420",
-                    "=C9-D9"
-                  ],
-                  [
-                    "Total",
-                    "",
-                    "=SUM(C2:C9)",
-                    "=SUM(D2:D9)",
-                    "=SUM(E2:E9)"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1:E1",
-                "bold": true,
-                "fill": "#F3F4F6"
-              },
-              {
-                "range": "A2:D9",
-                "role": "input",
-                "fill": "#E8F0FE",
-                "color": "#1A56DB"
-              },
-              {
-                "range": "A10:E10",
+                "range": "A5:C5",
                 "role": "output",
                 "bold": true
               },
               {
-                "range": "C2:E10",
-                "numFmt": "#,##0.00"
+                "range": "C4:C5",
+                "numFmt": "currency"
+              },
+              {
+                "range": "A7:E7",
+                "bold": true,
+                "fill": "#F3F4F6"
+              },
+              {
+                "range": "A8:D15",
+                "role": "input",
+                "fill": "#E8F0FE",
+                "color": "#1A56DB"
+              },
+              {
+                "range": "A16:E16",
+                "role": "output",
+                "bold": true
+              },
+              {
+                "range": "C8:E16",
+                "numFmt": "currency"
+              },
+              {
+                "range": "G7:H7",
+                "bold": true,
+                "fill": "#F3F4F6"
+              },
+              {
+                "range": "H8:H10",
+                "role": "output",
+                "bold": true
+              },
+              {
+                "range": "H8:H10",
+                "numFmt": "0%"
               }
             ],
-            "freeze": [
-              1,
-              0
-            ],
             "colWidths": {
-              "A": 180
+              "A": 190,
+              "G": 150
             },
             "charts": [
               {
                 "type": "bar",
                 "title": "Planned vs actual",
-                "range": "Calculations!A1:D9"
+                "range": "Budget!A7:D15",
+                "anchor": {
+                  "r0": 11,
+                  "c0": 6,
+                  "r1": 26,
+                  "c1": 10
+                }
               }
             ]
-          },
-          {
-            "name": "Output",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Summary"
-                  ],
-                  [
-                    "Left to assign",
-                    "=Income-Calculations!C10"
-                  ],
-                  [
-                    "Needs share",
-                    "=SUMIFS(Calculations!C2:C9, Calculations!B2:B9, \"Needs\")/Income"
-                  ],
-                  [
-                    "Wants share",
-                    "=SUMIFS(Calculations!C2:C9, Calculations!B2:B9, \"Wants\")/Income"
-                  ],
-                  [
-                    "Savings share",
-                    "=SUMIFS(Calculations!C2:C9, Calculations!B2:B9, \"Savings\")/Income"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              },
-              {
-                "range": "B2:B5",
-                "role": "output",
-                "bold": true
-              },
-              {
-                "range": "B2",
-                "numFmt": "#,##0.00"
-              },
-              {
-                "range": "B3:B5",
-                "numFmt": "0%"
-              }
-            ],
-            "colWidths": {
-              "A": 200
-            },
-            "when": "answers.structure_output or not answers.structure_count"
           },
           {
             "name": "Checks",
@@ -799,7 +794,7 @@
                   ],
                   [
                     "Plan does not exceed income",
-                    "=Calculations!C10<=Income"
+                    "=Budget!C16<=Income"
                   ],
                   [
                     "All checks pass",
@@ -886,7 +881,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -899,11 +894,11 @@
       "spec": {
         "title": "Decision matrix",
         "names": {
-          "Weights": "Inputs!$B$4:$E$4"
+          "Weights": "Decision!$B$4:$E$4"
         },
         "sheets": [
           {
-            "name": "Inputs",
+            "name": "Decision",
             "grid": [
               {
                 "at": "A1",
@@ -912,7 +907,7 @@
                     "Decision matrix"
                   ],
                   [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
                   ],
                   [
                     "Criteria",
@@ -930,29 +925,49 @@
                   ],
                   [],
                   [
-                    "Option",
-                    "Score 1–10"
+                    "Option (score each 1–10)",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "Score",
+                    "Rank"
                   ],
                   [
                     "Option A",
                     "7",
                     "8",
                     "6",
-                    "5"
+                    "5",
+                    "=ROUND(SUMPRODUCT(Weights, B7:E7), 6)",
+                    "=RANK.EQ(F7, $F$7:$F$9)"
                   ],
                   [
                     "Option B",
                     "9",
                     "6",
                     "7",
-                    "6"
+                    "6",
+                    "=ROUND(SUMPRODUCT(Weights, B8:E8), 6)",
+                    "=RANK.EQ(F8, $F$7:$F$9)"
                   ],
                   [
                     "Option C",
                     "6",
                     "9",
                     "7",
-                    "7"
+                    "7",
+                    "=ROUND(SUMPRODUCT(Weights, B9:E9), 6)",
+                    "=RANK.EQ(F9, $F$7:$F$9)"
+                  ]
+                ]
+              },
+              {
+                "at": "A11",
+                "rows": [
+                  [
+                    "Best option",
+                    "=IF(COUNTIF(G7:G9, 1)>1, \"Tie: \"&TEXTJOIN(\" and \", TRUE, FILTER(A7:A9, G7:G9=1)), INDEX(A7:A9, MATCH(1, G7:G9, 0)))"
                   ]
                 ]
               }
@@ -978,19 +993,33 @@
                 "color": "#1A56DB"
               },
               {
+                "range": "A6:G6",
+                "bold": true,
+                "fill": "#F3F4F6"
+              },
+              {
                 "range": "A7:E9",
                 "role": "input",
                 "fill": "#E8F0FE",
                 "color": "#1A56DB"
               },
               {
-                "range": "A6:B6",
-                "bold": true,
-                "fill": "#F3F4F6"
+                "range": "F7:G9",
+                "role": "output",
+                "bold": true
+              },
+              {
+                "range": "F7:F9",
+                "numFmt": "0.00"
+              },
+              {
+                "range": "A11:B11",
+                "role": "output",
+                "bold": true
               }
             ],
             "colWidths": {
-              "A": 180
+              "A": 190
             }
           },
           {
@@ -1002,51 +1031,43 @@
                   [
                     "Option",
                     "Score",
-                    "Rank",
                     "Score if first weight +10%",
                     "Score if first weight −10%"
                   ],
                   [
-                    "=Inputs!A7",
-                    "=ROUND(SUMPRODUCT(Weights, Inputs!B7:E7), 6)",
-                    "=RANK.EQ(B2, $B$2:$B$4)",
-                    "=(SUMPRODUCT(Weights, Inputs!B7:E7)+0.1*Inputs!$B$4*Inputs!B7)/(1+0.1*Inputs!$B$4)",
-                    "=(SUMPRODUCT(Weights, Inputs!B7:E7)-0.1*Inputs!$B$4*Inputs!B7)/(1-0.1*Inputs!$B$4)"
+                    "=Decision!A7",
+                    "=Decision!F7",
+                    "=(SUMPRODUCT(Weights, Decision!B7:E7)+0.1*Decision!$B$4*Decision!B7)/(1+0.1*Decision!$B$4)",
+                    "=(SUMPRODUCT(Weights, Decision!B7:E7)-0.1*Decision!$B$4*Decision!B7)/(1-0.1*Decision!$B$4)"
                   ],
                   [
-                    "=Inputs!A8",
-                    "=ROUND(SUMPRODUCT(Weights, Inputs!B8:E8), 6)",
-                    "=RANK.EQ(B3, $B$2:$B$4)",
-                    "=(SUMPRODUCT(Weights, Inputs!B8:E8)+0.1*Inputs!$B$4*Inputs!B8)/(1+0.1*Inputs!$B$4)",
-                    "=(SUMPRODUCT(Weights, Inputs!B8:E8)-0.1*Inputs!$B$4*Inputs!B8)/(1-0.1*Inputs!$B$4)"
+                    "=Decision!A8",
+                    "=Decision!F8",
+                    "=(SUMPRODUCT(Weights, Decision!B8:E8)+0.1*Decision!$B$4*Decision!B8)/(1+0.1*Decision!$B$4)",
+                    "=(SUMPRODUCT(Weights, Decision!B8:E8)-0.1*Decision!$B$4*Decision!B8)/(1-0.1*Decision!$B$4)"
                   ],
                   [
-                    "=Inputs!A9",
-                    "=ROUND(SUMPRODUCT(Weights, Inputs!B9:E9), 6)",
-                    "=RANK.EQ(B4, $B$2:$B$4)",
-                    "=(SUMPRODUCT(Weights, Inputs!B9:E9)+0.1*Inputs!$B$4*Inputs!B9)/(1+0.1*Inputs!$B$4)",
-                    "=(SUMPRODUCT(Weights, Inputs!B9:E9)-0.1*Inputs!$B$4*Inputs!B9)/(1-0.1*Inputs!$B$4)"
+                    "=Decision!A9",
+                    "=Decision!F9",
+                    "=(SUMPRODUCT(Weights, Decision!B9:E9)+0.1*Decision!$B$4*Decision!B9)/(1+0.1*Decision!$B$4)",
+                    "=(SUMPRODUCT(Weights, Decision!B9:E9)-0.1*Decision!$B$4*Decision!B9)/(1-0.1*Decision!$B$4)"
                   ]
                 ]
               }
             ],
             "styles": [
               {
-                "range": "A1:E1",
+                "range": "A1:D1",
                 "bold": true,
                 "fill": "#F3F4F6"
               },
               {
-                "range": "B2:C4",
+                "range": "B2:B4",
                 "role": "output",
                 "bold": true
               },
               {
-                "range": "B2:B4",
-                "numFmt": "0.00"
-              },
-              {
-                "range": "D2:E4",
+                "range": "B2:D4",
                 "numFmt": "0.00"
               }
             ],
@@ -1056,37 +1077,9 @@
             ],
             "colWidths": {
               "A": 160,
-              "D": 200,
-              "E": 200
+              "C": 200,
+              "D": 200
             }
-          },
-          {
-            "name": "Output",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Best option"
-                  ],
-                  [
-                    "=IF(COUNTIF(Calculations!C2:C4, 1)>1, \"Tie: \"&TEXTJOIN(\" and \", TRUE, FILTER(Calculations!A2:A4, Calculations!C2:C4=1)), INDEX(Calculations!A2:A4, MATCH(1, Calculations!C2:C4, 0)))"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              },
-              {
-                "range": "A2",
-                "role": "output",
-                "bold": true
-              }
-            ],
-            "when": "answers.structure_output or not answers.structure_count"
           },
           {
             "name": "Checks",
@@ -1104,7 +1097,7 @@
                   ],
                   [
                     "Scores are between 1 and 10",
-                    "=AND(MIN(Inputs!B7:E9)>=1, MAX(Inputs!B7:E9)<=10)"
+                    "=AND(MIN(Decision!B7:E9)>=1, MAX(Decision!B7:E9)<=10)"
                   ],
                   [
                     "All checks pass",
@@ -1191,7 +1184,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -1217,7 +1210,7 @@
                     "Project budget"
                   ],
                   [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
                   ],
                   [],
                   [
@@ -1331,7 +1324,7 @@
               },
               {
                 "range": "B2:D8",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "E2:E6",
@@ -1457,7 +1450,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -1484,7 +1477,7 @@
                     "Timesheet"
                   ],
                   [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
                   ],
                   [],
                   [
@@ -1512,6 +1505,10 @@
                 "role": "input",
                 "fill": "#E8F0FE",
                 "color": "#1A56DB"
+              },
+              {
+                "range": "B5",
+                "numFmt": "currency"
               }
             ],
             "colWidths": {
@@ -2493,7 +2490,7 @@
               },
               {
                 "range": "D2:D13",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               }
             ],
             "freeze": [
@@ -2604,7 +2601,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -2851,11 +2848,11 @@
               },
               {
                 "range": "C2:C200",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "E2:E200",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               }
             ],
             "freeze": [
@@ -2907,7 +2904,7 @@
               },
               {
                 "range": "B1",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
               },
               {
                 "range": "A3",
@@ -3017,7 +3014,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -3030,67 +3027,22 @@
       "spec": {
         "title": "Split expenses",
         "names": {
-          "People": "Inputs!$A$4:$A$13"
+          "People": "Expenses!$F$5:$F$14"
         },
         "sheets": [
-          {
-            "name": "Inputs",
-            "grid": [
-              {
-                "at": "A1",
-                "rows": [
-                  [
-                    "Split expenses: people"
-                  ],
-                  [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
-                  ],
-                  [
-                    "Person"
-                  ],
-                  [
-                    "Ana"
-                  ],
-                  [
-                    "Ben"
-                  ],
-                  [
-                    "Cy"
-                  ]
-                ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1",
-                "bold": true
-              },
-              {
-                "range": "A2",
-                "italic": true
-              },
-              {
-                "range": "A3",
-                "bold": true,
-                "fill": "#F3F4F6"
-              },
-              {
-                "range": "A4:A13",
-                "role": "input",
-                "fill": "#E8F0FE",
-                "color": "#1A56DB"
-              }
-            ],
-            "colWidths": {
-              "A": 200
-            }
-          },
           {
             "name": "Expenses",
             "grid": [
               {
                 "at": "A1",
                 "rows": [
+                  [
+                    "Split expenses"
+                  ],
+                  [
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
+                  ],
+                  [],
                   [
                     "Date",
                     "Description",
@@ -3116,146 +3068,151 @@
                     "60"
                   ]
                 ]
-              }
-            ],
-            "styles": [
-              {
-                "range": "A1:D1",
-                "bold": true,
-                "fill": "#F3F4F6"
               },
               {
-                "range": "A2:D200",
-                "role": "input",
-                "fill": "#E8F0FE",
-                "color": "#1A56DB"
-              },
-              {
-                "range": "A2:A200",
-                "numFmt": "yyyy-mm-dd"
-              },
-              {
-                "range": "D2:D200",
-                "numFmt": "#,##0.00"
-              }
-            ],
-            "freeze": [
-              1,
-              0
-            ],
-            "colWidths": {
-              "B": 220
-            }
-          },
-          {
-            "name": "Balances",
-            "grid": [
-              {
-                "at": "A1",
+                "at": "F4",
                 "rows": [
                   [
                     "Person",
-                    "Net",
                     "Paid",
+                    "Balance",
                     "Pays in",
                     "Gets back"
                   ],
                   [
-                    "=IF(Inputs!A4=\"\", \"\", Inputs!A4)",
-                    "=IF(A2=\"\", \"\", C2-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A2=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A2))",
-                    "=IF(A2=\"\", \"\", MAX(0, -B2))",
-                    "=IF(A2=\"\", \"\", MAX(0, B2))"
+                    "Ana",
+                    "=IF(F5=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F5))",
+                    "=IF(F5=\"\", \"\", G5-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F5=\"\", \"\", MAX(0, -H5))",
+                    "=IF(F5=\"\", \"\", MAX(0, H5))"
                   ],
                   [
-                    "=IF(Inputs!A5=\"\", \"\", Inputs!A5)",
-                    "=IF(A3=\"\", \"\", C3-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A3=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A3))",
-                    "=IF(A3=\"\", \"\", MAX(0, -B3))",
-                    "=IF(A3=\"\", \"\", MAX(0, B3))"
+                    "Ben",
+                    "=IF(F6=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F6))",
+                    "=IF(F6=\"\", \"\", G6-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F6=\"\", \"\", MAX(0, -H6))",
+                    "=IF(F6=\"\", \"\", MAX(0, H6))"
                   ],
                   [
-                    "=IF(Inputs!A6=\"\", \"\", Inputs!A6)",
-                    "=IF(A4=\"\", \"\", C4-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A4=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A4))",
-                    "=IF(A4=\"\", \"\", MAX(0, -B4))",
-                    "=IF(A4=\"\", \"\", MAX(0, B4))"
+                    "Cy",
+                    "=IF(F7=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F7))",
+                    "=IF(F7=\"\", \"\", G7-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F7=\"\", \"\", MAX(0, -H7))",
+                    "=IF(F7=\"\", \"\", MAX(0, H7))"
                   ],
                   [
-                    "=IF(Inputs!A7=\"\", \"\", Inputs!A7)",
-                    "=IF(A5=\"\", \"\", C5-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A5=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A5))",
-                    "=IF(A5=\"\", \"\", MAX(0, -B5))",
-                    "=IF(A5=\"\", \"\", MAX(0, B5))"
+                    "",
+                    "=IF(F8=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F8))",
+                    "=IF(F8=\"\", \"\", G8-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F8=\"\", \"\", MAX(0, -H8))",
+                    "=IF(F8=\"\", \"\", MAX(0, H8))"
                   ],
                   [
-                    "=IF(Inputs!A8=\"\", \"\", Inputs!A8)",
-                    "=IF(A6=\"\", \"\", C6-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A6=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A6))",
-                    "=IF(A6=\"\", \"\", MAX(0, -B6))",
-                    "=IF(A6=\"\", \"\", MAX(0, B6))"
+                    "",
+                    "=IF(F9=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F9))",
+                    "=IF(F9=\"\", \"\", G9-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F9=\"\", \"\", MAX(0, -H9))",
+                    "=IF(F9=\"\", \"\", MAX(0, H9))"
                   ],
                   [
-                    "=IF(Inputs!A9=\"\", \"\", Inputs!A9)",
-                    "=IF(A7=\"\", \"\", C7-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A7=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A7))",
-                    "=IF(A7=\"\", \"\", MAX(0, -B7))",
-                    "=IF(A7=\"\", \"\", MAX(0, B7))"
+                    "",
+                    "=IF(F10=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F10))",
+                    "=IF(F10=\"\", \"\", G10-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F10=\"\", \"\", MAX(0, -H10))",
+                    "=IF(F10=\"\", \"\", MAX(0, H10))"
                   ],
                   [
-                    "=IF(Inputs!A10=\"\", \"\", Inputs!A10)",
-                    "=IF(A8=\"\", \"\", C8-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A8=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A8))",
-                    "=IF(A8=\"\", \"\", MAX(0, -B8))",
-                    "=IF(A8=\"\", \"\", MAX(0, B8))"
+                    "",
+                    "=IF(F11=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F11))",
+                    "=IF(F11=\"\", \"\", G11-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F11=\"\", \"\", MAX(0, -H11))",
+                    "=IF(F11=\"\", \"\", MAX(0, H11))"
                   ],
                   [
-                    "=IF(Inputs!A11=\"\", \"\", Inputs!A11)",
-                    "=IF(A9=\"\", \"\", C9-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A9=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A9))",
-                    "=IF(A9=\"\", \"\", MAX(0, -B9))",
-                    "=IF(A9=\"\", \"\", MAX(0, B9))"
+                    "",
+                    "=IF(F12=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F12))",
+                    "=IF(F12=\"\", \"\", G12-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F12=\"\", \"\", MAX(0, -H12))",
+                    "=IF(F12=\"\", \"\", MAX(0, H12))"
                   ],
                   [
-                    "=IF(Inputs!A12=\"\", \"\", Inputs!A12)",
-                    "=IF(A10=\"\", \"\", C10-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A10=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A10))",
-                    "=IF(A10=\"\", \"\", MAX(0, -B10))",
-                    "=IF(A10=\"\", \"\", MAX(0, B10))"
+                    "",
+                    "=IF(F13=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F13))",
+                    "=IF(F13=\"\", \"\", G13-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F13=\"\", \"\", MAX(0, -H13))",
+                    "=IF(F13=\"\", \"\", MAX(0, H13))"
                   ],
                   [
-                    "=IF(Inputs!A13=\"\", \"\", Inputs!A13)",
-                    "=IF(A11=\"\", \"\", C11-SUM(Expenses!$D$2:$D$200)/COUNTA(People))",
-                    "=IF(A11=\"\", \"\", SUMIFS(Expenses!$D$2:$D$200, Expenses!$C$2:$C$200, A11))",
-                    "=IF(A11=\"\", \"\", MAX(0, -B11))",
-                    "=IF(A11=\"\", \"\", MAX(0, B11))"
+                    "",
+                    "=IF(F14=\"\", \"\", SUMIFS($D$5:$D$203, $C$5:$C$203, F14))",
+                    "=IF(F14=\"\", \"\", G14-SUM($D$5:$D$203)/COUNTA(People))",
+                    "=IF(F14=\"\", \"\", MAX(0, -H14))",
+                    "=IF(F14=\"\", \"\", MAX(0, H14))"
                   ]
                 ]
               }
             ],
             "styles": [
               {
-                "range": "A1:E1",
+                "range": "A1",
+                "bold": true
+              },
+              {
+                "range": "A2",
+                "italic": true
+              },
+              {
+                "range": "A4:D4",
                 "bold": true,
                 "fill": "#F3F4F6"
               },
               {
-                "range": "B2:E11",
+                "range": "A5:D203",
+                "role": "input",
+                "fill": "#E8F0FE",
+                "color": "#1A56DB"
+              },
+              {
+                "range": "A5:A203",
+                "numFmt": "yyyy-mm-dd"
+              },
+              {
+                "range": "D5:D203",
+                "numFmt": "currency"
+              },
+              {
+                "range": "F4:J4",
+                "bold": true,
+                "fill": "#F3F4F6"
+              },
+              {
+                "range": "F5:F14",
+                "role": "input",
+                "fill": "#E8F0FE",
+                "color": "#1A56DB"
+              },
+              {
+                "range": "G5:J14",
                 "role": "output",
                 "bold": true
               },
               {
-                "range": "B2:E11",
-                "numFmt": "#,##0.00"
+                "range": "G5:J14",
+                "numFmt": "currency"
               }
             ],
             "freeze": [
-              1,
+              4,
               0
             ],
             "colWidths": {
-              "D": 120,
-              "E": 120
+              "A": 120,
+              "B": 220,
+              "F": 140,
+              "G": 110,
+              "H": 110,
+              "I": 110,
+              "J": 110
             }
           },
           {
@@ -3269,8 +3226,8 @@
                     "Result"
                   ],
                   [
-                    "Balances net to zero",
-                    "=ABS(SUM(Balances!B2:B11))<0.01"
+                    "Balances add up to zero",
+                    "=ABS(SUM(Expenses!H5:H14))<0.01"
                   ],
                   [
                     "All checks pass",
@@ -3357,7 +3314,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -3387,7 +3344,7 @@
                     "Savings & compound interest"
                   ],
                   [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
                   ],
                   [],
                   [
@@ -3411,6 +3368,31 @@
                     "2.5%"
                   ]
                 ]
+              },
+              {
+                "at": "D4",
+                "rows": [
+                  [
+                    "Your answers",
+                    ""
+                  ],
+                  [
+                    "Balance at the end",
+                    "=FV(Rate/12, Years*12, -Monthly, -StartBalance)"
+                  ],
+                  [
+                    "You put in",
+                    "=StartBalance+Monthly*12*Years"
+                  ],
+                  [
+                    "Growth",
+                    "=E5-E6"
+                  ],
+                  [
+                    "In today’s money",
+                    "=E5/(1+Inflation)^Years"
+                  ]
+                ]
               }
             ],
             "styles": [
@@ -3430,11 +3412,27 @@
               },
               {
                 "range": "B4:B5",
-                "numFmt": "#,##0.00"
+                "numFmt": "currency"
+              },
+              {
+                "range": "D4",
+                "bold": true
+              },
+              {
+                "range": "E5:E8",
+                "role": "output",
+                "bold": true
+              },
+              {
+                "range": "E5:E8",
+                "numFmt": "currency0"
               }
             ],
             "colWidths": {
-              "A": 220
+              "A": 220,
+              "B": 120,
+              "D": 180,
+              "E": 140
             }
           },
           {
@@ -3464,7 +3462,7 @@
               },
               {
                 "range": "B2:C200",
-                "numFmt": "#,##0"
+                "numFmt": "currency0"
               }
             ],
             "freeze": [
@@ -3490,19 +3488,19 @@
                   ],
                   [
                     "Future value",
-                    "=FV(Rate/12, Years*12, -Monthly, -StartBalance)"
+                    "=Inputs!E5"
                   ],
                   [
                     "Total contributed",
-                    "=StartBalance+Monthly*12*Years"
+                    "=Inputs!E6"
                   ],
                   [
                     "Growth",
-                    "=B2-B3"
+                    "=Inputs!E7"
                   ],
                   [
                     "Future value in today’s money",
-                    "=B2/(1+Inflation)^Years"
+                    "=Inputs!E8"
                   ]
                 ]
               }
@@ -3519,7 +3517,7 @@
               },
               {
                 "range": "B2:B5",
-                "numFmt": "#,##0"
+                "numFmt": "currency0"
               }
             ],
             "colWidths": {
@@ -3630,7 +3628,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },
@@ -3656,7 +3654,7 @@
                     "Inputs"
                   ],
                   [
-                    "Legend: blue cells are inputs · bold cells are outputs · the Checks tab turns green when everything adds up"
+                    "Blue cells are yours to fill in · bold cells are worked out for you"
                   ],
                   [],
                   [
@@ -3846,7 +3844,7 @@
               "A": 110,
               "B": 320
             },
-            "when": "answers.structure_changelog or not answers.structure_count"
+            "when": "answers.structure_changelog"
           }
         ]
       },

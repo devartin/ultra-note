@@ -3,10 +3,10 @@
  * (each account's cost-basis method), income and recent transactions from the backend's compact book
  * (`portfolio_book`), with option keys and exact lot figures — no whole databases over IPC, no lot replay in TypeScript.
  */
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useQuotes } from "@/stores/market";
 import { api } from "@/backend";
-import type { CostBasisMethod, Id, PortfolioBook as BookView, TaxTreatmentKey } from "@/backend/types";
+import type { CostBasisMethod, Id, PortfolioBook as BookView, PortfolioSummary, Quote, TaxTreatmentKey } from "@/backend/types";
 import { useAsync, useDbChanged } from "../finance/shared/hooks";
 import { num } from "../finance/shared/format";
 
@@ -139,12 +139,12 @@ export const CLASS_ORDER = ["US equity", "Intl developed", "Emerging", "Bonds", 
 
 /** Asset-class keys for a new security (`portfolio_trade.assetClass`) with their labels. */
 export const ASSET_CLASS_OPTIONS = [
-  { value: "us_equity", label: "US equity" },
-  { value: "intl_developed", label: "Intl developed" },
-  { value: "emerging", label: "Emerging" },
+  { value: "us_equity", label: "US stocks" },
+  { value: "intl_developed", label: "International stocks" },
+  { value: "emerging", label: "Emerging markets" },
   { value: "bonds", label: "Bonds" },
-  { value: "inflation_linked", label: "Inflation-linked" },
-  { value: "reit", label: "REIT" },
+  { value: "inflation_linked", label: "Inflation-protected bonds" },
+  { value: "reit", label: "Real estate funds" },
   { value: "cash", label: "Cash" },
   { value: "crypto", label: "Crypto" },
   { value: "other", label: "Other" },
@@ -167,10 +167,40 @@ export function guessAssetClass(symbol: string): string | null {
 }
 
 /**
+ * A holding's price in the portfolio's currency: the live quote when it is quoted in that currency, else the summary's,
+ * which the backend converts. A dollar quote must not be shown, or multiplied, as euros.
+ */
+export function priceIn(currency: string, quote: Pick<Quote, "price" | "currency"> | undefined, h: { price?: number | null } | undefined): number | null {
+  return quote && quote.currency === currency ? quote.price : (h?.price ?? null);
+}
+
+/** A price as the trade form keeps it: cents, or four decimals for a coin worth less than $2 (as prices are shown). */
+export function unitPrice(price: number): string {
+  const f = Math.abs(price) < 2 ? 10_000 : 100;
+  return String(Math.round(price * f) / f);
+}
+
+/**
  * How many holdings have no price (offline, never fetched). Their value is their cost, so their gain is unknown —
  * shown as "—", never as $0.
  */
 export function unpriced(s: { holdings: { price?: number | null }[] } | null | undefined): { count: number; all: boolean } {
   const n = s ? s.holdings.filter((h) => h.price === null || h.price === undefined).length : 0;
   return { count: n, all: !!s && s.holdings.length > 0 && n === s.holdings.length };
+}
+
+/** What the person recorded, out of a summary: shares, costs, cash, money put in and prices set by hand, not the market's prices. */
+export function recorded(s: PortfolioSummary): string {
+  return JSON.stringify([s.contributed?.amount, s.cash?.amount, s.divTtm.amount, s.holdings.map((h) => [h.symbol, h.qty, h.costBasis.amount, h.ownPriceOn ? h.price : null])]);
+}
+
+/**
+ * A number that goes up when something was recorded (a trade, a split, an import, their undo): the charts and lists worked
+ * out from the whole history ask again then, and only then, not with every price.
+ */
+export function useBookRev(s: PortfolioSummary | undefined): number {
+  const seen = useRef<{ key: string | null; rev: number }>({ key: null, rev: 0 });
+  const key = s ? recorded(s) : null;
+  if (key !== null && key !== seen.current.key) seen.current = { key, rev: seen.current.key === null ? 0 : seen.current.rev + 1 };
+  return seen.current.rev;
 }

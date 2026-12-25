@@ -1,17 +1,18 @@
 /**
- * The reusable life-app wizard (§6.5): a 720px right sheet with questions on the left (400) and a live plan preview
- * in a recessed preview bay on the right (320). Quick mode asks only `quick` steps; Guided asks everything. Steps slide
- * laterally with direction on `settle` and their parts rise in at 16ms; progress is a row of grooves whose lit fills
- * latch as steps complete; "Why?" chips explain recommendations. Create (S6): the questions compress into the app
- * tile, the sheet closes and the build stage (BuildStage.tsx) builds the workspace in front of the user from the real
- * install job, then hands off to the new app page. "Undo {App} setup" is offered for 10 minutes once it lands.
- * Tune-up mode re-runs the same steps with stored answers, previews the PlanDiff and applies it in the sheet.
+ * The setup of an app (§6.5): one question at a time in a 560px sheet, then a summary. Only the `quick` questions are
+ * asked; every other one is on the summary under "N more choices" with its default, one click away ("Done" goes back,
+ * "Next choice" walks through them), and so is what gets made. Create (S6): the question compresses into the app tile,
+ * the sheet closes and the build stage (BuildStage.tsx) builds the workspace in front of the person from the real install
+ * job, then hands off to the new app page. "Undo {App} setup" is offered for 10 minutes once it lands.
+ * Changing the setup of an app opens on the same summary with the answers it has, says what will change, and applies it.
+ * A new app starts from the workspace's own currency and country (regionAnswers.ts). Answers not applied yet are kept
+ * while the app runs, and once something was answered a click beside the sheet no longer closes it.
  *
  * Answers the frontend acts on after Create: Money's "Hide amounts" turns on Settings → Privacy "Hide numbers on
  * launch" (and hides them now); Spreadsheet Studio's "Import a file" lands on the hub with the import dialog open
  * (any other choice is made by the backend as an ordinary spreadsheet next to the hub).
  */
-import { ArrowLeft, Check } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, errorMessage } from "@/backend";
@@ -19,6 +20,7 @@ import type { GenerationPlan, LifeAppManifest, PlanDiff, Step } from "@/backend/
 import { navigate } from "@/app/router";
 import { cn } from "@/lib/cn";
 import { isoDay } from "@/lib/dates";
+import { formatCurrency } from "@/lib/format";
 import { usePrivacy } from "@/stores/privacy";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
@@ -29,7 +31,6 @@ import { useVault } from "@/stores/vault";
 import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/Popover";
-import { Segmented } from "@/ui/Segmented";
 import { Sheet } from "@/ui/Sheet";
 import { Spinner } from "@/ui/Spinner";
 import { celebrate } from "@/ui/motion/Celebrate";
@@ -58,7 +59,8 @@ import { SliderStep } from "./steps/Slider";
 import type { Recommendation, StepProps } from "./steps/types";
 import { tuneupLines, tuneupRows, type TuneupLine } from "./tuneupSummary";
 import { chosenCurrency } from "./engine/expr";
-import { useWizard } from "./wizardStore";
+import { regionAnswers } from "./regionAnswers";
+import { draftKey, keepDraft, readDraft, useWizard } from "./wizardStore";
 import "./lifeapps.css";
 
 const UNDO_WINDOW = 10 * 60_000;
@@ -106,7 +108,7 @@ function StepBody(props: StepProps) {
 let readyToast: { id: string; instanceId: string } | null = null;
 
 export function WizardSheet() {
-  const { open, appId, tuneup, seed, parentId, mode: initialMode, close } = useWizard();
+  const { open, appId, tuneup, seed, express, step: firstStep, parentId, mode: initialMode, close } = useWizard();
   /** Display name from the app identity map (1.0 brief §1), not the manifest. */
   const appTitle = appId ? identity(appId).name : "App";
   const workspace = useWorkspace((s) => s.workspace);
@@ -127,6 +129,11 @@ export function WizardSheet() {
   const [plan, setPlan] = useState<GenerationPlan | null>(null);
   const [diff, setDiff] = useState<PlanDiff | null>(null);
   const [sample, setSample] = useState(false);
+  /** The answers the sheet opened with: anything else is the person's, and worth keeping. */
+  const opened = useRef("{}");
+  const [restored, setRestored] = useState(false);
+  /** Building without questions (`express`), until it lands or fails. */
+  const [direct, setDirect] = useState(false);
   const [build, setBuild] = useState<BuildRow[]>([]);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -136,6 +143,8 @@ export function WizardSheet() {
   const [compressing, setCompressing] = useState(false);
   const [staged, setStaged] = useState(false);
   const [origin, setOrigin] = useState<DOMRect | null>(null);
+  /** A question opened from the summary; "Done" goes back to it. */
+  const [detour, setDetour] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const doneRef = useRef<HTMLDivElement>(null);
   const tileRef = useRef<HTMLSpanElement>(null);
@@ -163,6 +172,9 @@ export function WizardSheet() {
     setStaged(false);
     setOrigin(null);
     setMode(initialMode);
+    setDetour(firstStep);
+    setRestored(false);
+    setDirect(express);
     // A tune-up opened right after setup: the "… is ready · Undo" toast has done its job and would sit over the
     // review (its Undo stays in the Undo history).
     if (tuneup && readyToast?.instanceId === tuneup) {
@@ -175,9 +187,21 @@ export function WizardSheet() {
         let prior: Record<string, unknown> | null = null;
         if (tuneup) prior = ((await api.kv.get({ ns: "ui.lifeapps", key: `answers:${tuneup}` }).catch(() => null)) as Record<string, unknown> | null) ?? {};
         if (!live) return;
+        // A new app starts in the workspace's currency and country; what the opener passed wins.
+        const first = express ? await import("@/features/vault/Onboarding/firstAnswers").then((x) => x.firstAnswers(appId, useSettings.getState().vault)) : null;
+        const start = prior ?? first?.answers ?? regionAnswers(m, useSettings.getState().vault);
+        if (!live) return;
         setManifest(m);
         setStored(prior);
-        if (prior) setAnswers({ ...prior, ...(seed ?? {}) });
+        opened.current = JSON.stringify({ ...start, ...(seed ?? {}) });
+        const draft = seed || express ? undefined : readDraft(draftKey(appId, tuneup));
+        setAnswers(draft?.answers ?? { ...start, ...(seed ?? {}) });
+        if (draft) {
+          setIndex(draft.index);
+          setMode(draft.mode);
+        }
+        setDisabled(draft?.disabled ?? first?.disabledKeys ?? []);
+        setRestored(!!draft);
         const fileStep = m.steps.find((s) => s.kind === "file_import");
         setSample(!!(seed && fileStep && (seed[fileStep.id] as { source?: string } | undefined)?.source === "sample"));
         setPhase("questions");
@@ -190,7 +214,21 @@ export function WizardSheet() {
     return () => {
       live = false;
     };
-  }, [open, appId, tuneup, seed, initialMode]);
+  }, [open, appId, tuneup, seed, express, initialMode, firstStep]);
+
+  // What was answered so far stays while the app runs (a click beside the sheet, Esc, another page).
+  const dirty = phase === "questions" && JSON.stringify(answers) !== opened.current;
+  useEffect(() => {
+    if (!open || !appId || phase !== "questions" || direct || !manifest || manifest.id !== appId) return;
+    keepDraft(draftKey(appId, tuneup), dirty ? { answers, index, mode, disabled } : null);
+  }, [open, appId, tuneup, phase, direct, manifest, dirty, answers, index, mode, disabled]);
+  const startOver = () => {
+    setAnswers(JSON.parse(opened.current) as Record<string, unknown>);
+    setDisabled([]);
+    setIndex(0);
+    setDir(-1);
+    setRestored(false);
+  };
 
   // Today in the Settings time zone, as the backend reads step conditions (never the UTC day).
   const today = useMemo(() => isoDay(), []);
@@ -207,8 +245,23 @@ export function WizardSheet() {
     // Security. The review says so in plain words for apps that hold money, investment or tax details.
     return list;
   }, [manifest, answers, mode, tuneup, today, recOf]);
-  const step = steps[Math.min(index, steps.length - 1)];
+  // The questions that were not asked, by name on the summary.
+  const extra = useMemo(() => {
+    if (!manifest || tuneup || mode !== "quick") return [] as Step[];
+    const asked = new Set(steps.map((s) => s.id));
+    return visibleStepsWith(manifest, answers, "guided", today, recOf).filter((s) => !asked.has(s.id) && s.kind !== "review");
+  }, [manifest, answers, mode, tuneup, today, recOf, steps]);
+  const open1 = detour ? [...steps, ...extra].find((s) => s.id === detour) : undefined;
+  // Changing a setup starts on the summary: all the answers, and one click to the one to change.
+  const at = tuneup ? steps.length - 1 : Math.min(index, steps.length - 1);
+  const step = open1 ?? steps[at];
   const isReview = step?.kind === "review";
+  /** What "Next choice" goes to from the question opened from the summary: the following one in its group. */
+  const after = useMemo(() => {
+    if (!detour) return null;
+    const group = extra.some((s) => s.id === detour) ? extra : tuneup ? steps.filter((s) => s.kind !== "review") : [];
+    return group[group.findIndex((s) => s.id === detour) + 1]?.id ?? null;
+  }, [detour, extra, steps, tuneup]);
 
   // ── live preview (debounced)
   useEffect(() => {
@@ -240,13 +293,17 @@ export function WizardSheet() {
 
   const resolved = useMemo(() => (manifest ? resolveWith(manifest, answers, today, recOf).answers : answers), [manifest, answers, today, recOf]);
 
+  // Money keeps numbers, not values: another currency relabels every amount, and that has to be said before applying.
+  const from = tuneup && manifest?.id === "money-hq" ? (chosenCurrency(stored ?? {}) ?? chosenCurrency(resolveWith(manifest, {}, today, recOf).answers)) : null;
+  const converts = from && from !== currency ? `Amounts keep their numbers: ${formatCurrency(100, from, { maximumFractionDigits: 0 })} becomes ${formatCurrency(100, currency, { maximumFractionDigits: 0 })}. Nothing is converted.` : null;
+
   const go = (delta: number) => {
     setDir(delta);
     setIndex((i) => Math.max(0, Math.min(steps.length - 1, i + delta)));
   };
   useEffect(() => {
     if (phase === "questions") headingRef.current?.focus({ preventScroll: true });
-  }, [index, phase]);
+  }, [index, phase, detour]);
 
   // ── install / tune-up
   const create = async () => {
@@ -328,6 +385,7 @@ export function WizardSheet() {
           };
         };
       }
+      keepDraft(draftKey(manifest.id, tuneup), null);
       await useWorkspace.getState().refreshLifeapps();
       setBuild((rows) => [...rows.map((r) => ({ ...r, done: true })), ...(changes ?? []).map((label) => ({ label, done: true }))]);
       setProgress(1);
@@ -339,11 +397,24 @@ export function WizardSheet() {
     }
   };
 
+  // Building without questions: as soon as the plan (what will be made) is there.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!direct) started.current = false;
+    else if (!started.current && phase === "questions" && plan) {
+      started.current = true;
+      setStaged(true);
+      void create();
+    }
+    // `create` reads this render's answers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [direct, phase, plan]);
+
   /** The stage finished: hand its veil + tile to the app page and land there. */
   const land = (stage: { rect: DOMRect; tile: HTMLElement | null }) => {
     const id = result?.instanceId;
     if (!id || !manifest) return close();
-    beginHandoff({ instanceId: id, appId: manifest.id, tile: stage.tile, veil: { rect: stage.rect, app: identity(manifest.id).color }, install: true });
+    beginHandoff({ tile: stage.tile, veil: { rect: stage.rect, app: "var(--accent-solid)" } });
     close();
     navigate({ t: "app", instanceId: id });
     const toast = notifyRef.current;
@@ -359,90 +430,92 @@ export function WizardSheet() {
     if (id) navigate({ t: "app", instanceId: id });
   };
 
+  // A tune-up that would change nothing has nothing to apply.
+  const unchanged = !!tuneup && !dirty && !!diff && !tuneupLines(diff, plan).length;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || phase !== "questions") return;
     const t = e.target as HTMLElement;
     if (t.closest("textarea, button, [role=combobox], [role=listbox], input[type=time]")) return;
     e.preventDefault();
-    if (isReview) void create();
+    if (isReview) void (tuneup && unchanged ? undefined : create());
+    else if (detour) back();
     else go(1);
+  };
+  const back = () => {
+    setDir(-1);
+    setDetour(null);
   };
 
   const busy = phase === "installing";
   const total = steps.length;
-  const title = manifest ? (tuneup ? `Tune up ${appTitle}` : `Set up ${appTitle}`) : "App";
+  const title = manifest ? (tuneup ? `${appTitle} setup` : `Set up ${appTitle}`) : "App";
 
   const header = (
     <div className="la-wiz-header" style={appVars(appId ?? "")}>
-      <div className="flex items-center gap-3 pr-10">
-        <AppTile ref={tileRef} appId={appId ?? ""} size="md" style={{ visibility: staged ? "hidden" : undefined }} />
-        <div className="min-w-0 flex-1">
-          <div className="text-title text-primary">{title}</div>
-          <div className="truncate text-body-sm text-secondary">{manifest?.tagline ?? " "}</div>
-        </div>
-        {!tuneup && phase === "questions" && manifest ? (
-          <Segmented
-            size="sm"
-            value={mode}
-            onValueChange={(v) => {
-              setMode(v);
-              setIndex(0);
-            }}
-            options={[
-              { value: "quick", label: "Quick" },
-              { value: "guided", label: `Guided · ${manifest.estMinutes} min` },
-            ]}
-            aria-label="Wizard mode"
-          />
-        ) : null}
-      </div>
-      <div className="la-wiz-progress" aria-hidden>
-        {phase === "questions" || phase === "loading" ? (
-          Array.from({ length: Math.max(total, 1) }, (_, i) => (
-            <span key={i} className={cn("la-wiz-seg", i < index && "is-done", i === index && "is-on")}>
-              <i />
-            </span>
-          ))
-        ) : (
-          <span className="la-wiz-seg is-fill">
-            <i style={{ transform: `scaleX(${phase === "done" ? 1 : Math.max(0.04, progress)})` }} />
-          </span>
-        )}
-      </div>
+      <AppTile ref={tileRef} appId={appId ?? ""} size="sm" style={{ visibility: staged ? "hidden" : undefined }} />
+      <div className="min-w-0 flex-1 truncate pr-10 text-title text-primary">{title}</div>
     </div>
   );
 
   const footer =
     (phase === "questions" || (compressing && !tuneup)) && step ? (
       <div className="flex w-full items-center gap-2">
-        <span className="text-caption text-tertiary tabular">
-          Step {Math.min(index + 1, total)} of {total}
-        </span>
-        {step.skippable && !isReview ? (
+        {tuneup || detour ? null : (
+          <span className="text-caption text-tertiary tabular">
+            {Math.min(index + 1, total)} of {total}
+          </span>
+        )}
+        {restored && dirty ? (
+          <Button variant="link" size="sm" onClick={startOver}>
+            Start over
+          </Button>
+        ) : null}
+        {step.skippable && !isReview && !detour ? (
           <Button variant="link" size="sm" onClick={() => go(1)}>
-            Set up later
+            Skip
           </Button>
         ) : null}
         <span className="flex-1" />
-        {index > 0 ? (
-          <Button variant="ghost" icon={ArrowLeft} iconMotion="arrow" onClick={() => go(-1)}>
-            Back
-          </Button>
-        ) : null}
-        {isReview ? (
-          tuneup ? (
-            <Button variant="primary" icon={Check} onClick={create} disabled={!plan}>
-              Apply tune-up
+        {detour ? (
+          <>
+            {after ? (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setDir(1);
+                  setDetour(after);
+                }}
+              >
+                Next choice
+              </Button>
+            ) : null}
+            <Button variant="primary" onClick={back}>
+              Done
             </Button>
-          ) : (
-            <Button variant="primary" size="lg" onClick={create} disabled={!plan || compressing}>
-              {`Create ${appTitle}`}
-            </Button>
-          )
+          </>
         ) : (
-          <Button variant="primary" onClick={() => go(1)} kbd="↵">
-            Continue
-          </Button>
+          <>
+            {index > 0 && !tuneup ? (
+              <Button variant="ghost" icon={ArrowLeft} onClick={() => go(-1)}>
+                Back
+              </Button>
+            ) : null}
+            {isReview ? (
+              tuneup ? (
+                <Button variant="primary" onClick={create} disabled={!plan || !diff || unchanged}>
+                  {unchanged ? "Nothing changed yet" : "Save changes"}
+                </Button>
+              ) : (
+                <Button variant="primary" onClick={create} disabled={!plan || compressing}>
+                  {`Create ${appTitle}`}
+                </Button>
+              )
+            ) : (
+              <Button variant="primary" onClick={() => go(1)}>
+                Continue
+              </Button>
+            )}
+          </>
         )}
       </div>
     ) : phase === "done" ? (
@@ -471,7 +544,7 @@ export function WizardSheet() {
 
   return (
     <>
-    <Sheet open={open && !staged} onOpenChange={(o) => !o && !busy && close()} size="wizard" header={header} footer={footer} dismissible={!busy} bodyClassName="la-wiz-body" className="la-wiz">
+    <Sheet open={open && !staged && !direct} onOpenChange={(o) => !o && !busy && close()} size="wizard" header={header} footer={footer} dismissible={!busy} onInteractOutside={(e) => dirty && e.preventDefault()} bodyClassName="la-wiz-body" className="la-wiz">
       <div className="contents" onKeyDown={onKeyDown}>
         {phase === "loading" ? (
           <div className="flex h-full items-center justify-center">
@@ -486,7 +559,7 @@ export function WizardSheet() {
           <BuildView rows={build} done={phase === "done"} appTitle={manifest?.title ?? ""} appId={appId ?? ""} tuneup={!!tuneup} refEl={doneRef} />
         ) : manifest && step ? (
           <m.div
-            className="la-wiz-grid la-wiz-compress"
+            className="la-wiz-one la-wiz-compress"
             style={appVars(appId ?? "")}
             initial={false}
             animate={compressing ? { opacity: 0, scale: 0.9, y: -16, filter: "blur(3px)" } : { opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
@@ -504,46 +577,51 @@ export function WizardSheet() {
                   className="flex flex-col gap-5"
                 >
                   <div className="flex flex-col gap-1.5">
-                    <div className="flex items-start gap-2">
-                      <h2 ref={headingRef} tabIndex={-1} className="la-q-title">
-                        {isReview ? (tuneup ? "Review changes" : "Review & create") : step.title}
-                      </h2>
-                      {why && !isReview ? <WhyChip text={recFor(step)?.why ?? step.why ?? ""} source={recFor(step)?.source} /> : null}
-                    </div>
-                    {step.help && step.kind !== "connect" ? <p className="text-body-sm text-secondary">{step.help}</p> : null}
-                    {isReview && plan ? (
+                    <h2 ref={headingRef} tabIndex={-1} className="la-q-title">
+                      {isReview ? (tuneup ? "How it is set up" : `Ready to make ${appTitle}`) : step.title}
+                    </h2>
+                    {!isReview && ((step.help && step.kind !== "connect") || why) ? (
                       <p className="text-body-sm text-secondary">
-                        {tuneup ? "These changes are made on this device. You can tune it up again any time." : "Everything below is created on this device. You can tune it up any time."}
+                        {step.kind !== "connect" ? step.help : null} {why ? <WhyChip text={recFor(step)?.why ?? step.why ?? ""} source={recFor(step)?.source} /> : null}
+                      </p>
+                    ) : null}
+                    {isReview ? (
+                      <p className="text-body-sm text-secondary">
+                        {tuneup ? "Press an answer to change it." : "You can change all of this later."}
                         {manifest.sensitivity === "high" && !encrypted && !tuneup ? " This workspace isn’t encrypted; you can turn encryption on any time in Settings, Privacy & security." : null}
                       </p>
                     ) : null}
                   </div>
                   {isReview ? (
                     <Review
+                      tuneup={!!tuneup}
+                      note={converts}
                       manifest={manifest}
                       steps={steps}
-                      answers={Object.fromEntries(steps.map((s) => [s.id, valueFor(s)]))}
+                      extra={extra}
+                      answers={Object.fromEntries([...steps, ...extra].map((s) => [s.id, valueFor(s)]))}
                       currency={currency}
                       sample={sample}
                       onSample={setSample}
                       onJump={(id) => {
-                        const i = steps.findIndex((s) => s.id === id);
-                        if (i >= 0) {
-                          setDir(-1);
-                          setIndex(i);
-                        }
+                        setDir(1);
+                        setDetour(id);
                       }}
+                      made={plan ? plan.items.filter((i) => i.enabled && !disabled.includes(i.key)).length : null}
+                      preview={tuneup ? null : <PlanPreview manifest={manifest} plan={plan} answers={resolved} disabled={disabled} onToggle={(key, on) => setDisabled((d) => (on ? d.filter((k) => k !== key) : [...d, key]))} currency={currency} />}
+                      warnings={plan?.warnings ?? []}
+                      changes={tuneup && diff ? <DiffPreview diff={diff} plan={plan} note={manifest.id === "spreadsheet-studio" ? "These answers shape the spreadsheets you make from now on; existing ones keep their sheets." : undefined} /> : null}
+                      changed={tuneup && diff ? tuneupLines(diff, plan).length : 0}
                     />
                   ) : (
+                    <>
+                    {step.id === "currency" && converts ? <p className="text-body-sm text-warning-text">{converts}</p> : null}
                     <StepBody step={step} value={valueFor(step)} onChange={(v) => setAnswers((a) => ({ ...a, [step.id]: v }))} answers={answers} manifest={manifest} recommendation={recFor(step)} currency={currency} />
+                    </>
                   )}
                 </m.div>
               </AnimatePresence>
             </div>
-            <aside className="la-wiz-side" aria-label="Preview">
-              {tuneup && diff ? <DiffPreview diff={diff} plan={plan} note={manifest.id === "spreadsheet-studio" ? "These answers shape the spreadsheets you make from now on; existing ones keep their sheets." : undefined} /> : null}
-              <PlanPreview manifest={manifest} plan={plan} answers={resolved} disabled={disabled} onToggle={(key, on) => setDisabled((d) => (on ? d.filter((k) => k !== key) : [...d, key]))} currency={currency} />
-            </aside>
           </m.div>
         ) : null}
       </div>
@@ -560,6 +638,7 @@ export function WizardSheet() {
         origin={origin}
         onLand={land}
         onBack={() => {
+          setDirect(false);
           setStaged(false);
           setCompressing(false);
           setPhase("questions");
@@ -575,7 +654,7 @@ function WhyChip({ text, source }: { text: string; source?: string }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" className="la-why slab" aria-label="Why this recommendation?">
+        <button type="button" className="lo-link" aria-label="Why this recommendation?">
           Why?
         </button>
       </PopoverTrigger>
@@ -606,9 +685,8 @@ function DiffPreview({ diff, plan, note }: { diff: PlanDiff; plan: GenerationPla
   const trashes = has("trash");
   const deletes = has("delete");
   return (
-    <div className="la-diff panel" data-flat="">
-      <span className="text-caption text-tertiary">Tune-up changes</span>
-      <ul className="mt-2 flex flex-col gap-1 text-body-sm">
+    <div className="la-diff">
+      <ul className="flex flex-col gap-1 text-body-sm">
         {lines.map((l) => (
           <li key={l.key} className="la-diff-line" data-diff-line={l.tag} {...(l.tag === "trash" || l.tag === "delete" || l.tag === "stay" ? { "data-diff-gone": l.tag } : {})}>
             <span className={cn("la-diff-tag", TAG[l.tag][1])}>{TAG[l.tag][0]}</span>
@@ -616,7 +694,7 @@ function DiffPreview({ diff, plan, note }: { diff: PlanDiff; plan: GenerationPla
             <span className="min-w-0 [overflow-wrap:anywhere]">{l.title}</span>
           </li>
         ))}
-        {!lines.length ? <li className="text-tertiary">{note ?? "No changes yet. Change an answer to see what changes."}</li> : null}
+        {!lines.length ? <li className="text-tertiary">{note ?? "No changes yet."}</li> : null}
       </ul>
       {conflicts.length ? <p className="mt-2 text-caption text-warning-text">You edited {conflicts.length === 1 ? "this item" : "these items"}; applying keeps your edits and adds what’s new.</p> : null}
       {has("replace") ? <p className="mt-2 text-caption text-tertiary">Items marked Replace are made again for your new answers. The old version goes to the Trash, where you can restore it.</p> : null}
@@ -638,10 +716,10 @@ function BuildView({ rows, done, appTitle, appId, tuneup, refEl }: { rows: Build
     <div className="la-build" style={appVars(appId)}>
       <div className="la-build-hero">
         <div ref={refEl} className="mb-2">
-          <AppTile appId={appId} size="hero" />
+          <AppTile appId={appId} size="xl" />
         </div>
         <h2 className="text-h3 text-primary" aria-live="polite">
-          {done ? (tuneup ? `${appTitle} is tuned up` : `${appTitle} is ready`) : tuneup ? `Tuning up ${appTitle}…` : `Building ${appTitle}…`}
+          {done ? (tuneup ? `${appTitle} is up to date` : `${appTitle} is ready`) : tuneup ? `Changing ${appTitle}…` : `Building ${appTitle}…`}
         </h2>
         <p className="text-body-sm text-secondary">{done ? "Everything is on this device. Nothing was sent anywhere." : "Updating pages, databases and dashboards for you."}</p>
       </div>
@@ -658,7 +736,7 @@ function BuildView({ rows, done, appTitle, appId, tuneup, refEl }: { rows: Build
                 {r.done ? (
                   <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden>
                     <circle cx="12" cy="12" r="10" fill="var(--app)" />
-                    <m.path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }} />
+                    <m.path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="var(--accent-contrast)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }} />
                   </svg>
                 ) : (
                   <Spinner size={14} />

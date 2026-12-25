@@ -4,9 +4,9 @@
  */
 import { ArrowRight, FileSpreadsheet } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage, hasCode } from '@/backend';
-import type { DbImportPreview, FileGrant, Id } from '@/backend/types';
+import type { DbImportPreview, FileGrant, Id, Property } from '@/backend/types';
 import { useDesktopDrop } from '@/features/shell/ImportDialog';
 import { notify } from '@/stores/toasts';
 import { Banner } from '@/ui/Banner';
@@ -18,20 +18,43 @@ import { Select } from '@/ui/Select';
 import { useDbView } from './context';
 import { TYPE_META } from './engine/schema';
 import { TypeIcon } from './properties/meta';
-import { reloadSchema } from './store';
+import { reloadSchema, useDbTitle } from './store';
 
 type Phase =
   | { t: 'pick' }
   | { t: 'reading' }
   | { t: 'map'; grant: FileGrant; preview: DbImportPreview }
   | { t: 'running'; done: number; total: number }
-  | { t: 'done'; inserted: number; warnings: string[] }
+  | { t: 'done'; inserted: number; updated: number; unchanged: number; warnings: string[]; jobId: Id }
   | { t: 'error'; message: string };
+
+const keyRank = (p: Property): number => (p.type === 'email' ? 0 : /^(id|key|code|sku|number|nr|no)\b|\bid$/i.test(p.name) ? 1 : p.type === 'title' ? 2 : p.type === 'number' ? 4 : 3);
 
 export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const { schema, databaseId, controller } = useDbView();
+  const { title } = useDbTitle(databaseId);
   const [phase, setPhase] = useState<Phase>({ t: 'pick' });
   const [mapping, setMapping] = useState<Record<string, Id | 'new' | 'skip'>>({});
+  /** Rows of the file that are here already, by each property that can tell; and the one they are updated by. */
+  const [matches, setMatches] = useState<Record<Id, number>>({});
+  const [matchBy, setMatchBy] = useState<Id | 'none'>('none');
+  const mapped = phase.t === 'map' ? phase.grant.grantId : null;
+  useEffect(() => {
+    if (!mapped) return;
+    let live = true;
+    api.db
+      .importPreview({ grantId: mapped, match: { databaseId, mapping } })
+      .then((p) => {
+        if (!live) return;
+        const found = p.matches ?? {};
+        setMatches(found);
+        setMatchBy((by) => (by !== 'none' && !found[by] ? 'none' : by));
+      })
+      .catch(() => live && setMatches({}));
+    return () => {
+      live = false;
+    };
+  }, [mapped, mapping, databaseId]);
 
   const pick = async () => {
     try {
@@ -67,20 +90,38 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     try {
       const job = await api.db.importCsv({
         grantId: grant.grantId,
-        target: { databaseId, mapping },
+        target: { databaseId, mapping, ...(matchBy !== 'none' ? { matchBy } : {}) },
         onEvent: (e) => e.kind === 'progress' && e.total > 0 && setPhase({ t: 'running', done: e.done, total: e.total }),
       });
       const r = await job.result;
       await reloadSchema(databaseId);
       controller.reset();
       // Rust's warnings as worded ("2 values couldn’t be converted and were left empty."), r4-sh-csvwarn.
-      setPhase({ t: 'done', inserted: r.inserted, warnings: r.warnings ?? [] });
-      notify.success(`Imported ${r.inserted} ${r.inserted === 1 ? 'row' : 'rows'}`);
+      const updated = r.updated ?? 0;
+      setPhase({ t: 'done', inserted: r.inserted, updated, unchanged: r.unchanged ?? 0, warnings: r.warnings ?? [], jobId: job.jobId });
+      notify.success(updated ? `Updated ${updated.toLocaleString()} and added ${r.inserted.toLocaleString()}` : `Imported ${r.inserted} ${r.inserted === 1 ? 'row' : 'rows'}`);
     } catch (e) {
       if (hasCode(e, 'CANCELLED')) return setPhase({ t: 'pick' });
       setPhase({ t: 'error', message: errorMessage(e) || 'The import didn’t finish' });
     }
   };
+
+  const undo = async (importJobId: Id) => {
+    try {
+      await api.import.undo({ importJobId });
+      controller.reset();
+      notify.success('Import undone');
+      onOpenChange(false);
+    } catch (e) {
+      notify.fromError(e, 'Couldn’t undo the import');
+    }
+  };
+  // Email, an ID, then the title: what people tell rows apart by.
+  const keys = schema.properties
+    .filter((p) => matches[p.id])
+    .sort((a, b) => keyRank(a) - keyRank(b))
+    .slice(0, 6);
+  const best = keys[0] ? matches[keys[0].id] : 0;
 
   const targets = schema.properties.filter((p) => !['formula', 'rollup', 'created_time', 'updated_time', 'unique_id', 'computed', 'relation', 'files', 'secret'].includes(p.type));
   const busy = phase.t === 'running' || phase.t === 'reading';
@@ -91,8 +132,8 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       onOpenChange={(o) => !busy && onOpenChange(o)}
       dismissible={!busy}
       size={phase.t === 'map' ? 'lg' : 'md'}
-      title={`Import into ${schema.database.title || 'this database'}`}
-      description="CSV, TSV, Excel or OpenDocument. Files are read on this device; formulas in spreadsheets are never run."
+      title={`Import into ${title || 'this database'}`}
+      description={phase.t === 'done' ? undefined : 'CSV, Excel or OpenDocument. The file is read on this device, and its formulas are never run.'}
       footer={
         phase.t === 'map' ? (
           <>
@@ -104,9 +145,16 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             </Button>
           </>
         ) : phase.t === 'done' ? (
-          <Button variant="primary" onClick={() => onOpenChange(false)}>
-            Done
-          </Button>
+          <>
+            {phase.inserted || phase.updated ? (
+              <Button variant="ghost" onClick={() => void undo(phase.jobId)}>
+                Undo import
+              </Button>
+            ) : null}
+            <Button variant="primary" onClick={() => onOpenChange(false)}>
+              Done
+            </Button>
+          </>
         ) : undefined
       }
     >
@@ -123,7 +171,8 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                 <span className="font-medium">{phase.grant.displayName}</span>
                 <span className="text-tertiary">
                   · {phase.preview.rows.toLocaleString()} {phase.preview.rows === 1 ? 'row' : 'rows'} · {phase.preview.columns.length} {phase.preview.columns.length === 1 ? 'column' : 'columns'}
-                  {phase.preview.delimiter !== 'xlsx' ? ` · delimiter “${phase.preview.delimiter === '\t' ? 'tab' : phase.preview.delimiter}”` : ''}
+                  {/* Only when it is not the usual comma: then a wrong guess shows here. */}
+                  {phase.preview.delimiter !== 'xlsx' && phase.preview.delimiter !== ',' ? ` · split at each ${phase.preview.delimiter === '\t' ? 'tab' : `“${phase.preview.delimiter}”`}` : ''}
                 </span>
               </div>
               <div className="edb-import-grid">
@@ -152,6 +201,20 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                   </div>
                 ))}
               </div>
+              {keys.length ? (
+                <div className="flex flex-wrap items-center gap-3" data-import-match="">
+                  <span className="text-body-sm text-secondary">
+                    {best.toLocaleString()} of {phase.preview.rows.toLocaleString()} {best === 1 ? 'is' : 'are'} already here:
+                  </span>
+                  <Select
+                    size="sm"
+                    aria-label="Rows that are already here"
+                    value={matchBy}
+                    onValueChange={(v) => setMatchBy(v)}
+                    options={[{ value: 'none', label: 'Add all as new rows' }, ...keys.map((p) => ({ value: p.id, label: `Same ${p.name}: update ${matches[p.id].toLocaleString()}` }))]}
+                  />
+                </div>
+              ) : null}
             </div>
           ) : phase.t === 'running' ? (
             <div className="flex flex-col gap-3 py-6">
@@ -166,7 +229,15 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           ) : phase.t === 'done' ? (
             <div className="flex flex-col gap-4 py-6">
               <p className="text-body">
-                Added <b>{phase.inserted.toLocaleString()}</b> {phase.inserted === 1 ? 'row' : 'rows'}.
+                {phase.updated || phase.unchanged ? (
+                  <>
+                    Updated <b>{phase.updated.toLocaleString()}</b> {phase.updated === 1 ? 'row' : 'rows'}, added <b>{phase.inserted.toLocaleString()}</b>.{phase.unchanged ? ` ${phase.unchanged.toLocaleString()} had nothing new.` : ''}
+                  </>
+                ) : (
+                  <>
+                    Added <b>{phase.inserted.toLocaleString()}</b> {phase.inserted === 1 ? 'row' : 'rows'}.
+                  </>
+                )}
                 {Object.values(mapping).includes('new') ? ' New properties were created for unmatched columns.' : ''}
               </p>
               {phase.warnings.length ? (

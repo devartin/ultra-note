@@ -4,14 +4,14 @@
  * Command handlers: `./commands/<namespace>.ts` export `handlers` (and optionally `setup(ctx)`); auto-registered.
  * Seeds: `./seed/<name>.ts` export `seed(ctx)` (optional `order`, core = 0); run for the demo and perf seeds.
  */
-import { COMMAND_FLAGS, isCommandName, type CommandName } from '../contract';
+import { COMMAND_FLAGS, isCommandName, isPhoneCommandName, PHONE_PRE_UNLOCK, type AnyCommandName, type CommandFlags } from '../contract';
 import { BackendError, toBackendError } from '../errors';
 import type { Transport } from '../facade';
 import type { EventMap, EventName, JobEvent } from '../types';
 import { installDateShim } from './clock';
 import { installControl } from './control';
 import { createMockContext, type MockContextInternals } from './context';
-import type { MockCallCtx, MockHandler, MockModule, SeedModule } from './ctx';
+import type { MockCallCtx, MockModule, SeedModule } from './ctx';
 import { MockEvents } from './events';
 import { loadPersisted, savePersisted } from './persist';
 import { DEMO_PASSWORD, optionsFromLocation, type MockOptions } from './options';
@@ -20,22 +20,26 @@ import { generateRecoveryWords, KDF_STANDARD, newVaultId, saveVault, vaultRecord
 /** Bundle sentinel: CI fails if this string appears in the desktop `dist/` (§13.6). */
 export const MOCK_SENTINEL = '__EMP_MOCK_BACKEND__';
 
-const commandModules = import.meta.glob<MockModule>('./commands/*.ts', { eager: true });
+const commandModules = import.meta.glob<MockModule>(['./commands/*.ts', '!./commands/*.test.ts'], { eager: true });
 const seedModules = import.meta.glob<SeedModule>('./seed/*.ts', { eager: true });
 
 type AnyHandler = (req: unknown, ctx: MockCallCtx) => unknown;
 
-function buildRegistry(): Map<CommandName, AnyHandler> {
-  const registry = new Map<CommandName, AnyHandler>();
-  const owner = new Map<CommandName, string>();
+/** The iPhone app's own commands (SPEC §11.5) have two rules only: no jobs, and three of them work while locked. */
+const flagsOf = (name: AnyCommandName): CommandFlags =>
+  isPhoneCommandName(name) ? (PHONE_PRE_UNLOCK.includes(name) ? { preUnlock: true } : {}) : COMMAND_FLAGS[name];
+
+function buildRegistry(): Map<AnyCommandName, AnyHandler> {
+  const registry = new Map<AnyCommandName, AnyHandler>();
+  const owner = new Map<AnyCommandName, string>();
   for (const [path, mod] of Object.entries(commandModules)) {
     for (const [name, fn] of Object.entries(mod.handlers ?? {})) {
-      if (!isCommandName(name)) {
+      if (!isCommandName(name) && !isPhoneCommandName(name)) {
         console.warn(`[emp mock] ${path} registers unknown command "${name}" (not in ALL_COMMANDS)`);
         continue;
       }
       if (registry.has(name)) console.warn(`[emp mock] ${name} is registered by both ${owner.get(name)} and ${path}`);
-      registry.set(name, fn as MockHandler<typeof name> as AnyHandler);
+      registry.set(name, fn as AnyHandler);
       owner.set(name, path);
     }
   }
@@ -83,7 +87,7 @@ export class MockBackend {
   }
 
   /** Commands that have a mock handler. */
-  implemented(): CommandName[] {
+  implemented(): AnyCommandName[] {
     return Array.from(this.registry.keys());
   }
 
@@ -192,8 +196,8 @@ export class MockBackend {
   /** Dispatch one command with IPC fidelity. */
   async call(command: string, req: unknown): Promise<unknown> {
     await this.ready;
-    if (!isCommandName(command)) throw new BackendError('INVALID', `Unknown command ${command}`);
-    const flags = COMMAND_FLAGS[command];
+    if (!isCommandName(command) && !isPhoneCommandName(command)) throw new BackendError('INVALID', `Unknown command ${command}`);
+    const flags = flagsOf(command);
     const { ctx } = this.internals;
 
     for (const rule of this.options.fail) {
@@ -243,7 +247,7 @@ export class MockBackend {
     return new BackendError(err.code, err.message, err.details ? structuredClone(err.details) : undefined, command);
   }
 
-  private callCtx(command: CommandName, controller: AbortController, progress: MockCallCtx['progress']): MockCallCtx {
+  private callCtx(command: AnyCommandName, controller: AbortController, progress: MockCallCtx['progress']): MockCallCtx {
     const base = this.internals.ctx;
     const c = Object.create(base) as { -readonly [K in keyof MockCallCtx]: MockCallCtx[K] };
     c.command = command;
@@ -256,7 +260,7 @@ export class MockBackend {
   }
 
   private startJob(
-    command: CommandName,
+    command: AnyCommandName,
     handler: AnyHandler,
     req: Record<string, unknown>,
     onEvent: ((e: JobEvent) => void) | undefined,

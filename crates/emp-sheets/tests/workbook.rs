@@ -442,6 +442,7 @@ fn fill_sort_copy_paste_find() {
         Rect::new(0, 0, 4, 1),
         &[SortKey { col: 0, desc: true }],
         false,
+        false,
     )
     .unwrap_or_default();
     assert_eq!(num(&w, s, "A1"), 9.0);
@@ -452,18 +453,48 @@ fn fill_sort_copy_paste_find() {
         .copy_range(s, Rect::new(0, 0, 1, 1))
         .unwrap_or_else(|_| panic!("copy"));
     assert!(clip.tsv.starts_with("9\t18\n7\t14"));
-    w.paste(s, (10, 3), Some(&clip.clip), None, PasteMode::All)
+    w.paste(s, (10, 3), Some(&clip.clip), None, PasteMode::All, None)
         .unwrap_or_default();
     assert_eq!(w.cell_info(s, 10, 4).input, "=D11*2");
     assert_eq!(num(&w, s, "E11"), 18.0);
-    w.paste(s, (20, 0), None, Some("x\t1\ny\t=B21*3"), PasteMode::All)
-        .unwrap_or_default();
+    w.paste(
+        s,
+        (20, 0),
+        None,
+        Some("x\t1\ny\t=B21*3"),
+        PasteMode::All,
+        None,
+    )
+    .unwrap_or_default();
     assert_eq!(num(&w, s, "B22"), 3.0);
     let hits = w.find("item", false, false, false);
     assert_eq!(hits.len(), 3);
     let (n, _) = w.replace("Item", "Row", true, false).unwrap_or_default();
     assert_eq!(n, 3);
-    assert_eq!(get(&w, s, "C2"), Value::text("Row 2"));
+    // The sort above took column C along with its rows.
+    assert_eq!(get(&w, s, "C4"), Value::text("Row 2"));
+}
+
+/// "İ ankara." with ankara → X gave "İ aX", and "xxİstanbulİ" ended the command with an error.
+#[test]
+fn replacing_any_case_cuts_the_right_letters() {
+    for (text, query, with, want) in [
+        ("İ ankara.", "ankara", "X", "İ X."),
+        ("İzmir ofis kirası", "KIRASI", "rent", "İzmir ofis kirası"),
+        ("İzmir ofis kirası", "kirası", "rent", "İzmir ofis rent"),
+        ("STRAẞE 1 straße", "straße", "street", "street 1 street"),
+        ("Café CAFÉ", "café", "bar", "bar bar"),
+        ("xxİstanbulİ", "bul", "B", "xxİstanB İ"),
+    ] {
+        let (mut w, s, _) = wb();
+        set(&mut w, s, "A1", text);
+        w.replace(query, with, false, false).unwrap();
+        assert_eq!(
+            get(&w, s, "A1"),
+            Value::text(want.replace("B İ", "Bİ")),
+            "{text}"
+        );
+    }
 }
 
 #[test]

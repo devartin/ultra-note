@@ -9,7 +9,7 @@
     "infinite_animation": "animation …infinite, repeat: Infinity, animate-spin/pulse/ping/bounce",
     "transition_all": "'transition: all' / transition-all",
     "font_weight_off_scale": "font weight outside {400, 500, 600, 700}",
-    "radius_off_scale": "border radius outside {0, 4, 6, 10, 12, 999px, 50%} (literal, var(--radius-*) token or rounded-* utility)",
+    "radius_off_scale": "border radius outside {0, 4, 6, 8, 999px, 50%} (literal, var(--radius-*) token or rounded-* utility)",
     "uppercase": "text-transform: uppercase / the uppercase class",
     "inline_style": "inline style object (style={{ … }}) in TSX",
     "usd_literal": "hard-coded \"USD\" literal in UI code",
@@ -26,7 +26,7 @@
     "infinite_animation": 5,
     "transition_all": 0,
     "font_weight_off_scale": 1,
-    "radius_off_scale": 26,
+    "radius_off_scale": 118,
     "uppercase": 1,
     "inline_style": 340,
     "usd_literal": 58,
@@ -50,7 +50,8 @@
       "usd_literal": 1
     },
     "src/charts/ChartFrame.tsx": {
-      "inline_style": 3
+      "inline_style": 3,
+      "radius_off_scale": 1
     },
     "src/charts/Donut.tsx": {
       "inline_style": 6,
@@ -101,7 +102,14 @@
       "radius_off_scale": 2
     },
     "src/features/calendar/calendar.css": {
-      "keyframes": 1
+      "keyframes": 1,
+      "radius_off_scale": 1
+    },
+    "src/features/databases/RowPage.tsx": {
+      "radius_off_scale": 1
+    },
+    "src/features/databases/databases.css": {
+      "radius_off_scale": 4
     },
     "src/features/databases/engine/aggregate.ts": {
       "usd_literal": 1
@@ -112,8 +120,14 @@
     "src/features/databases/engine/formula.ts": {
       "usd_literal": 2
     },
+    "src/features/databases/engine/moneyText.ts": {
+      "usd_literal": 3
+    },
     "src/features/databases/engine/schema.ts": {
       "usd_literal": 1
+    },
+    "src/features/databases/engine/tableImport.ts": {
+      "usd_literal": 4
     },
     "src/features/databases/engine/values.ts": {
       "usd_literal": 1
@@ -133,6 +147,9 @@
     },
     "src/features/databases/properties/PropertyMenu.tsx": {
       "inline_style": 2
+    },
+    "src/features/databases/store.ts": {
+      "usd_literal": 1
     },
     "src/features/databases/views/BoardView.tsx": {
       "inline_style": 2
@@ -173,14 +190,30 @@
     "src/features/editor/menus/OverlayHost.tsx": {
       "inline_style": 1
     },
+    "src/features/editor/nodeviews/ChartBlockView.tsx": {
+      "radius_off_scale": 1
+    },
+    "src/features/editor/nodeviews/DatabaseBlockView.tsx": {
+      "radius_off_scale": 1
+    },
     "src/features/editor/nodeviews/ImageView.tsx": {
       "inline_style": 2
+    },
+    "src/features/editor/nodeviews/SheetEmbedView.tsx": {
+      "radius_off_scale": 2
+    },
+    "src/features/editor/nodeviews/WatchlistView.tsx": {
+      "radius_off_scale": 2
+    },
+    "src/features/editor/nodeviews/react.tsx": {
+      "radius_off_scale": 2
     },
     "src/features/editor/page/Cover.tsx": {
       "inline_style": 1
     },
     "src/features/finance/DebtPlanner.tsx": {
       "inline_style": 7,
+      "radius_off_scale": 2,
       "tofixed_finance": 1
     },
     "src/features/finance/DebtRace.tsx": {
@@ -202,6 +235,7 @@
     },
     "src/features/finance/MoneyHQ/Goals.tsx": {
       "inline_style": 1,
+      "radius_off_scale": 1,
       "tofixed_finance": 3
     },
     "src/features/finance/MoneyHQ/MoneyHQ.tsx": {
@@ -209,10 +243,12 @@
     },
     "src/features/finance/MoneyHQ/Overview.tsx": {
       "inline_style": 1,
+      "radius_off_scale": 1,
       "tofixed_finance": 1
     },
     "src/features/finance/MoneyHQ/Recurring.tsx": {
-      "inline_style": 12
+      "inline_style": 12,
+      "radius_off_scale": 1
     },
     "src/features/finance/MoneyHQ/Transactions.tsx": {
       "inline_style": 5,
@@ -228,13 +264,15 @@
       "inline_style": 2
     },
     "src/features/finance/Rules/RulesEditor.tsx": {
-      "inline_style": 2
+      "inline_style": 2,
+      "radius_off_scale": 1
     },
     "src/features/finance/shared/charts.tsx": {
       "inline_style": 1
     },
     "src/features/finance/shared/finance.css": {
-      "keyframes": 1
+      "keyframes": 1,
+      "radius_off_scale": 13
     },
     "src/features/finance/shared/format.ts": {
       "tofixed_finance": 3
@@ -244,6 +282,12 @@
     },
     "src/features/integrations/NetworkLog.tsx": {
       "inline_style": 3
+    },
+    "src/features/integrations/ProvidersPanel.tsx": {
+      "radius_off_scale": 1
+    },
+    "src/features/integrations/integrations.css": {
+      "radius_off_scale": 5
     },
     "src/features/lifeapps/AppTile.tsx": {
       "inline_style": 1
@@ -259,9 +303,21 @@
       "inline_style": 3,
       "usd_literal": 1
     },
+    "src/features/lifeapps/apps/Habits.tsx": {
+      "radius_off_scale": 4
+    },
+    "src/features/lifeapps/apps/LifeOS.tsx": {
+      "radius_off_scale": 3
+    },
+    "src/features/lifeapps/apps/LifeOSReview.tsx": {
+      "radius_off_scale": 1
+    },
     "src/features/lifeapps/apps/Studio.tsx": {
       "inline_style": 4,
       "shadow_literal": 2
+    },
+    "src/features/lifeapps/apps/TaxOrganizer.tsx": {
+      "radius_off_scale": 2
     },
     "src/features/lifeapps/engine/expr.ts": {
       "usd_literal": 1
@@ -292,17 +348,23 @@
       "usd_literal": 1
     },
     "src/features/markets/CandleChart.tsx": {
-      "inline_style": 1
+      "inline_style": 1,
+      "radius_off_scale": 1
     },
     "src/features/markets/MarketsPage.tsx": {
       "inline_style": 1
     },
+    "src/features/markets/markets.css": {
+      "radius_off_scale": 2
+    },
     "src/features/portfolio/HoldingPage.tsx": {
       "inline_style": 1,
+      "radius_off_scale": 1,
       "tofixed_finance": 1
     },
     "src/features/portfolio/Holdings.tsx": {
       "inline_style": 4,
+      "radius_off_scale": 1,
       "tofixed_finance": 1
     },
     "src/features/portfolio/IPS.tsx": {
@@ -310,11 +372,16 @@
     },
     "src/features/portfolio/PortfolioDashboard.tsx": {
       "inline_style": 4,
+      "radius_off_scale": 4,
       "tofixed_finance": 5
     },
     "src/features/portfolio/RebalancePlanner.tsx": {
       "inline_style": 5,
+      "radius_off_scale": 1,
       "tofixed_finance": 2
+    },
+    "src/features/portfolio/portfolio.css": {
+      "radius_off_scale": 1
     },
     "src/features/search/calc.ts": {
       "usd_literal": 1
@@ -323,12 +390,18 @@
       "color_literal": 7,
       "inline_style": 2
     },
+    "src/features/search/palette.css": {
+      "radius_off_scale": 1
+    },
     "src/features/settings/SettingsPage.tsx": {
       "radius_off_scale": 1
     },
     "src/features/settings/sections/Appearance.tsx": {
       "color_literal": 14,
       "inline_style": 5
+    },
+    "src/features/settings/sections/Connections.tsx": {
+      "radius_off_scale": 3
     },
     "src/features/settings/sections/General.tsx": {
       "usd_literal": 1
@@ -341,6 +414,7 @@
       "color_literal": 7,
       "infinite_animation": 1,
       "keyframes": 1,
+      "radius_off_scale": 11,
       "shadow_literal": 9
     },
     "src/features/sheets/CondFormatPopover.tsx": {
@@ -378,7 +452,8 @@
       "shadow_literal": 9
     },
     "src/features/shell/ImportDialog.tsx": {
-      "inline_style": 2
+      "inline_style": 2,
+      "radius_off_scale": 1
     },
     "src/features/shell/OpenExternalPrompt.tsx": {
       "inline_style": 1
@@ -388,6 +463,9 @@
     },
     "src/features/shell/RightPanel.tsx": {
       "inline_style": 1
+    },
+    "src/features/shell/RouteSkeleton.tsx": {
+      "radius_off_scale": 3
     },
     "src/features/shell/Shell.tsx": {
       "inline_style": 1
@@ -407,18 +485,22 @@
     "src/features/shell/shell.css": {
       "color_literal": 2,
       "gradient": 2,
-      "keyframes": 1
+      "keyframes": 1,
+      "radius_off_scale": 1
     },
     "src/features/taxes/Estimator.tsx": {
       "inline_style": 11,
+      "radius_off_scale": 2,
       "tofixed_finance": 1
     },
     "src/features/taxes/QuarterlyPlan.tsx": {
       "inline_style": 1,
+      "radius_off_scale": 1,
       "tofixed_finance": 2
     },
     "src/features/taxes/TaxHub.tsx": {
-      "inline_style": 5
+      "inline_style": 5,
+      "radius_off_scale": 2
     },
     "src/features/taxes/data.ts": {
       "tofixed_finance": 3
@@ -437,11 +519,13 @@
       "inline_style": 5
     },
     "src/features/vault/RecoveryUnlock.tsx": {
-      "inline_style": 1
+      "inline_style": 1,
+      "radius_off_scale": 1
     },
     "src/features/vault/vault.css": {
       "color_literal": 9,
       "infinite_animation": 1,
+      "radius_off_scale": 5,
       "shadow_literal": 1
     },
     "src/lib/format.ts": {

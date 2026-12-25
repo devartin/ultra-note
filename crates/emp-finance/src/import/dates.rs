@@ -1,9 +1,10 @@
 //! Statement date parsing and format detection (§15.2 Dates).
 //!
 //! Formats are tried in order: `YYYY-MM-DD`, `MM/DD/YYYY`, `DD/MM/YYYY`, `DD.MM.YYYY`, `D MMM YYYY`,
-//! `MM/DD'YY` (QIF) and Excel serial numbers. The chosen format is the first under which every value parses
-//! and the dates are monotonic (up to 5% of rows out of order). When both `MM/DD/YYYY` and `DD/MM/YYYY`
-//! fit (every day value ≤ 12) the caller must ask the user once.
+//! `MM/DD'YY` (QIF) and Excel serial numbers. The chosen format is the first under which every value parses. Order only
+//! decides between formats that both read every value: the one that keeps the dates in order (up to 5% of rows out
+//! of it) wins. When `MM/DD/YYYY` and `DD/MM/YYYY` still both fit (every day value ≤ 12) the caller must ask the user
+//! once. Lines that say "Total" or "Balance" where the date stands do not count.
 
 use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -204,6 +205,35 @@ fn monotonic_enough(dates: &[NaiveDate]) -> bool {
     down.min(up) <= allowed
 }
 
+/// Words that stand in the date column of a line that is no transaction (a total, a pending mark).
+fn is_summary(v: &str) -> bool {
+    let first = v
+        .split(|c: char| !c.is_alphabetic())
+        .find(|w| !w.is_empty())
+        .unwrap_or_default()
+        .to_lowercase();
+    matches!(
+        first.as_str(),
+        "total"
+            | "totals"
+            | "subtotal"
+            | "sum"
+            | "summe"
+            | "balance"
+            | "opening"
+            | "closing"
+            | "beginning"
+            | "ending"
+            | "pending"
+            | "saldo"
+            | "endsaldo"
+            | "anfangssaldo"
+            | "gesamt"
+            | "totaal"
+            | "totale"
+    )
+}
+
 /// Detects the date format of a column. Empty values are ignored.
 pub fn detect<'a, I: IntoIterator<Item = &'a str>>(
     values: I,
@@ -212,7 +242,7 @@ pub fn detect<'a, I: IntoIterator<Item = &'a str>>(
     let vals: Vec<&str> = values
         .into_iter()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.is_empty() && !is_summary(v))
         .collect();
     if vals.is_empty() {
         return DateDetection {
@@ -220,13 +250,19 @@ pub fn detect<'a, I: IntoIterator<Item = &'a str>>(
             ambiguous: Vec::new(),
         };
     }
-    let fits: Vec<DateFormat> = candidates
+    let readable: Vec<(DateFormat, bool)> = candidates
         .iter()
-        .copied()
-        .filter(|f| {
+        .filter_map(|f| {
             let parsed: Option<Vec<NaiveDate>> = vals.iter().map(|v| parse_date(v, *f)).collect();
-            parsed.is_some_and(|p| monotonic_enough(&p))
+            parsed.map(|p| (*f, monotonic_enough(&p)))
         })
+        .collect();
+    // A file out of order is still read when only one format can read it.
+    let ordered = readable.iter().any(|(_, in_order)| *in_order);
+    let fits: Vec<DateFormat> = readable
+        .iter()
+        .filter(|(_, in_order)| *in_order || !ordered)
+        .map(|(f, _)| *f)
         .collect();
     let ambiguous = if fits.contains(&DateFormat::Mdy) && fits.contains(&DateFormat::Dmy) {
         // Identical results (day == month everywhere) are not really ambiguous.
@@ -314,6 +350,33 @@ mod tests {
         assert_eq!(
             detect(["46086", "46087"], &DETECTION_ORDER).format,
             Some(DateFormat::ExcelSerial)
+        );
+    }
+
+    #[test]
+    fn a_single_readable_format_always_wins() {
+        // 13 rows with several out of order: only MM/DD reads "11/28".
+        let v = [
+            "11/28/2026",
+            "11/25/2026",
+            "11/27/2026",
+            "11/21/2026",
+            "11/26/2026",
+            "11/19/2026",
+            "11/22/2026",
+            "11/18/2026",
+            "11/20/2026",
+        ];
+        assert_eq!(
+            detect(v, &DETECTION_ORDER),
+            DateDetection {
+                format: Some(DateFormat::Mdy),
+                ambiguous: vec![]
+            }
+        );
+        assert_eq!(
+            detect(["28/11/2026", "Total"], &DETECTION_ORDER).format,
+            Some(DateFormat::Dmy)
         );
     }
 

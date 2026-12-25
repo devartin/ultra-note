@@ -9,18 +9,21 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use emp_sheets::workbook::lists::ListSpec;
+use emp_sheets::workbook::ops::SheetContent;
 use emp_sheets::workbook::sheet::CondFormatRule;
+use emp_sheets::workbook::table::TableInfo;
 use emp_sheets::{
     Axis, CellEdit, CellInfo, ChartData, ClearWhat, CopyResult, ExternalKey, FillMode,
     FunctionInfo, PasteMode, Rect, SheetChartSpec, StylePatch,
 };
 use emp_store::Store;
 use emp_store::repo::sheets::{
-    ChartMove, EditResult, FilterInput, FilterValues, RangeResult, SheetPatch, SortSpec,
-    StyleResult,
+    ChartMove, CutFrom, EditResult, FilterInput, FilterValues, ListValues, RangeResult, SheetPatch,
+    SortSpec, StyleResult,
 };
 use emp_store::repo::workbooks::{
-    EvalResult, FindHit, LintItem, SheetMeta, WorkbookCreated, WorkbookInfo,
+    EvalResult, FindHit, LintItem, SheetMeta, VersionPreview, WorkbookCreated, WorkbookInfo,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -608,6 +611,12 @@ pub struct PasteReq {
     /// A CSV / TSV file to insert at `at` (Import → "CSV into this sheet").
     #[serde(default)]
     grant_id: Option<String>,
+    /// The cells a cut took (same workbook): with mode `all`, pasting moves them and every reference to them follows.
+    #[serde(default)]
+    cut_from: Option<CutFrom>,
+    /// The selected cells: a pasted block repeats to fill them when it fits a whole number of times.
+    #[serde(default)]
+    over: Option<Rect>,
     mode: PasteMode,
     visible: Rect,
 }
@@ -707,13 +716,21 @@ pub fn html_table_to_tsv(html: &str) -> Option<String> {
     (!rows.is_empty()).then(|| rows.join("\n"))
 }
 
-/// `sheet_paste({ sheetId, at, clip?, tsv?, html?, grantId?, mode, visible }) → { changed, dirtyRects }`. The internal
-/// `clip` wins (formulas and styles), then TSV, then the first HTML table (as text), then a CSV / TSV file.
+/// `sheet_paste({ sheetId, at, clip?, tsv?, html?, grantId?, cutFrom?, over?, mode, visible }) → { changed, dirtyRects,
+/// pasted? }`. The internal `clip` wins (formulas and styles), then TSV, then the first HTML table (as text), then a CSV / TSV file.
+/// With `cutFrom` and mode `all` the cut cells move, in one undo step.
 #[tauri::command]
 pub async fn sheet_paste(app: AppHandle, req: PasteReq) -> ApiResult<EditResult> {
     validate::id("sheetId", &req.sheet_id)?;
     cell("at", req.at.row, req.at.col)?;
     rect("visible", &req.visible)?;
+    if let Some(over) = &req.over {
+        rect("over", over)?;
+    }
+    if let Some(cut) = &req.cut_from {
+        validate::id("cutFrom.sheetId", &cut.sheet_id)?;
+        rect("cutFrom.rect", &cut.rect)?;
+    }
     for (f, v) in [("clip", &req.clip), ("tsv", &req.tsv), ("html", &req.html)] {
         if v.as_ref().is_some_and(|s| s.len() > MAX_CLIP) {
             return Err(ApiError::invalid(f, "clipboard content is too large"));
@@ -755,6 +772,8 @@ pub async fn sheet_paste(app: AppHandle, req: PasteReq) -> ApiResult<EditResult>
                 tsv,
                 req.mode,
                 req.visible,
+                req.cut_from,
+                req.over,
             )
         })
     })
@@ -792,9 +811,12 @@ pub struct SortReq {
     rect: Rect,
     keys: Vec<SortSpec>,
     has_header: bool,
+    /// Sort exactly the selected columns, without the rest of their table.
+    #[serde(default)]
+    only: bool,
 }
 
-/// `sheet_sort({ sheetId, rect, keys, hasHeader }) → { changed }`.
+/// `sheet_sort({ sheetId, rect, keys, hasHeader, only? }) → { changed, sorted? }`: whole rows of the table move.
 #[tauri::command]
 pub async fn sheet_sort(app: AppHandle, req: SortReq) -> ApiResult<EditResult> {
     validate::id("sheetId", &req.sheet_id)?;
@@ -808,7 +830,7 @@ pub async fn sheet_sort(app: AppHandle, req: SortReq) -> ApiResult<EditResult> {
     }
     blocking(move || {
         let store = session(&app)?;
-        guarded(|| store.sheet_sort(&req.sheet_id, req.rect, req.keys, req.has_header))
+        guarded(|| store.sheet_sort(&req.sheet_id, req.rect, req.keys, req.has_header, req.only))
     })
     .await
 }
@@ -890,6 +912,8 @@ pub struct AddReq {
     name: Option<String>,
     #[serde(default)]
     after_id: Option<String>,
+    #[serde(default)]
+    content: Option<SheetContent>,
 }
 
 /// Validates a sheet name (Excel rules: ≤ 31 characters, none of `[]:*?/\`).
@@ -906,7 +930,8 @@ pub fn sheet_name(field: &str, s: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// `sheet_add({ workbookId, name?, afterId? }) → SheetMeta`.
+/// `sheet_add({ workbookId, name?, afterId?, content? }) → SheetMeta`. With `content` the sheet comes filled, in one
+/// undo step, and a name that is taken gets a number.
 #[tauri::command]
 pub async fn sheet_add(app: AppHandle, req: AddReq) -> ApiResult<SheetMeta> {
     validate::id("workbookId", &req.workbook_id)?;
@@ -914,6 +939,13 @@ pub async fn sheet_add(app: AppHandle, req: AddReq) -> ApiResult<SheetMeta> {
         sheet_name("name", n)?;
     }
     validate::opt_id("afterId", req.after_id.as_deref())?;
+    if let Some(c) = &req.content {
+        validate::list_len("content.cells", c.cells.len(), 20_000)?;
+        validate::list_len("content.colWidths", c.col_widths.len(), 500)?;
+        c.cells
+            .iter()
+            .try_for_each(|x| validate::formula("content.cells", &x.input))?;
+    }
     blocking(move || {
         let store = session(&app)?;
         guarded(|| {
@@ -921,6 +953,7 @@ pub async fn sheet_add(app: AppHandle, req: AddReq) -> ApiResult<SheetMeta> {
                 &req.workbook_id,
                 req.name.as_deref(),
                 req.after_id.as_deref(),
+                req.content,
             )
         })
     })
@@ -1064,6 +1097,115 @@ pub async fn sheet_cond_format_set(app: AppHandle, mut req: CondFormatReq) -> Ap
     blocking(move || {
         let store = session(&app)?;
         guarded(|| store.sheet_cond_format_set(&req.sheet_id, req.rules))
+    })
+    .await
+}
+
+/// `sheet_list_set.list`: the choices, written down or in a range of cells.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListInput {
+    #[serde(default)]
+    values: Option<Vec<String>>,
+    #[serde(default)]
+    range: Option<String>,
+    strict: bool,
+}
+
+/// `sheet_list_set` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListSetReq {
+    sheet_id: String,
+    rects: Vec<Rect>,
+    list: Option<ListInput>,
+}
+
+/// `sheet_list_set({ sheetId, rects, list: { values? | range?, strict } | null }) → void`: a dropdown list on cells.
+#[tauri::command]
+pub async fn sheet_list_set(app: AppHandle, req: ListSetReq) -> ApiResult<()> {
+    validate::id("sheetId", &req.sheet_id)?;
+    validate::list_len("rects", req.rects.len(), 64)?;
+    for r in &req.rects {
+        rect("rects", r)?;
+    }
+    if let Some(l) = &req.list {
+        if let Some(v) = &l.values {
+            validate::list_len("list.values", v.len(), 5_000)?;
+            v.iter()
+                .try_for_each(|x| validate::formula("list.values", x))?;
+        }
+        if let Some(r) = &l.range {
+            validate::formula("list.range", r)?;
+        }
+    }
+    let list = req.list.map(|l| ListSpec {
+        rect: Rect::default(),
+        values: l.values,
+        range: l.range,
+        strict: l.strict,
+    });
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_list_set(&req.sheet_id, &req.rects, list.as_ref()))
+    })
+    .await
+}
+
+/// `sheet_list_values` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListValuesReq {
+    sheet_id: String,
+    row: u32,
+    col: u32,
+}
+
+/// `sheet_list_values({ sheetId, row, col }) → { values, strict } | null`: the choices a cell offers.
+#[tauri::command]
+pub async fn sheet_list_values(
+    app: AppHandle,
+    req: ListValuesReq,
+) -> ApiResult<Option<ListValues>> {
+    validate::id("sheetId", &req.sheet_id)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_list_values(&req.sheet_id, req.row, req.col))
+    })
+    .await
+}
+
+/// `sheet_table_at({ sheetId, rect }) → { body, room, columns }`: the table around a selection.
+#[tauri::command]
+pub async fn sheet_table_at(app: AppHandle, req: SheetRectReq) -> ApiResult<TableInfo> {
+    validate::id("sheetId", &req.sheet_id)?;
+    rect("rect", &req.rect)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_table_at(&req.sheet_id, req.rect))
+    })
+    .await
+}
+
+/// `sheet_version_preview` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionPreviewReq {
+    id: String,
+    #[serde(default)]
+    sheet: usize,
+}
+
+/// `sheet_version_preview({ id, sheet? }) → { sheets, sheet, cells, styles, rows, cols }`: one sheet of a version.
+#[tauri::command]
+pub async fn sheet_version_preview(
+    app: AppHandle,
+    req: VersionPreviewReq,
+) -> ApiResult<VersionPreview> {
+    validate::id("id", &req.id)?;
+    blocking(move || {
+        let store = session(&app)?;
+        guarded(|| store.sheet_version_preview(&req.id, req.sheet))
     })
     .await
 }

@@ -4,16 +4,18 @@
  * collapse, Enter opens, ⇧Enter opens in the side peek, F2 renames, Delete moves to Trash (with an Undo toast). Drag
  * to reorder or nest (useTreeDrag), double-click to rename inline, right-click for the page menu.
  *
- * The rows come from `selectSectionRows`: the section's top-level pages, then their children whatever their kind.
- * An installed app's hub is one leaf row that opens the app; its generated pages never list.
+ * The rows are handed in: a section's (sectionView.ts: its top-level pages, then their children whatever their kind),
+ * or the pages open under a favourite. An installed app's hub is one leaf row that opens the app; its generated pages
+ * never list. The current row is cut through to the page (shell.css), with a block of its area's ink.
  */
 import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, Ellipsis, Plus } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { navigate, routePageId, useRoute, type AppRoute } from "@/app/router";
+import { areaOfApp } from "@/app/area";
+import { navigate, type AppRoute } from "@/app/router";
 import { preloadRoute } from "@/app/routes";
 import type { Id, PageMeta } from "@/backend/types";
-import { isProject, MAX_INDENT_LEVELS, selectSectionRows, useTree, type AppIndex, type SidebarSection, type TreeRow } from "@/stores/tree";
+import { isProject, MAX_INDENT_LEVELS, useTree, type SidebarSection, type TreeRow } from "@/stores/tree";
 import { useUi } from "@/stores/ui";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/ui/ContextMenu";
 import { Menu, MenuContent, MenuTrigger } from "@/ui/Menu";
@@ -23,11 +25,14 @@ import { watchListMargin } from "./listMargin";
 import { useRootAttr } from "@/ui/motion/useReducedEffects";
 import { PageIcon } from "../PageIcon";
 import { PageContextItems, PageMenuItems, pageActions, routeForPage, type PageAction } from "../PageMenu";
+import { FilledGlyph } from "./FilledGlyph";
 import { hubActions } from "./hubActions";
 import { lifeAppIdentity } from "./lifeAppIdentity";
 import { type DragState, type useTreeDrag } from "./useTreeDrag";
 
-const INDENT = 12;
+const INDENT = 14;
+/** Where a row's glyph starts (shell.css .emp-sb-row padding). */
+const PAD = 8;
 
 const heightOnlyRect: typeof observeElementRect<HTMLElement> = (instance, cb) => {
   let h = -1;
@@ -44,14 +49,18 @@ export function routeForRow(row: Pick<TreeRow, "meta" | "hub">): AppRoute {
 }
 
 function rowActions(row: TreeRow, onRename: () => void): PageAction[] {
-  return row.hub ? hubActions(row.meta, row.hub) : pageActions(row.meta, { onRename });
+  return row.hub ? hubActions(row.meta, row.hub) : pageActions(row.meta, { onRename, trashKey: true });
 }
 
 export interface PageTreeProps {
   section: SidebarSection;
   /** Accessible name of the tree (the section title). */
   label: string;
-  apps: AppIndex;
+  rows: TreeRow[];
+  /** The open page (an app's hub page while the app is open), when its row is highlighted here. */
+  currentId: Id | null;
+  /** What an app needs from you, by app id ("2 late"). */
+  values?: Readonly<Record<string, string>>;
   scrollEl: () => HTMLElement | null;
   drag: ReturnType<typeof useTreeDrag>;
   /** Rename request from outside (e.g. after creating a page). */
@@ -59,12 +68,9 @@ export interface PageTreeProps {
   onRenameDone?: () => void;
 }
 
-export function PageTree({ section, label, apps, scrollEl, renameId, onRenameDone, drag }: PageTreeProps) {
-  const rows = useTree((s) => selectSectionRows(s, section, apps));
+export function PageTree({ section, label, rows, currentId, values, scrollEl, renameId, onRenameDone, drag }: PageTreeProps) {
   const density = useRootAttr("data-density");
   const rowH = density === "compact" ? 24 : 28;
-  const route = useRoute();
-  const currentId = route.t === "app" ? ([...apps.hubs].find(([, h]) => h.instanceId === route.instanceId)?.[0] ?? null) : routePageId(route);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
   const attachList = useCallback((el: HTMLDivElement | null) => {
@@ -159,12 +165,18 @@ export function PageTree({ section, label, apps, scrollEl, renameId, onRenameDon
       case "Delete":
       case "Backspace":
         // An app is removed from its own settings, never by a stray key in the sidebar.
-        if (row.hub) break;
-        if (e.key === "Backspace" && !(e.metaKey || e.ctrlKey)) break;
+        if (row.hub || !isTrashKey(e)) break;
         e.preventDefault();
-        if (rows[i + 1] ?? rows[i - 1]) setFocusId((rows[i + 1] ?? rows[i - 1]).id);
+        // The neighbour takes the focus before the row leaves, so the arrow keys go on working.
+        if (rows[i + 1] ?? rows[i - 1]) focusRow((rows[i + 1] ?? rows[i - 1]).id);
+        else (e.currentTarget.closest("[data-section-id]")?.querySelector<HTMLElement>(".emp-sb-head-toggle") ?? null)?.focus();
         void tree.trash([row.id]);
         if (currentId === row.id) navigate(row.meta.parentId ? { t: "page", id: row.meta.parentId } : { t: "home" }, { replace: true });
+        break;
+      case "F10":
+        if (!e.shiftKey) break;
+        e.preventDefault();
+        openRowMenu(e.target as HTMLElement);
         break;
       default:
         break;
@@ -211,6 +223,7 @@ export function PageTree({ section, label, apps, scrollEl, renameId, onRenameDon
                   drop={dragState?.target?.id === row.id && dragState.target.zone === "inside"}
                   ctxOpen={ctxId === row.id}
                   fresh={fresh.has(row.id)}
+                  value={row.hub ? values?.[row.hub.appId] : undefined}
                   onFocusRow={setFocusId}
                   onRename={() => setRenaming(row.id)}
                   onRenameEnd={() => {
@@ -273,8 +286,8 @@ function DropLine({ drag, rows, rowH, indexOf, offset }: { drag: DragState; rows
     at = j - 1;
   }
   const top = t.zone === "before" ? offset(i) - 1 : offset(at) + rowH - 1;
-  const left = 8 + Math.min(t.depth, MAX_INDENT_LEVELS) * INDENT + 14;
-  return <div className="emp-drop-line" style={{ top, left, right: 4 }} aria-hidden />;
+  const left = PAD + Math.min(t.depth, MAX_INDENT_LEVELS) * INDENT + 6;
+  return <div className="emp-drop-line" style={{ top, left, right: 12 }} aria-hidden />;
 }
 
 interface TreeItemProps {
@@ -288,18 +301,20 @@ interface TreeItemProps {
   ctxOpen: boolean;
   /** Newly inserted: plays the row insert once. */
   fresh: boolean;
+  /** What the app needs from you, in a few words. */
+  value?: string;
   onFocusRow: (id: Id) => void;
   onRename: () => void;
   onRenameEnd: () => void;
   onPointerDown: (id: Id, e: ReactPointerEvent) => void;
 }
 
-const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dragging, drop, ctxOpen, fresh, onFocusRow, onRename, onRenameEnd, onPointerDown }: TreeItemProps) {
+const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dragging, drop, ctxOpen, fresh, value, onFocusRow, onRename, onRenameEnd, onPointerDown }: TreeItemProps) {
   const { meta, depth, hasChildren, expanded, hub } = row;
   const [menuOpen, setMenuOpen] = useState(false);
   // The row's dropdown mounts on first hover/focus (see LazyMenu).
   const [armed, setArmed] = useState(false);
-  const pad = 8 + Math.min(depth, MAX_INDENT_LEVELS) * INDENT;
+  const pad = PAD + Math.min(depth, MAX_INDENT_LEVELS) * INDENT;
   const app = hub ? lifeAppIdentity(hub.appId) : null;
   const title = app ? app.name : meta.title || "Untitled";
   const AppGlyph = app?.icon;
@@ -315,12 +330,6 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
     }
   };
 
-  const addChild = async (e: MouseEvent) => {
-    e.stopPropagation();
-    const child = await useTree.getState().createPage({ parentId: meta.id });
-    navigate({ t: "page", id: child.id });
-  };
-
   const actions = () => rowActions(row, onRename);
   const canAddInside = !hub && (meta.kind === "doc" || meta.kind === "dashboard");
 
@@ -332,11 +341,13 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
       aria-selected={selected}
       aria-current={selected ? "page" : undefined}
       aria-label={title}
+      aria-describedby={value ? `sb-need-${meta.id}` : undefined}
       tabIndex={tabbable ? 0 : -1}
       data-tree-row=""
       data-id={meta.id}
       data-depth={depth}
       data-app={hub ? hub.appId : undefined}
+      data-area={hub ? (areaOfApp(hub.appId) ?? "writing") : "writing"}
       data-project={isProject(meta) ? "" : undefined}
       data-dragging={dragging ? "" : undefined}
       data-drop={drop ? "inside" : undefined}
@@ -362,42 +373,94 @@ const TreeItem = memo(function TreeItem({ row, selected, tabbable, renaming, dra
       }}
     >
       <span className="emp-sb-glyph">
-        <span className={"ico" + (hasChildren ? " swap-on-hover" : "")}>{AppGlyph ? <AppGlyph aria-hidden /> : <PageIcon icon={meta.icon} kind={meta.kind} project={isProject(meta)} size={18} />}</span>
+        <span className={"ico" + (hasChildren ? " swap-on-hover" : "")}>{AppGlyph ? selected ? <FilledGlyph icon={AppGlyph} /> : <AppGlyph aria-hidden /> : <PageIcon page={meta} size={18} />}</span>
         {hasChildren ? (
-          <button
-            type="button"
-            tabIndex={-1}
-            className="emp-sb-chevron"
-            data-open={expanded ? "" : undefined}
-            data-no-drag=""
-            aria-label={expanded ? "Collapse" : "Expand"}
-            onClick={(e) => {
-              e.stopPropagation();
-              useTree.getState().toggle(meta.id);
-            }}
-          >
-            <ChevronRight aria-hidden />
-          </button>
+          <RowChevron id={meta.id} expanded={expanded} />
         ) : null}
       </span>
       {renaming ? <RenameInput meta={meta} onDone={onRenameEnd} /> : <span className="label">{title}</span>}
+      {value ? <RowValue id={`sb-need-${meta.id}`} text={value} /> : null}
       {!renaming ? (
         <span className="trail hover-only" data-no-drag="">
           <LazyMenu armed={armed} open={menuOpen} onOpenChange={setMenuOpen} label={`Actions for ${title}`} align="start">
             <PageMenuItems actions={actions()} />
           </LazyMenu>
           {canAddInside ? (
-            <Tooltip content="Add a page inside">
-              <button type="button" tabIndex={-1} className="emp-sb-mini" aria-label={`Add a page inside ${title}`} onClick={(e) => void addChild(e)}>
-                <Plus aria-hidden />
-              </button>
-            </Tooltip>
+            <AddInside title={title} onAdd={() => void addPageInside(meta.id)} />
           ) : null}
         </span>
       ) : null}
     </div>
   );
 });
+
+/** What an app needs from you ("2 late"): quiet, at the right end of its row; it gives way to the row's actions. */
+export function RowValue({ id, text }: { id: string; text: string }) {
+  return (
+    <span id={id} className="emp-sb-value">
+      {text}
+    </span>
+  );
+}
+
+/** Opens and closes the pages inside a row's page; takes the glyph's place on hover and focus. */
+export function RowChevron({ id, expanded, onToggle }: { id: Id; expanded: boolean; /** Opens this row only (a favourite its own section lists too). */ onToggle?: () => void }) {
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      className="emp-sb-chevron"
+      data-open={expanded ? "" : undefined}
+      data-no-drag=""
+      aria-label={expanded ? "Collapse" : "Expand"}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (onToggle) onToggle();
+        else useTree.getState().toggle(id);
+      }}
+    >
+      <ChevronRight aria-hidden />
+    </button>
+  );
+}
+
+/** Shift+F10 opens a row's menu (a Mac has no menu key): the right-click event at the row's own corner. */
+export function openRowMenu(from: HTMLElement) {
+  const row = from.closest<HTMLElement>(".emp-sb-row") ?? from;
+  const box = row.getBoundingClientRect();
+  row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: box.left + 24, clientY: box.bottom - 4 }));
+}
+
+export async function addPageInside(parentId: Id): Promise<void> {
+  const child = await useTree.getState().createPage({ parentId });
+  navigate({ t: "page", id: child.id });
+}
+
+export function AddInside({ title, onAdd }: { title: string; onAdd: () => void }) {
+  return (
+    <Tooltip content="Add a page inside">
+      <button
+        type="button"
+        tabIndex={-1}
+        className="emp-sb-mini"
+        aria-label={`Add a page inside ${title}`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onAdd();
+        }}
+      >
+        <Plus aria-hidden />
+      </button>
+    </Tooltip>
+  );
+}
+
+/** Delete, or ⌘⌫ (a Mac keyboard's delete key is Backspace): the row's page goes to Trash. */
+export function isTrashKey(e: { key: string; metaKey: boolean; ctrlKey: boolean }): boolean {
+  return e.key === "Delete" || (e.key === "Backspace" && (e.metaKey || e.ctrlKey));
+}
 
 /**
  * Whether a row's event happened on the row itself. React passes events from portaled children up through the
@@ -412,9 +475,9 @@ export function withinRow(e: { currentTarget: EventTarget; target: EventTarget }
  * A row's "…" dropdown. The Radix menu root (and its document keydown listener) only mounts once the row has been
  * hovered or focused; before that the trigger is a plain button that looks identical.
  */
-export function LazyMenu({ armed, open, onOpenChange, label, align, children }: { armed: boolean; open: boolean; onOpenChange: (o: boolean) => void; label: string; align?: "start" | "end"; children: ReactNode }) {
+export function LazyMenu({ armed, open, onOpenChange, label, align, width = 264, focusable, children }: { armed: boolean; open: boolean; onOpenChange: (o: boolean) => void; label: string; align?: "start" | "end"; width?: number; /** In the Tab order (a row's button is not: the row itself is). */ focusable?: boolean; children: ReactNode }) {
   const button = (
-    <button type="button" tabIndex={-1} className="emp-sb-mini" aria-label={label} onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+    <button type="button" tabIndex={focusable ? undefined : -1} className="emp-sb-mini" aria-label={label} onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
       <Ellipsis aria-hidden />
     </button>
   );
@@ -423,7 +486,7 @@ export function LazyMenu({ armed, open, onOpenChange, label, align, children }: 
     <Menu open={open} onOpenChange={onOpenChange}>
       <MenuTrigger asChild>{button}</MenuTrigger>
       {open ? (
-        <MenuContent align={align} width={264}>
+        <MenuContent align={align} width={width}>
           {children}
         </MenuContent>
       ) : null}
@@ -431,7 +494,7 @@ export function LazyMenu({ armed, open, onOpenChange, label, align, children }: 
   );
 }
 
-function RenameInput({ meta, onDone }: { meta: PageMeta; onDone: () => void }) {
+export function RenameInput({ meta, onDone }: { meta: PageMeta; onDone: () => void }) {
   const [value, setValue] = useState(meta.title);
   const ref = useRef<HTMLInputElement>(null);
   const done = useRef(false);

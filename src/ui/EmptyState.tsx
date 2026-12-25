@@ -9,16 +9,16 @@ export interface EmptyStateProps {
   actions?: ReactNode;
   /** Life-app contexts: "Set it up for me" (primary) + "Start blank" (ghost). */
   lifeApp?: { onSetup: () => void; onBlank: () => void };
-  /** @deprecated the canvas-halo hero is retired; renders the plain empty state. */
+  /** @deprecated renders the plain empty state. */
   hero?: boolean;
-  /** @deprecated the slab illustration is retired (the full Slab lives only in the app icon and on the lock screen). */
+  /** @deprecated no illustrations; ignored. */
   art?: "slab" | "icon";
   className?: string;
 }
 
 /**
- * Empty state (docs/DESIGN.md §5.9): max-width 360. A 24px line glyph in tertiary ink (optional), a 14/600 title, one
- * sentence of 13/18 secondary body, and at most one key. Present at frame 1: nothing settles or rises in.
+ * Empty state: an invitation. An optional quiet 22px outline icon, what goes here in one line (15/20, 600), one sentence of
+ * body, and the one key that starts it. Present at frame 1: nothing settles or rises in.
  */
 export function EmptyState({ icon, title, body, actions, lifeApp, className }: EmptyStateProps) {
   return (

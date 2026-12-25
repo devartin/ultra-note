@@ -54,7 +54,7 @@ export default async function run({ shots }) {
     await u.fill('Password', PASSWORD);
     await s.keys(ENTER);
     await waitHome(s, 20000);
-    await u.waitText('Getting started', 15000).catch(() => failures.push('Home did not continue first run (no Getting started)'));
+    await u.waitText('First steps', 15000).catch(() => failures.push('Home did not continue first run (no First steps)'));
     const state = await waitForApps(s, u).catch((e) => e.message);
     check(state === 'ready', `the picked apps finished building after the restart (${state})`);
     await u.shot('02-home-resumed');

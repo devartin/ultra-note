@@ -19,8 +19,8 @@ chrono.workspace = true
 rustc-hash = "2"
 smallvec = { version = "1", features = ["serde"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
-calamine = { version = "0.38", optional = true }
-cfb = { version = "0.14", optional = true }
+calamine = { version = "0.40", optional = true }
+cfb = { version = "0.17", optional = true }
 rust_xlsxwriter = { version = "0.104", optional = true }
 csv = { version = "1", optional = true }
 csv-core = { version = "0.1", optional = true }

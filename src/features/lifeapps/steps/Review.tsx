@@ -1,13 +1,18 @@
-/** review (§6.5 "Review & create"): every answer in one place with a jump-back link, plus sample data. */
-import { PencilLine } from "lucide-react";
+/**
+ * The summary of a setup (§6.5): every answer on a line that opens its question; then, folded, the questions that were not
+ * asked with what they are set to, and what gets made; then sample data. Changing a setup shows what will change instead.
+ */
+import { ChevronRight, TriangleAlert } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import type { LifeAppManifest, Step } from "@/backend/types";
+import { Caret, Collapse } from "@/ui/Disclosure";
 import { formatCurrency } from "@/lib/format";
 import { Switch } from "@/ui/Switch";
 import { describeRRule } from "../engine/recurrence";
 import { SAMPLE_APPS } from "../identity";
 import { humanize, humanValue } from "./fields";
 import { ritualNames } from "./Recurrence";
-import { formatTime } from "./RecurrencePicker";
+import { formatTime, isOff } from "./RecurrencePicker";
 import { choiceKey, isObj, orderFields } from "./types";
 
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri"];
@@ -89,7 +94,7 @@ export function summarize(step: Step, value: unknown, currency: string, names?: 
       const rituals = Object.entries(value).filter((e): e is [string, { rrule: string; time?: string }] => isObj(e[1]) && typeof e[1].rrule === "string");
       if (!rituals.length) return "Custom";
       // The time as the Clock setting shows it, the same as on the step itself ("8:30 AM" or "08:30").
-      const when = (r: { rrule: string; time?: string }) => `${describeRRule(r.rrule)}${r.time ? ` · ${keep(formatTime(r.time))}` : ""}`;
+      const when = (r: { rrule: string; time?: string }) => isOff(r) ? "Off" : `${describeRRule(r.rrule)}${r.time ? ` · ${keep(formatTime(r.time))}` : ""}`;
       if (rituals.length === 1) return when(rituals[0][1]);
       const order = [...(names?.keys() ?? [])];
       const rank = (k: string) => (order.includes(k) ? order.indexOf(k) : order.length);
@@ -122,30 +127,108 @@ export function summarize(step: Step, value: unknown, currency: string, names?: 
   }
 }
 
-export function Review({ manifest, steps, answers, currency, sample, onSample, onJump }: { manifest: LifeAppManifest; steps: Step[]; answers: Record<string, unknown>; currency: string; sample: boolean; onSample: (v: boolean) => void; onJump: (stepId: string) => void }) {
+/** What each question is about, in a word or two (its own title is a question, which reads badly above an answer). */
+const SHORT: Record<string, string> = {
+  "life-os.areas": "Areas", "life-os.rituals": "Reminders",
+  "habits.pick": "Habits", "habits.identity": "Your reason", "habits.grace": "Streaks", "habits.review": "Weekly reflection",
+  "money-hq.currency": "Currency", "money-hq.household": "Shared with", "money-hq.income": "Income", "money-hq.method": "Method", "money-hq.bills": "Bills", "money-hq.accounts": "Accounts",
+  "money-hq.debt": "Paying down debt", "money-hq.emergency": "Emergency fund", "money-hq.goals": "Goals", "money-hq.data": "Transactions", "money-hq.privacy": "Privacy", "money-hq.rituals": "Reminders",
+  "portfolio.experience": "Experience", "portfolio.accounts": "Accounts", "portfolio.depth": "History", "portfolio.basis": "Cost basis", "portfolio.risk": "Risk", "portfolio.targets": "Target mix",
+  "portfolio.rebalance": "Rebalancing", "portfolio.contrib": "Contributions", "portfolio.market": "Prices", "portfolio.watchlist": "Watchlist", "portfolio.benchmark": "Compare with",
+  "tax-organizer.jurisdiction": "Where and when", "tax-organizer.household": "Filing status", "tax-organizer.income": "Income", "tax-organizer.events": "This year", "tax-organizer.deductions": "Deductions",
+  "tax-organizer.payments": "Paid so far", "tax-organizer.preparer": "Prepared by", "tax-organizer.reminders": "Reminders",
+  "spreadsheet-studio.intent": "First spreadsheet", "spreadsheet-studio.structure": "Sheets",
+};
+
+/** Reminders as a number ("4 reminders"): their days and times are on the question itself. */
+function inShort(step: Step, value: unknown, currency: string, names?: ReadonlyMap<string, string>): string {
+  if (step.kind === "recurrence" && isObj(value)) {
+    const on = Object.entries(value).filter(([k, v]) => (names?.has(k) ?? true) && isObj(v) && typeof v.rrule === "string" && !isOff(v)).length;
+    const all = Object.values(value).filter((v) => isObj(v) && typeof v.rrule === "string").length;
+    if (all) return on ? `${on} ${on === 1 ? "reminder" : "reminders"}` : "None";
+  }
+  return summarize(step, value, currency, names);
+}
+
+export interface ReviewProps {
+  manifest: LifeAppManifest;
+  tuneup?: boolean;
+  /** Something to know before applying. */
+  note?: string | null;
+  steps: Step[];
+  /** Questions that were not asked: each has a default, and can be answered from here. */
+  extra: Step[];
+  answers: Record<string, unknown>;
+  currency: string;
+  sample: boolean;
+  onSample: (v: boolean) => void;
+  onJump: (stepId: string) => void;
+  /** How many things get made, and the list of them. */
+  made: number | null;
+  preview: ReactNode;
+  warnings: string[];
+  /** Changing a setup: what will change, and how many lines that is. */
+  changes: ReactNode;
+  changed: number;
+}
+
+function Fold({ title, count, children, start = false }: { title: string; count?: number | null; children: ReactNode; start?: boolean }) {
+  const [open, setOpen] = useState(start);
+  return (
+    <section>
+      <button type="button" className="lo-fold" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Caret open={open} /> {title} {count ? <span className="lo-lane-n tabular">{count}</span> : null}
+      </button>
+      <Collapse open={open}>{open ? children : null}</Collapse>
+    </section>
+  );
+}
+
+export function Review({ manifest, tuneup, note, steps, extra, answers, currency, sample, onSample, onJump, made, preview, warnings, changes, changed }: ReviewProps) {
+  const row = (s: Step) => (
+    <li key={s.id}>
+      <button type="button" className="la-answer" onClick={() => onJump(s.id)} aria-label={`Change: ${s.title}`}>
+        <span className="la-answer-q">{SHORT[`${manifest.id}.${s.id}`] ?? s.title}</span>
+        <span className="la-answer-a">{inShort(s, answers[s.id], currency, s.kind === "recurrence" ? ritualNames(manifest, s.id) : undefined)}</span>
+        <ChevronRight size={14} aria-hidden />
+      </button>
+    </li>
+  );
   return (
     <div className="flex flex-col gap-4">
-      <dl className="la-review panel" data-flat="">
-        {steps
-          .filter((s) => s.kind !== "review")
-          .map((s) => (
-            <div key={s.id} className="la-review-row">
-              <dt>{s.title}</dt>
-              <dd>
-                {/* Wraps rather than cutting off (working hours and ritual times are longer than a word). */}
-                <span className="min-w-0 whitespace-pre-line break-words">{summarize(s, answers[s.id], currency, s.kind === "recurrence" ? ritualNames(manifest, s.id) : undefined)}</span>
-                <button type="button" className="la-review-edit" onClick={() => onJump(s.id)} aria-label={`Change “${s.title}”`}>
-                  <PencilLine size={13} aria-hidden />
-                </button>
-              </dd>
-            </div>
+      <ul className="la-answers">{steps.filter((s) => s.kind !== "review").map(row)}</ul>
+      {note ? <p className="text-body-sm text-warning-text">{note}</p> : null}
+      {extra.length ? (
+        <Fold title={extra.length === 1 ? "1 more choice" : `${extra.length} more choices`}>
+          <ul className="la-answers">{extra.map(row)}</ul>
+        </Fold>
+      ) : null}
+      {tuneup ? (
+        changed ? (
+          <section>
+            <h3 className="la-changes-head">
+              What will change <span className="lo-lane-n tabular">{changed}</span>
+            </h3>
+            {changes}
+          </section>
+        ) : null
+      ) : preview ? (
+        <Fold title="What gets made" count={made}>
+          <div className="la-made">{preview}</div>
+        </Fold>
+      ) : null}
+      {/* Only apps that have sample rows offer them (Spreadsheet Studio has none), and only when the app is made: a
+          tune-up adds none (the app menu does). */}
+      {SAMPLE_APPS.has(manifest.id) && !tuneup ? <Switch checked={sample} onCheckedChange={onSample} label="Start with sample data" description="Example rows to look around with. You can remove them in one click." /> : null}
+      {warnings.length && !tuneup ? (
+        <ul className="flex flex-col gap-1.5">
+          {warnings.map((w) => (
+            <li key={w} className="flex items-start gap-2 text-caption text-secondary">
+              <TriangleAlert size={13} className="mt-px flex-none text-warning-text" aria-hidden />
+              {w}
+            </li>
           ))}
-      </dl>
-      {/* Only apps that have sample rows offer them (Spreadsheet Studio has none). */}
-      {SAMPLE_APPS.has(manifest.id) ? (
-        <div className="la-card-row panel" data-flat="">
-          <Switch labelFirst checked={sample} onCheckedChange={onSample} label="Include sample data" description={`Explore ${manifest.title} with realistic example rows, clearly tagged. Remove them in one click later.`} />
-        </div>
+        </ul>
       ) : null}
     </div>
   );

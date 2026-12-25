@@ -7,6 +7,10 @@
 //!    underweight in the same account).
 //! 3. Only if `allow_taxable_sells`: sell taxable lots, losses first and then the highest basis.
 //! 4. Every trade respects `min_trade`, and whole-share rounding unless `fractional`.
+//!
+//! An account buys what it already holds for a class, else what another account holds for it. Two kinds of account
+//! cannot do that: one with a fixed menu ([`RebalanceOptions::fixed_menu`], a workplace plan) buys only what it
+//! holds, and a retirement account does not start buying crypto.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -64,6 +68,10 @@ pub struct RebalanceOptions {
     /// the targets apply to, as the allocation counts it, but never invested by the plan.
     #[serde(default)]
     pub held_cash: Decimal,
+    /// Accounts that can only buy what they already hold (a 401(k)'s fund menu, a crypto exchange), with what to
+    /// call them in a note ("401(k)").
+    #[serde(default)]
+    pub fixed_menu: BTreeMap<String, String>,
 }
 
 /// Trade side.
@@ -185,9 +193,6 @@ impl State<'_> {
                 .map(|p| p.price)
                 .or_else(|| self.opts.proxy_prices.get(sym).copied())
         };
-        if let Some(sym) = self.opts.class_proxies.get(class) {
-            return price_of(sym).map(|p| (sym.clone(), p));
-        }
         let best = |pred: &dyn Fn(&RebalancePosition) -> bool| {
             self.pos
                 .iter()
@@ -195,7 +200,49 @@ impl State<'_> {
                 .max_by(|a, b| (a.qty * a.price).cmp(&(b.qty * b.price)))
                 .map(|p| (p.symbol.clone(), p.price))
         };
-        best(&|p| p.account_id == account).or_else(|| best(&|_| true))
+        let own = || best(&|p| p.account_id == account);
+        if self.opts.fixed_menu.contains_key(account)
+            || (is_crypto(class) && self.advantaged(account))
+        {
+            return own();
+        }
+        if let Some(sym) = self.opts.class_proxies.get(class) {
+            return price_of(sym).map(|p| (sym.clone(), p));
+        }
+        own().or_else(|| best(&|_| true))
+    }
+
+    fn advantaged(&self, account: &str) -> bool {
+        self.treatment
+            .get(account)
+            .copied()
+            .unwrap_or_default()
+            .is_advantaged()
+    }
+
+    /// Notes that `account` has nothing to buy for `class`. A cash target is met by leaving the money as cash:
+    /// nothing to buy, nothing to say.
+    fn note_missing(&mut self, account: &str, class: &str) {
+        if class.eq_ignore_ascii_case("cash") {
+            return;
+        }
+        let note = if let Some(label) = self.opts.fixed_menu.get(account) {
+            format!(
+                "Your {label} has no fund for {class}, so that part is left for your other accounts"
+            )
+        } else if is_crypto(class)
+            && self.advantaged(account)
+            && self.pos.iter().any(|p| p.asset_class == class)
+        {
+            format!(
+                "Retirement accounts can’t buy {class} directly, so that part is left for your other accounts"
+            )
+        } else {
+            format!("Nothing held in {class} yet: use Add trade to buy your first {class} holding")
+        };
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
     }
 
     fn round_qty(&self, q: Decimal) -> Decimal {
@@ -212,10 +259,7 @@ impl State<'_> {
             return Decimal::ZERO;
         }
         let Some((sym, price)) = self.proxy(class, account) else {
-            // A cash target is met by leaving the money as cash: nothing to buy, nothing to say.
-            if !class.eq_ignore_ascii_case("cash") {
-                self.notes.push(missing_note(class));
-            }
+            self.note_missing(account, class);
             return Decimal::ZERO;
         };
         let qty = self.round_qty(amount / price);
@@ -251,12 +295,7 @@ impl State<'_> {
 
     /// Sells up to `amount` of `class` in `account` (largest positions first); returns proceeds.
     fn sell(&mut self, account: &str, class: &str, amount: Decimal) -> Decimal {
-        let taxable = !self
-            .treatment
-            .get(account)
-            .copied()
-            .unwrap_or_default()
-            .is_advantaged();
+        let taxable = !self.advantaged(account);
         let mut idx: Vec<usize> = (0..self.pos.len())
             .filter(|&i| {
                 self.pos[i].account_id == account
@@ -365,9 +404,7 @@ impl State<'_> {
                             continue;
                         }
                         if self.proxy(uc, acct).is_none() {
-                            if !uc.eq_ignore_ascii_case("cash") {
-                                self.notes.push(missing_note(uc));
-                            }
+                            self.note_missing(acct, uc);
                             continue;
                         }
                         let got = self.sell(acct, oc, x);
@@ -388,9 +425,8 @@ impl State<'_> {
     }
 }
 
-/// The note for an underweight class the plan cannot buy (no holding of it to add to).
-fn missing_note(class: &str) -> String {
-    format!("Nothing held in {class} yet: use Add trade to buy your first {class} holding")
+fn is_crypto(class: &str) -> bool {
+    class.eq_ignore_ascii_case("crypto")
 }
 
 /// Builds a rebalance plan.
@@ -557,8 +593,7 @@ pub fn plan(
             },
         })
         .collect();
-    let mut notes = st.notes.clone();
-    notes.dedup();
+    let notes = std::mem::take(&mut st.notes);
     st.total = final_total + cash + opts.held_cash;
     Ok(RebalancePlan {
         trades: merged,
@@ -614,6 +649,7 @@ mod tests {
             class_proxies: BTreeMap::new(),
             proxy_prices: BTreeMap::new(),
             held_cash: Decimal::ZERO,
+            fixed_menu: BTreeMap::new(),
         }
     }
 
@@ -757,6 +793,82 @@ mod tests {
         )
         .unwrap();
         assert!(r.notes.is_empty(), "{:?}", r.notes);
+    }
+
+    #[test]
+    fn a_workplace_plan_only_buys_what_is_on_its_menu() {
+        // A 401(k) holding VTI alone and Bitcoin in the taxable account: 90 / 10 against 50 / 35 / 15.
+        let p = vec![
+            pos("k401", "VTI", "US stocks", "90", "100"),
+            pos("tax", "BTC", "Crypto", "0.01", "100000"),
+        ];
+        let targets = [t("US stocks", 50.0), t("Crypto", 35.0), t("Bonds", 15.0)];
+        let mut tr = treat();
+        tr.insert("k401".into(), TaxTreatment::Deferred);
+        let mut o = opts("0");
+        o.fractional = true;
+        o.fixed_menu.insert("k401".into(), "401(k)".into());
+        // Not even a preferred fund gets around the menu.
+        o.class_proxies.insert("Bonds".into(), "BND".into());
+        o.proxy_prices.insert("BND".into(), dec("70"));
+        let r = plan(&p, &tr, &targets, &o).unwrap();
+        assert!(r.trades.is_empty(), "{:?}", r.trades);
+        assert_eq!(
+            r.notes,
+            [
+                "Your 401(k) has no fund for Crypto, so that part is left for your other accounts",
+                "Your 401(k) has no fund for Bonds, so that part is left for your other accounts",
+            ]
+        );
+        // New cash paid into the plan stays with its own funds.
+        o.new_cash = dec("1000");
+        o.cash_account = Some("k401".into());
+        let r = plan(&p, &tr, &targets, &o).unwrap();
+        assert!(r.trades.is_empty(), "{:?}", r.trades);
+        assert_eq!(r.cash_left, dec("1000"));
+        // With a bond fund on the menu, the plan moves into that one.
+        let mut p2 = p.clone();
+        p2.push(pos("k401", "LEDG", "Bonds", "1", "50"));
+        p2.push(pos("tax", "BND", "Bonds", "1", "70"));
+        o.new_cash = Decimal::ZERO;
+        let r = plan(&p2, &tr, &targets, &o).unwrap();
+        assert!(!r.trades.is_empty());
+        assert!(
+            r.trades
+                .iter()
+                .all(|t| t.account_id == "k401" && (t.symbol == "VTI" || t.symbol == "LEDG")),
+            "{:?}",
+            r.trades
+        );
+    }
+
+    #[test]
+    fn an_ira_does_not_start_buying_crypto() {
+        let p = vec![
+            pos("ira", "VTI", "US stocks", "90", "100"),
+            pos("tax", "BTC", "Crypto", "0.01", "100000"),
+        ];
+        let targets = [t("US stocks", 70.0), t("Crypto", 30.0)];
+        let mut o = opts("0");
+        o.fractional = true;
+        let r = plan(&p, &treat(), &targets, &o).unwrap();
+        assert!(r.trades.is_empty(), "{:?}", r.trades);
+        assert_eq!(
+            r.notes,
+            [
+                "Retirement accounts can’t buy Crypto directly, so that part is left for your other accounts"
+            ]
+        );
+        // One that already holds some may buy more.
+        let mut p2 = p.clone();
+        p2.push(pos("ira", "IBIT", "Crypto", "10", "50"));
+        let r = plan(&p2, &treat(), &targets, &o).unwrap();
+        assert!(
+            r.trades
+                .iter()
+                .any(|t| t.symbol == "IBIT" && t.side == Side::Buy)
+        );
+        assert!(r.trades.iter().all(|t| t.symbol != "BTC"));
     }
 
     #[test]

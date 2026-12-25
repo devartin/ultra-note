@@ -29,7 +29,8 @@ fn safe_href(href: &str) -> Option<&str> {
     (lower.starts_with("https:")
         || lower.starts_with("http:")
         || lower.starts_with("mailto:")
-        || lower.starts_with("emp://page/"))
+        || lower.starts_with("emp://page/")
+        || lower.starts_with("emp://row/"))
     .then_some(href)
 }
 
@@ -228,7 +229,19 @@ fn inline(node: &TipTapNode, r: &dyn PageResolver) -> String {
                         .unwrap_or("");
                     s.push_str(&format!("<time>{}</time>", esc(d)));
                 }
-                _ => s.push_str(&page_anchor(c.attr_str("pageId").unwrap_or(""), r)),
+                _ => match super::row_mention(c) {
+                    Some((id, title)) => s.push_str(&format!(
+                        "<a href=\"emp://row/{}\">{}</a>",
+                        esc(id),
+                        esc(title)
+                    )),
+                    None => {
+                        s.push_str(&page_anchor(c.attr_str("pageId").unwrap_or(""), r));
+                        if let Some(h) = c.attr_str("heading").filter(|h| !h.is_empty()) {
+                            s.push_str(&format!(": {}", esc(h)));
+                        }
+                    }
+                },
             },
             "emoji" => s.push_str(&esc(c.attr_str("native").unwrap_or(""))),
             "mathInline" => s.push_str(&format!(

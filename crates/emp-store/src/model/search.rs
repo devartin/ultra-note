@@ -72,6 +72,9 @@ pub struct SearchHit {
     /// Events: when it starts (`YYYY-MM-DD` for all-day events, else RFC 3339; the next occurrence of a series).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    /// The words of the query it does not hold. Such near matches come last, and only when few items hold them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 /// Edited-time window.

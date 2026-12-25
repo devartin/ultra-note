@@ -4,10 +4,11 @@
 use super::ImportOptions;
 use super::xlsx_import::ImportResult;
 use crate::address::SheetId;
+use crate::datetime::DateRules;
 use crate::host::Host;
 use crate::value::Value;
 use crate::workbook::sheet::{Cell, CellInput};
-use crate::workbook::{ParsedInput, SheetError, Workbook, parse_input};
+use crate::workbook::{ColumnRules, ParsedInput, SheetError, Workbook, parse_input_with};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -284,6 +285,19 @@ fn import_inner(
     let name = crate::address::sanitize_sheet_name(sheet_name);
     let sid = wb.push_sheet(&name);
     let mut warnings = Vec::new();
+    // First look at whole columns: ZIP codes keep their zeros, and dates are read in the order the column shows.
+    let mut columns = ColumnRules::default();
+    let mut records = Records::new(text.as_bytes(), delim as u8);
+    for (r, rec) in std::iter::from_fn(|| records.next_record()).enumerate() {
+        if r % 10_000 == 0 {
+            opts.check_cancel()?;
+        }
+        columns.note(&rec);
+    }
+    let dates = DateRules {
+        day_first: opts.day_first,
+        ..DateRules::default()
+    };
     let mut records = Records::new(text.as_bytes(), delim as u8);
     let mut cells = 0usize;
     let mut formula_cells = 0usize;
@@ -307,7 +321,12 @@ fn import_inner(
                     opts.max_cells
                 )));
             }
-            let parsed = parse_input(field, false);
+            if columns.is_code(c, field) {
+                let cell = Cell::literal(Value::text(field.trim()), 0);
+                out.push((r as u32, c as u32, cell));
+                continue;
+            }
+            let parsed = parse_input_with(field, columns.dates(c, dates));
             let cell = match parsed {
                 ParsedInput::Formula(src) if opts.csv_formulas => match wb.compile(&src) {
                     Ok(f) => {

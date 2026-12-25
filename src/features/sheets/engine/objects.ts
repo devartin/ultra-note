@@ -236,9 +236,36 @@ class ChartGrid {
     return o === 'cols' ? [this.rows, this.cols] : [this.cols, this.rows];
   }
 
-  /** Excel's rule: more rows than columns → series in columns. */
+  /** Excel's rule: more rows than columns → series in columns. Columns of words (a "Group" column beside the numbers)
+   *  don't count. */
   defaultOrientation(): Orientation {
-    return this.cols > this.rows ? 'rows' : 'cols';
+    let words = 0;
+    for (let j = 1; j < this.cols; j++) if (this.isWords('cols', j, 1)) words++;
+    return this.cols - words > this.rows ? 'rows' : 'cols';
+  }
+
+  /** A line that holds words and not one number past its first `start` points: nothing to draw. */
+  private isWords(o: Orientation, j: number, start: number): boolean {
+    const [n] = this.dims(o);
+    let text = false;
+    for (let i = start; i < n; i++) {
+      const v = this.at(o, i, j);
+      if (isNum(v)) return false;
+      if (isText(v) && v !== '') text = true;
+    }
+    return text;
+  }
+
+  /** The lines drawn as series, after the labels: columns of words are left out, unless there is nothing else. */
+  seriesLines(o: Orientation, start: number, first: number): number[] {
+    const [n, m] = this.dims(o);
+    const all = Array.from({ length: Math.max(0, m - first) }, (_, i) => first + i);
+    const kept = all.filter((j) => !this.isWords(o, j, start));
+    const numbers = kept.some((j) => {
+      for (let i = start; i < n; i++) if (isNum(this.at(o, i, j))) return true;
+      return false;
+    });
+    return numbers ? kept : all;
   }
 
   /** The first line names the series: no numbers in it, some text, and numbers below. */
@@ -299,11 +326,12 @@ class ChartGrid {
       return !labels || isEmpty(this.at(o, i, 0));
     };
     while (end > start && blankPoint(end - 1)) end--;
-    const seriesEnd = Math.min(m, firstSeries + MAX_SERIES);
-    if (m > seriesEnd) out.truncated = true;
+    const all = this.seriesLines(o, start, firstSeries);
+    const lines = all.slice(0, MAX_SERIES);
+    if (all.length > lines.length) out.truncated = true;
     const finite = (v: Scalar) => (isNum(v) && Number.isFinite(v) ? v : null);
-    for (let j = firstSeries; j < seriesEnd; j++) {
-      const name = (headers ? display(0, j) : '') || `Series ${j - firstSeries + 1}`;
+    for (const j of lines) {
+      const name = (headers ? display(0, j) : '') || `Series ${out.series.length + 1}`;
       const values: (number | null)[] = [];
       for (let i = start; i < end; i++) values.push(finite(this.at(o, i, j)));
       out.series.push({ name, values });
@@ -320,7 +348,7 @@ class ChartGrid {
       if (numeric && xs.some((x) => x !== null)) out.xs = xs;
     }
     outer: for (let i = start; i < end; i++)
-      for (let j = firstSeries; j < seriesEnd; j++) {
+      for (const j of lines) {
         if (!isNum(this.at(o, i, j))) continue;
         const f = this.s.numFmt(...this.pos(o, i, j));
         if (f && f.toLowerCase() !== 'general') out.numFmt = f;
@@ -358,10 +386,58 @@ function hasNumbers(d: SheetChartData): boolean {
   return d.series.some((x) => x.values.some((v) => typeof v === 'number' && Number.isFinite(v)));
 }
 
-/** A chart for a selection: a single cell grows to its table; a line for dates or many points, else bars. */
+/** A heading or label that names a total, an average or a share of the numbers beside it (Rust `is_total`). */
+function isTotal(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  const word = /^[\p{L}\p{N}]*/u.exec(t)?.[0] ?? '';
+  return ['total', 'totals', 'subtotal', 'sum', 'avg', 'average', 'mean'].includes(word) || t.startsWith('grand total') || t.startsWith('%') || t.endsWith('%');
+}
+
+/** A table without the totals at its right and lower edges: next to the months they add up, a total is one spike that
+ *  flattens everything else. They go by their heading, or by adding up the columns before them (a block under a section
+ *  title such as "EXPENSES" has no headings of its own; the title goes too). Rust `without_totals`. */
+function withoutTotals(s: SheetCells, rect: Rect): Rect {
+  const r = { ...rect };
+  const num = (row: number, c: number) => {
+    const v = s.value(row, c);
+    return typeof v === 'number' ? v : null;
+  };
+  const cols = Array.from({ length: r.c1 - r.c0 + 1 }, (_, i) => r.c0 + i);
+  const isTitle = (row: number) => cols.every((c) => num(row, c) === null) && cols.filter((c) => !isEmpty(s.value(row, c))).length <= 1;
+  while (r.r1 > r.r0 + 1 && isTitle(r.r0)) r.r0++;
+  const last = Math.min(r.r1, r.r0 + 200);
+  /** Whether column `c` adds up the columns from `from` to it, in nearly every row. */
+  const addsUp = (c: number, from: number) => {
+    let rows = 0;
+    let hits = 0;
+    for (let row = r.r0; row <= last; row++) {
+      const v = num(row, c);
+      if (v === null) continue;
+      let sum = 0;
+      for (let x = from; x < c; x++) sum += num(row, x) ?? 0;
+      rows++;
+      if (v !== 0 && Math.abs(v - sum) < 0.005) hits++;
+    }
+    return rows >= 2 && hits * 5 >= rows * 4;
+  };
+  if (r.c1 - r.c0 <= 64) {
+    const first = r.c0 + 1;
+    for (let c = first + 2; c <= r.c1; c++) {
+      if (!addsUp(c, first) && !(c >= first + 3 && addsUp(c, first + 1))) continue;
+      r.c1 = c - 1;
+      break;
+    }
+  }
+  while (r.c1 > r.c0 + 1 && isTotal(s.display(r.r0, r.c1))) r.c1--;
+  while (r.r1 > r.r0 + 2 && isTotal(s.display(r.r1, r.c0))) r.r1--;
+  return r;
+}
+
+/** A chart for a selection: a single cell grows to its table (its totals left out); a line for dates or many points, else
+ *  bars; one series needs no legend. */
 export function suggestChart(s: SheetCells, rect: Rect, filter?: StoredFilter): SheetChartSpec {
   if (!rectInGrid(rect)) throw new ObjectError('invalid rectangle');
-  let r = rect.r0 === rect.r1 && rect.c0 === rect.c1 ? currentRegion(s, rect.r0, rect.c0) : rect;
+  let r = rect.r0 === rect.r1 && rect.c0 === rect.c1 ? withoutTotals(s, currentRegion(s, rect.r0, rect.c0)) : rect;
   const used = s.used();
   r = (used && intersect(used, r)) ?? r;
   const grid = new ChartGrid(s, r, hiddenIn(s, filter, r));
@@ -370,7 +446,7 @@ export function suggestChart(s: SheetCells, rect: Rect, filter?: StoredFilter): 
   const labels = grid.detectLabels(seriesIn, headers);
   const data = grid.data(seriesIn, headers, labels);
   const dates = labels && grid.labelIsDate(seriesIn, headers);
-  const spec: SheetChartSpec = { type: dates || data.categories.length > 12 ? 'line' : 'bar', range: formatRect(r), seriesIn, headers, labels, legend: 'bottom' };
+  const spec: SheetChartSpec = { type: dates || data.categories.length > 12 ? 'line' : 'bar', range: formatRect(r), seriesIn, headers, labels, legend: data.series.length === 1 ? 'none' : 'bottom' };
   const only = data.series.length === 1 ? data.series[0] : undefined;
   if (only && headers && only.name) spec.title = only.name;
   return spec;
@@ -551,22 +627,21 @@ export function chartLayout(s: SheetCells, sheetName: string, chart: SheetChart)
   const headers = chart.spec.headers ?? grid.detectHeaders(o);
   const labels = chart.spec.labels ?? grid.detectLabels(o, headers);
   const h = headers ? 1 : 0;
-  const l = labels ? 1 : 0;
+  // The same lines as on screen: columns of words are left out.
+  const lines = grid.seriesLines(o, h, labels ? 1 : 0).slice(0, MAX_SERIES);
   const series: ChartLayout['series'] = [];
   let categories: Rect | null = null;
   if (o === 'cols') {
     const p0 = rect.r0 + h;
     const p1 = Math.min(part.r1, rect.r0 + h + MAX_CHART_POINTS - 1);
     if (p0 > p1) return null;
-    const last = Math.min(part.c1, rect.c0 + l + MAX_SERIES - 1);
-    for (let c = rect.c0 + l; c <= last; c++) series.push({ name: headers ? { r: rect.r0, c } : null, values: { r0: p0, c0: c, r1: p1, c1: c } });
+    for (const c of lines.map((j) => rect.c0 + j)) if (c <= part.c1) series.push({ name: headers ? { r: rect.r0, c } : null, values: { r0: p0, c0: c, r1: p1, c1: c } });
     if (labels) categories = { r0: p0, c0: rect.c0, r1: p1, c1: rect.c0 };
   } else {
     const p0 = rect.c0 + h;
     const p1 = Math.min(part.c1, rect.c0 + h + MAX_CHART_POINTS - 1);
     if (p0 > p1) return null;
-    const last = Math.min(part.r1, rect.r0 + l + MAX_SERIES - 1);
-    for (let r = rect.r0 + l; r <= last; r++) series.push({ name: headers ? { r, c: rect.c0 } : null, values: { r0: r, c0: p0, r1: r, c1: p1 } });
+    for (const r of lines.map((j) => rect.r0 + j)) if (r <= part.r1) series.push({ name: headers ? { r, c: rect.c0 } : null, values: { r0: r, c0: p0, r1: r, c1: p1 } });
     if (labels) categories = { r0: rect.r0, c0: p0, r1: rect.r0, c1: p1 };
   }
   return series.length ? { categories, series } : null;

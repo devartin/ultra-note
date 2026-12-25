@@ -3,15 +3,15 @@
  * memo / amount / account / day of month, actions to categorise, rename or mark as a transfer. Test a rule set
  * with a dry run before applying it to uncategorised (or all) transactions.
  */
-import { ArrowDown, ArrowUp, FlaskConical, ListFilter, Plus, Save, Trash2, Wand2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { api, runJob } from "@/backend";
 import type { Id, Rule, RuleCondition } from "@/backend/types";
 import { cn } from "@/lib/cn";
 import { notify } from "@/stores/toasts";
-import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
+import { Caret, Collapse } from "@/ui/Disclosure";
 import { IconButton } from "@/ui/IconButton";
 import { Input } from "@/ui/Input";
 import { Select } from "@/ui/Select";
@@ -19,9 +19,11 @@ import { Sheet } from "@/ui/Sheet";
 import { Skeleton } from "@/ui/Skeleton";
 import { Switch } from "@/ui/Switch";
 import { spring } from "@/ui/motion/tokens";
+import { plural } from "../shared/format";
 import { useAsync, useFlip } from "../shared/hooks";
 import { disclose, Glyph, Quiet } from "../shared/ui";
 import { useLedgerCtx } from "../MoneyHQ/ledger";
+import KnownShops from "./KnownShops";
 
 const FIELDS: { value: RuleCondition["field"]; label: string; kind: "text" | "number" | "account" }[] = [
   { value: "payee", label: "Payee", kind: "text" },
@@ -59,7 +61,8 @@ export function ruleInput(r: Draft | Rule): Parameters<typeof api.finance.ruleUp
   return { ...(r.id ? { id: r.id } : {}), name: r.name, priority: r.priority, when: r.when, then: r.then, continue: r.continue };
 }
 
-export default function RulesEditor({ instanceId, open, onOpenChange }: { instanceId: Id; open: boolean; onOpenChange: (o: boolean) => void }) {
+export default function RulesEditor({ instanceId, open, onOpenChange, shops = false }: { instanceId: Id; open: boolean; onOpenChange: (o: boolean) => void; /** Open at the built-in list of shops. */ shops?: boolean }) {
+  const [listOpen, setListOpen] = useState(shops);
   const l = useLedgerCtx();
   const rules = useAsync(() => api.finance.rulesList({ instanceId }), [instanceId]);
   const [sel, setSel] = useState<Id | "new" | null>(null);
@@ -82,6 +85,9 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
     // No `setDry(null)` here: saving a rule changes `sel` and reloads `list`, and that must not clear the dry run that
     // "Test on uncategorised" has just shown (MO-28). Picking another rule clears it (`select`).
   }, [sel, list]);
+  useEffect(() => {
+    if (shops) requestAnimationFrame(() => document.getElementById("known-shops")?.scrollIntoView({ block: "start" }));
+  }, [shops]);
   const select = (id: Id) => {
     if (id !== sel) setDry(null);
     setSel(id);
@@ -172,17 +178,17 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
       onOpenChange={onOpenChange}
       size="wizard"
       title="Rules"
-      description="Rules run in order on every import and when you apply them. The first match wins unless a rule says to keep going."
+      description="They name and sort new transactions, from the top down. The first one that fits is used."
       footer={
         <div className="flex items-center gap-2 w-full">
-          <Button variant="ghost" icon={FlaskConical} loading={busy === "test"} onClick={test}>
+          <Button variant="ghost" loading={busy === "test"} onClick={test}>
             Test on uncategorised
           </Button>
           <span className="flex-1" />
           <Button variant="secondary" loading={busy === "all"} onClick={() => apply("all")}>
             Re-run on everything
           </Button>
-          <Button variant="primary" icon={Wand2} loading={busy === "uncategorized"} onClick={() => apply("uncategorized")}>
+          <Button variant="secondary" loading={busy === "uncategorized"} onClick={() => apply("uncategorized")}>
             Apply to uncategorised
           </Button>
         </div>
@@ -190,7 +196,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
     >
       <div className="fh-rules">
         <aside className="fh-rules-list">
-          <Button size="sm" variant="secondary" icon={Plus} className="w-full mb-2" onClick={newRule}>
+          <Button size="sm" variant="link" icon={Plus} className="mb-2" onClick={newRule}>
             New rule
           </Button>
           {rules.loading && !rules.data ? (
@@ -204,7 +210,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
                     <span className="flex-1 min-w-0 text-left">
                       <span className="block truncate text-body-sm font-medium">{r.name}</span>
                       <span className="block text-caption text-tertiary" style={{ fontWeight: 400 }}>
-                        Applied {r.timesApplied.toLocaleString()}×{r.continue ? " · continues" : ""}
+                        {used(r.timesApplied)}{r.continue ? ", then the next rules" : ""}
                       </span>
                     </span>
                     <span className="fh-rule-move">
@@ -219,7 +225,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
         </aside>
         <section className="fh-rules-edit">
           {!draft ? (
-            <Quiet icon={ListFilter} title="No rule selected" body="Pick a rule on the left, or create one." />
+            <Quiet title="No rule selected" body="Pick a rule on the left, or create one." />
           ) : (
             <div className="flex flex-col gap-5" ref={formRef}>
               <Input label="Name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
@@ -238,7 +244,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
                       </m.div>
                     ))}
                   </AnimatePresence>
-                  <Button size="xs" variant="ghost" icon={Plus} className="self-start" onClick={() => setDraft({ ...draft, when: { all: [...draft.when.all, { field: "amount", op: "lt", value: 0 }] } })}>
+                  <Button size="sm" variant="link" icon={Plus} className="self-start" onClick={() => setDraft({ ...draft, when: { all: [...draft.when.all, { field: "amount", op: "lt", value: 0 }] } })}>
                     Add condition
                   </Button>
                 </div>
@@ -256,19 +262,19 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
                   <Input label="Rename payee to" value={draft.then.renamePayee ?? ""} placeholder="Keep as is" onChange={(e) => setDraft({ ...draft, then: { ...draft.then, renamePayee: e.target.value || undefined } })} />
                 </div>
                 <div className="flex flex-col gap-3 mt-4">
-                  <Switch size="sm" checked={!!draft.then.markTransfer} onCheckedChange={(v) => setDraft({ ...draft, then: { ...draft.then, markTransfer: v || undefined } })} label="Treat as a transfer: link it with the matching amount in another of your accounts (then it is not income or spending)" />
-                  <Switch size="sm" checked={draft.continue} onCheckedChange={(v) => setDraft({ ...draft, continue: v })} label="Keep checking later rules after this one matches" />
+                  <Switch size="sm" checked={!!draft.then.markTransfer} onCheckedChange={(v) => setDraft({ ...draft, then: { ...draft.then, markTransfer: v || undefined } })} label="It is a transfer between my accounts, not income or spending" />
+                  <Switch size="sm" checked={draft.continue} onCheckedChange={(v) => setDraft({ ...draft, continue: v })} label="Go on to the next rules after this one" />
                 </div>
               </div>
-              <div className="flex items-center gap-2 pt-2 border-t border-subtle">
-                {draft.id ? <Badge tone="outline">Applied {draft.timesApplied?.toLocaleString() ?? 0}×</Badge> : <Badge tone="accent">Unsaved</Badge>}
+              <div className="flex items-center gap-2">
+                <span className="mo-note">{draft.id ? used(draft.timesApplied ?? 0) : "Not saved yet"}</span>
                 <span className="flex-1" />
                 {draft.id ? (
-                  <Button size="sm" variant="destructive-ghost" icon={Trash2} onClick={remove}>
+                  <Button variant="destructive-ghost" onClick={remove}>
                     Delete
                   </Button>
                 ) : null}
-                <Button size="sm" variant="primary" icon={Save} loading={busy === "save"} onClick={save} disabled={!draft.name.trim() || draft.when.all.some((c) => c.value === "" || c.value === undefined)}>
+                <Button variant="primary" loading={busy === "save"} onClick={save} disabled={!draft.name.trim() || draft.when.all.some((c) => c.value === "" || c.value === undefined)}>
                   Save rule
                 </Button>
               </div>
@@ -276,8 +282,7 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
                 {dry ? (
                   <m.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="fh-dry">
                     <div className="flex items-center gap-2 mb-2">
-                      <FlaskConical size={14} />
-                      <span className="text-body-sm font-semibold">Dry run: {dry.changed} uncategorised {dry.changed === 1 ? "transaction" : "transactions"} would change</span>
+                      <span className="text-body-sm font-semibold">A test: {dry.changed} uncategorised {dry.changed === 1 ? "transaction" : "transactions"} would change. Nothing has changed yet.</span>
                       <IconButton icon={X} size="xs" label="Close" className="ml-auto" onClick={() => setDry(null)} />
                     </div>
                     {dry.sample.map((s) => (
@@ -292,9 +297,21 @@ export default function RulesEditor({ instanceId, open, onOpenChange }: { instan
           )}
         </section>
       </div>
+      <section className="fh-fold mt-6" data-open={listOpen ? "" : undefined} id="known-shops">
+        <button type="button" className="fh-fold-head" aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}>
+          <Caret open={listOpen} size={16} />
+          <span className="t-section">Known shops</span>
+          <span className="emp-section-summary">What new transactions are sorted by when no rule fits</span>
+        </button>
+        <Collapse open={listOpen}>
+          <div className="fh-fold-body">{listOpen ? <KnownShops instanceId={instanceId} /> : null}</div>
+        </Collapse>
+      </section>
     </Sheet>
   );
 }
+
+const used = (times: number): string => (times ? `Used ${plural(times, "time")}` : "Not used yet");
 
 function Condition({ c, onChange, onRemove, accounts }: { c: RuleCondition; onChange: (c: RuleCondition) => void; onRemove?: () => void; accounts: { value: string; label: string }[] }) {
   const field = FIELDS.find((f) => f.value === c.field) ?? FIELDS[0];

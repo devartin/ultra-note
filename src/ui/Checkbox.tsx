@@ -15,21 +15,23 @@ export interface CheckboxProps {
   name?: string;
   className?: string;
   /**
-   * Task completion (editor to-dos, Today, habits): the quiet ink check of the motion register (C1 tick, 160ms) plus a
+   * Task completion (editor to-dos, Today, habits): the tick of the motion register (C1, 150ms) plus a
    * 160ms strike-through across the label, which fades to tertiary. No rays, no burst (brief §4; register strikeThrough).
    */
   celebrate?: boolean;
-  /** "round": the one task check (VIS-05), a 16px ring for completing tasks: Home to-dos, database board cards. */
+  /** "round": the one task check (VIS-05), an 18px circle for completing tasks and habits. Squares are for settings and tables. */
   shape?: "round";
   "aria-label"?: string;
+  /** -1 in a list driven from the keyboard (useRowKeys): Space ticks the row, the box is no Tab stop of its own. */
+  tabIndex?: number;
 }
 
 /**
- * Checkbox (docs/DESIGN.md v3 §4.2): 16px, radius 4, a 1.25px `--border-strong` outline; checked fills with ink and
- * draws its tick (C1, 160ms; register checkboxTick). 24×24 hit area. Dense grids use the same skin and motion without
- * Radix (databases/properties/CellView.tsx MiniCheck).
+ * Checkbox (LOOK.md §6): a 16px well (`shape="round"`: an 18px circle, for tasks and habits); ticked, it fills with the
+ * accent (100ms) and draws its mark (C1, 150ms; register checkboxTick). 24×24 hit area. Dense grids use the same skin and
+ * motion without Radix (databases/properties/CellView.tsx MiniCheck).
  */
-export function Checkbox({ checked, defaultChecked, onCheckedChange, disabled, label, description, error, id, name, className, celebrate, shape, ...aria }: CheckboxProps) {
+export function Checkbox({ checked, defaultChecked, onCheckedChange, disabled, label, description, error, id, name, className, celebrate, shape, tabIndex, ...aria }: CheckboxProps) {
   const auto = useId();
   const cid = id ?? `cb${auto}`;
   const ref = useRef<HTMLButtonElement>(null);
@@ -51,6 +53,7 @@ export function Checkbox({ checked, defaultChecked, onCheckedChange, disabled, l
         disabled={disabled}
         data-error={error ? "" : undefined}
         data-shape={shape}
+        tabIndex={tabIndex}
         aria-label={aria["aria-label"]}
       >
         <span className="emp-check-cap" aria-hidden />

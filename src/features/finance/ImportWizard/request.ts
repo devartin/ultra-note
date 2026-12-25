@@ -12,6 +12,8 @@ import { useWorkspace } from "@/stores/workspace";
 export interface FinanceImportFile {
   grantId: string;
   displayName: string;
+  /** More statements to go through after this one, in order. */
+  next?: FinanceImportFile[];
 }
 
 interface RequestState {

@@ -1,7 +1,7 @@
 /**
  * App root (§12): MotionConfig + LazyMotion, error boundary, tooltip delay group, toaster, and the phase outlet
- * (booting → onboarding | lock | shell | error). The lock screen and onboarding are in the initial chunk; the shell
- * is lazy and preloaded while the KDF runs.
+ * (booting → onboarding | lock | shell | error). The lock screen is in the initial chunk; first run is fetched before it is
+ * shown; the shell is lazy and preloaded while the KDF runs.
  *
  * Phase transitions (DESIGN v3 §7):
  *   lock → shell        the tail of the vault unlock (C3): opacity only, 200ms (the moment's exit budget), so the
@@ -9,14 +9,14 @@
  *   onboarding → shell  a plain crossfade (C2 dialog timing, 160ms); no blur, no scale
  */
 import { AnimatePresence, m } from "motion/react";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from "react";
 import { RefreshCw } from "lucide-react";
-import { reportReady } from "@/app/boot";
+import { registerPhase, reportReady } from "@/app/boot";
 import { backendMode } from "@/backend";
 import { AppErrorBoundary } from "@/features/shell/ErrorBoundary";
 import LockScreen from "@/features/vault/LockScreen";
-import Onboarding from "@/features/vault/Onboarding/Onboarding";
 import { AppMark } from "@/features/vault/AppMark";
+import { isPhone } from "@/lib/phone";
 import { useSettings } from "@/stores/settings";
 import { useUi } from "@/stores/ui";
 import { useVault, type AppPhase } from "@/stores/vault";
@@ -30,9 +30,35 @@ import { motionOutMs, motionSeconds } from "@/ui/motion/register";
 import { ease } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { currentRoute } from "./router";
+import { entry, Waiting } from "./entry";
 import { preloadRoute, shellEntry } from "./routes";
 
 const Shell = shellEntry.C;
+
+// First run and "this workspace did not open" are not part of an ordinary start: boot fetches them before it shows them
+// (`registerPhase`), so they are there at their first frame like the lock screen.
+const onboarding = entry(() => import("@/features/vault/Onboarding/Onboarding"));
+const openFailed = entry(() => import("@/features/vault/OpenFailed"));
+const Onboarding = onboarding.C;
+const OpenFailed = openFailed.C;
+if (!isPhone) registerPhase("onboarding", onboarding.load);
+registerPhase("unavailable", openFailed.load);
+
+/*
+ * The iPhone interface (docs/design/IPHONE.md §5.1) in place of the shell, the lock screen and first run. The imports
+ * themselves are guarded, and by a constant written out in this file: the bundler decides which chunks to build one
+ * module at a time, so the same constant imported from lib/phone would leave every phone chunk in the desktop app.
+ */
+const PHONE_POSSIBLE =
+  import.meta.env.VITE_PHONE === "only" || import.meta.env.VITE_ALLOW_MOCK === "1" || import.meta.env.VITE_BRIDGE === "1";
+/** The iPhone app itself: the desktop's lock screen and first run leave its bundle, so they cost it no start-up time. */
+const PHONE_ONLY = import.meta.env.VITE_PHONE === "only";
+const loadPhone = PHONE_POSSIBLE ? () => import("@/mobile/MobileRoot") : null;
+const MobileRoot = PHONE_POSSIBLE && loadPhone ? lazy(loadPhone) : null;
+const MobileLock = PHONE_POSSIBLE ? lazy(() => import("@/mobile/setup/MobileLock")) : null;
+const MobileOnboarding = PHONE_POSSIBLE ? lazy(() => import("@/mobile/setup/MobileOnboarding")) : null;
+// Fetched while boot reads the settings, so nothing waits for it later.
+if (PHONE_POSSIBLE && isPhone && loadPhone) void loadPhone().catch(() => undefined);
 
 export default function App() {
   return (
@@ -72,7 +98,7 @@ function useShellReady(phase: AppPhase): boolean {
     };
     const timer = window.setTimeout(done, SHELL_WAIT_MS);
     preloadRoute(currentRoute());
-    shellEntry.load().then(done, done);
+    (PHONE_POSSIBLE && isPhone && loadPhone ? loadPhone() : shellEntry.load()).then(done, done);
     return () => {
       alive = false;
       window.clearTimeout(timer);
@@ -100,12 +126,24 @@ function PhaseOutlet() {
     <div className="emp-app-root">
       <AnimatePresence initial={false}>
         {shown === "booting" ? <BootSplash key="booting" /> : null}
-        {shown === "onboarding" ? <Onboarding key="onboarding" /> : null}
-        {shown === "lock" ? <LockScreen key="lock" /> : null}
+        {shown === "onboarding" ? PHONE_POSSIBLE && isPhone && MobileOnboarding ? <PhonePhase key="onboarding" of={MobileOnboarding} /> : PHONE_ONLY ? null : <Onboarding key="onboarding" /> : null}
+        {shown === "lock" ? PHONE_POSSIBLE && isPhone && MobileLock ? <PhonePhase key="lock" of={MobileLock} /> : PHONE_ONLY ? null : <LockScreen key="lock" /> : null}
+        {shown === "unavailable" ? <OpenFailed key="unavailable" /> : null}
         {shown === "error" ? <BootError key="error" /> : null}
         {shown === "shell" ? <ShellPhase key="shell" from={from.current} /> : null}
       </AnimatePresence>
     </div>
+  );
+}
+
+/** The iPhone's lock screen or first run: it leaves with the crossfade that the shell comes in with. */
+function PhonePhase({ of: C }: { of: ComponentType }) {
+  return (
+    <m.div className="emp-phase" exit={{ opacity: 0, transition: { duration: motionOutMs("dialog") / 1000 } }}>
+      <Suspense fallback={null}>
+        <C />
+      </Suspense>
+    </m.div>
   );
 }
 
@@ -165,7 +203,15 @@ function ShellPhase({ from }: { from: AppPhase }) {
       animate={{ opacity: 1, transition: { duration: dur, ease: ease.out } }}
       exit={{ opacity: 0, transition: { duration: motionOutMs("dialog") / 1000 } }}
     >
-      <Suspense fallback={<ShellSkeleton />}>{sized ? <Shell /> : <ShellSkeleton />}</Suspense>
+      {PHONE_POSSIBLE && isPhone && MobileRoot ? (
+        <Suspense fallback={null}>
+          <MobileRoot />
+        </Suspense>
+      ) : (
+        <Suspense fallback={<ShellSkeleton />}>
+          <Waiting.Provider value={<ShellSkeleton />}>{sized ? <Shell /> : <ShellSkeleton />}</Waiting.Provider>
+        </Suspense>
+      )}
     </m.div>
   );
 }

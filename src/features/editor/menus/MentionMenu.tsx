@@ -1,14 +1,15 @@
 /**
- * `@` mentions and `[[` page links (§7.2): pages from search (recents first when empty), natural-language dates
+ * `@` mentions and `[[` page links (§7.2): pages from search (recents first when empty), a page's headings after "#"
+ * ("Lisbon#bud"; nothing before the "#" is this page), tasks and other rows from two letters on, natural-language dates
  * ("today", "next fri", "Dec 3 3pm", "in 2 weeks"), and "Create page 'x'" for `[[`.
  */
 import type { Editor } from '@tiptap/core';
 import { PageGlyphWith } from '@/ui/icons/glyphCore';
 import { GLYPHS } from '@/ui/icons/glyphs';
-import { Calendar, CornerDownLeft, Database, FileText, FolderKanban, Plus, Sheet as SheetIcon } from 'lucide-react';
+import { Calendar, Database, FileText, FolderKanban, Hash, Plus, Sheet as SheetIcon } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/backend';
-import type { DateValue, Icon, SearchHit } from '@/backend/types';
+import type { DateValue, Icon, OutlineItem, SearchHit } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { formatDateValue, isoDay } from '@/lib/dates';
 import { parseNatural } from '@/lib/nlp';
@@ -17,10 +18,13 @@ import { isProject, useTree } from '@/stores/tree';
 import { useWorkspace } from '@/stores/workspace';
 import { currentBlock, isEmptyParagraph } from '../lib/blocks';
 import { editorContext } from '../lib/context';
-import { createSubPage, insertAtom, insertDateMention, insertPageMention } from '../lib/editorCommands';
+import { createSubPage, insertAtom, insertDateMention, insertPageMention, insertRowMention } from '../lib/editorCommands';
+import { splitHeading } from '../lib/rowInfo';
+import { fold } from '@/features/search/fuzzy';
 import { closeSuggest, consumeSuggest, registerSuggestKeys, type SuggestState } from '../extensions/suggest';
 import { GlideHighlight } from '@/ui/GlideHighlight';
 import { Floating } from './Floating';
+import { useMenuA11y } from './menuA11y';
 
 interface Row {
   key: string;
@@ -48,10 +52,13 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
   const pagelink = state.kind === 'pagelink';
   const query = state.query;
   const [hits, setHits] = useState<SearchHit[] | null>(null);
+  /** After "#": the headings of the best page for the words before it. */
+  const [headings, setHeadings] = useState<{ id: string; title: string; items: OutlineItem[] } | null>(null);
   const [active, setActive] = useState(0);
   const req = useRef(0);
   const misses = useRef(0);
   const lastInput = useRef<'key' | 'mouse'>('key');
+  useMenuA11y(view.dom, 'emp-mention-options', active);
 
   useEffect(() => {
     const id = ++req.current;
@@ -71,12 +78,30 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
           );
           return;
         }
-        void api.search
-          .query({ q: query, filters: { type: ['page', 'database', 'sheet'] }, limit: 8, reqId: id })
-          .then((res) => {
-            if (res.reqId === req.current) setHits(res.hits);
+        const self = editorContext(editor).ownerId;
+        const place = splitHeading(query);
+        if (place) {
+          void (async () => {
+            const byId = useTree.getState().byId;
+            const hit = place.page ? (await api.search.query({ q: place.page, filters: { type: ['page'] }, limit: 5, reqId: id })).hits[0] : undefined;
+            const page = place.page ? hit?.id : self;
+            const items = page ? await api.page.outline({ id: page }) : [];
+            if (id !== req.current) return;
+            setHeadings(page ? { id: page, title: hit?.title ?? byId.get(page)?.title ?? '', items } : null);
+            setHits([]);
+          })().catch(() => id === req.current && (setHeadings(null), setHits([])));
+          return;
+        }
+        setHeadings(null);
+        const q = query.trim();
+        void Promise.all([
+          api.search.query({ q, filters: { type: ['page', 'database', 'sheet'] }, limit: 8, reqId: id }),
+          q.length >= 2 ? api.search.query({ q, filters: { type: ['row'] }, limit: 6, reqId: id }) : null,
+        ])
+          .then(([pages, found]) => {
+            if (id === req.current) setHits([...pages.hits, ...(found?.hits ?? [])]);
           })
-          .catch(() => setHits([]));
+          .catch(() => id === req.current && setHits([]));
       },
       query ? 70 : 0,
     );
@@ -100,7 +125,23 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
       else insertPageMention(editor, id);
     };
     const self = editorContext(editor).ownerId;
-    const pageHits = (hits ?? []).filter((x) => x.id !== self);
+    const place = splitHeading(query);
+    if (place) {
+      const want = fold(place.heading);
+      for (const h of headings?.items ?? []) {
+        if (want && !fold(h.text).includes(want)) continue;
+        out.push({
+          key: `h:${h.blockId}`,
+          group: headings!.id === self ? 'Headings of this page' : `Headings of “${headings!.title || 'Untitled'}”`,
+          title: h.text || 'Untitled',
+          icon: <Hash size={16} strokeWidth={1.75} />,
+          run: () => finish(() => insertPageMention(editor, headings!.id, h)),
+        });
+      }
+      return out;
+    }
+    const all = (hits ?? []).filter((x) => x.id !== self);
+    const pageHits = all.filter((x) => x.kind !== 'row');
     for (const h of pageHits) {
       out.push({
         key: `p:${h.id}`,
@@ -109,6 +150,17 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
         subtitle: h.path.length ? h.path.join(' / ') : undefined,
         icon: glyph(h.icon, h),
         run: () => finish(() => insertPage(h.id)),
+      });
+    }
+    for (const h of all) {
+      if (h.kind !== 'row') continue;
+      out.push({
+        key: `r:${h.id}`,
+        group: 'Tasks and rows',
+        title: h.title || 'Untitled',
+        subtitle: h.path[h.path.length - 1],
+        icon: glyph(h.icon, { id: '', kind: 'database' }),
+        run: () => finish(() => insertRowMention(editor, h.id, h.title)),
       });
     }
     if (!pagelink) {
@@ -138,7 +190,7 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
         for (const d of quick) if (!d.typedOnly) dates.push({ label: d.label, value: d.value });
       }
       // "@tomorrow" means the date unless a page is called that: dates go first when they are what was typed.
-      const dateFirst = !!q && dates.length > 0 && !pageHits.some((h) => (h.title || '').toLowerCase().startsWith(q.toLowerCase()));
+      const dateFirst = !!q && dates.length > 0 && !all.some((h) => (h.title || '').toLowerCase().startsWith(q.toLowerCase()));
       const at = dateFirst ? 0 : out.length;
       dates.forEach((d, i) => {
         out.splice(at + i, 0, {
@@ -166,13 +218,14 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
       });
     }
     return out;
-  }, [hits, query, pagelink, editor, finish]);
+  }, [hits, headings, query, pagelink, editor, finish]);
 
   useEffect(() => setActive(0), [query]);
   useEffect(() => {
     if (hits === null) return;
     if (rows.length) misses.current = 0;
-    else if (++misses.current >= 3 || query.length > 48) closeSuggest(view);
+    // After "#" the headings are still on their way, or the menu says that there are none.
+    else if (splitHeading(query) ? query.length > 48 : ++misses.current >= 3 || query.length > 48) closeSuggest(view);
   }, [rows.length, hits, query, view]);
 
   useEffect(() => {
@@ -209,11 +262,11 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
 
   let last = '';
   return (
-    <Floating open anchor={anchor} context={view.dom} passive className="emp-slash emp-mention-menu" role="listbox" ariaLabel={pagelink ? 'Link to page' : 'Mention'} maxHeight={360}>
-      <div className="emp-slash-list" onMouseMove={() => (lastInput.current = 'mouse')}>
+    <Floating open anchor={anchor} context={view.dom} passive className="emp-slash emp-mention-menu" role="presentation" ariaLabel={pagelink ? 'Link to page' : 'Mention'} maxHeight={360}>
+      <div id="emp-mention-options" className="emp-slash-list" role="listbox" aria-label={pagelink ? 'Link to page' : 'Mention'} onMouseMove={() => (lastInput.current = 'mouse')}>
         <GlideHighlight selector='[aria-selected="true"]' tone="ghost" attributes={['aria-selected']} />
         {hits === null ? <div className="emp-slash-empty">Searching…</div> : null}
-        {hits !== null && !rows.length ? <div className="emp-slash-empty">No matches</div> : null}
+        {hits !== null && !rows.length ? <div className="emp-slash-empty">{!splitHeading(query) ? 'No matches' : headings ? (headings.items.length ? 'No heading like that' : 'That page has no headings') : 'No page like that'}</div> : null}
         {rows.map((r, i) => {
           const header = r.group !== last ? r.group : null;
           last = r.group;
@@ -221,6 +274,7 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
             <Fragment key={r.key}>
               {header ? <div className="emp-menu-header emp-slash-header">{header}</div> : null}
               <div
+                id={`emp-mention-options-${i}`}
                 role="option"
                 aria-selected={i === active}
                 className={cn('emp-mention-item', i === active && 'is-active')}
@@ -231,14 +285,14 @@ export function MentionMenu({ editor, state }: { editor: Editor; state: SuggestS
                 <span className="emp-mention-item-icon">{r.icon}</span>
                 <span className="emp-mention-item-text">
                   <span className="emp-mention-item-title">{r.title}</span>
-                  {r.subtitle ? <span className="emp-mention-item-sub">{r.subtitle}</span> : null}
+                  {r.subtitle && (i === active || r.group === 'Dates' || r.group === 'Tasks and rows' || rows.some((x) => x !== r && x.title === r.title)) ? <span className="emp-mention-item-sub">{r.subtitle}</span> : null}
                 </span>
-                {i === active ? <CornerDownLeft className="emp-slash-enter" size={13} /> : null}
               </div>
             </Fragment>
           );
         })}
       </div>
+      {rows[active]?.key.startsWith('p:') && query.trim() ? <div className="emp-mention-foot">Type # for a heading</div> : null}
     </Floating>
   );
 }

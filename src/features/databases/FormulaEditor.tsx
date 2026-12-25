@@ -2,7 +2,7 @@
  * Formula editor (§14.6): syntax-highlighted input with error spans, property and function palettes with docs,
  * and a live preview of the first rows through `db_formula_check` (debounced; stale responses dropped).
  */
-import { AlertCircle, CheckCircle2, Sigma } from 'lucide-react';
+import { ChevronRight, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, latestRequest } from '@/backend';
 import type { FormulaCheckResult, Id, Property } from '@/backend/types';
@@ -13,6 +13,9 @@ import { SearchField } from '@/ui/SearchField';
 import { FUNCTIONS, highlight, toDisplay } from './engine/formula';
 import { TYPE_META } from './engine/schema';
 import { TypeIcon } from './properties/meta';
+
+/** Function groups a person opened, for as long as the app runs. */
+const openGroups = new Set<string>();
 
 export interface FormulaEditorProps {
   open: boolean;
@@ -32,7 +35,7 @@ const KIND_LABEL: Record<string, string> = { number: 'Number', money: 'Money', t
 const EXAMPLES: { label: string; expr: string }[] = [
   { label: 'Days until a date', expr: 'dateBetween(prop("Date"), today(), "days")' },
   { label: 'Status label', expr: 'if(prop("Done"), "Done", "Open")' },
-  { label: 'Sum related amounts', expr: 'prop("Related").map(current.prop("Amount")).sum()' },
+  { label: 'Linked total', expr: 'prop("Related").map(current.prop("Amount")).sum()' },
   { label: 'Monthly payment', expr: 'round(pmt(0.05 / 12, 360, 250000), 2)' },
 ];
 
@@ -108,6 +111,15 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
     setText(next);
   };
 
+  // What a line on the right does, while the pointer or the keyboard is on it.
+  const explain = (h: { sig: string; doc: string }) => ({ onMouseEnter: () => setHover(h), onFocus: () => setHover(h) });
+  // The function groups start closed (75 functions); a search opens them, and one opened stays open.
+  const [shown, setShown] = useState<ReadonlySet<string>>(openGroups);
+  const toggle = (g: string) => {
+    if (openGroups.has(g)) openGroups.delete(g);
+    else openGroups.add(g);
+    setShown(new Set(openGroups));
+  };
   const others = properties.filter((p) => p.id !== propertyId && p.type !== 'secret');
   const s = q.trim().toLowerCase();
   const propList = others.filter((p) => !s || p.name.toLowerCase().includes(s));
@@ -131,8 +143,7 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
       onOpenChange={onOpenChange}
       size="lg"
       title={title}
-      description="Compute a value from other properties. Changes preview live on your first rows."
-      icon={<Sigma size={18} aria-hidden />}
+      description="Worked out from the other properties of the same row."
       bodyClassName="!pt-2"
       footer={
         <>
@@ -230,23 +241,19 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
               ))}
             </div>
           ) : null}
-          <div className="edb-fx-doc">
-            {hover ? (
-              <>
-                <code className="text-primary">{hover.sig}</code>
-                <span className="text-secondary">{hover.doc}</span>
-              </>
-            ) : (
-              <span className="text-tertiary">Hover a function to see how it works. Click to insert.</span>
-            )}
-          </div>
+          {hover ? (
+            <div className="edb-fx-doc">
+              <code className="text-primary">{hover.sig}</code>
+              <span className="text-secondary">{hover.doc}</span>
+            </div>
+          ) : null}
         </div>
         <aside className="edb-fx-side">
-          <SearchField value={q} onChange={(e) => setQ(e.target.value)} placeholder="Properties & functions" shortcut={null} size="sm" />
+          <SearchField value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a property or function" shortcut={null} size="sm" />
           <div className="edb-fx-list">
             {propList.length ? <div className="emp-menu-header">Properties</div> : null}
             {propList.map((p) => (
-              <button key={p.id} type="button" className="emp-menu-item w-full" onClick={() => insert(`prop("${p.name.replace(/"/g, '\\"')}")`)} onMouseEnter={() => setHover({ sig: `prop("${p.name}")`, doc: `${TYPE_META[p.type].label} property.` })}>
+              <button key={p.id} type="button" className="emp-menu-item w-full" onClick={() => insert(`prop("${p.name.replace(/"/g, '\\"')}")`)} {...explain({ sig: `prop("${p.name}")`, doc: `${TYPE_META[p.type].label} property.` })}>
                 <span className="emp-menu-icon">
                   <TypeIcon type={p.type} size={14} />
                 </span>
@@ -255,9 +262,12 @@ export function FormulaEditor({ open, onOpenChange, databaseId, properties, expr
             ))}
             {groups.map(([g, fns]) => (
               <div key={g}>
-                <div className="emp-menu-header">{g}</div>
-                {fns.map(([name, spec]) => (
-                  <button key={name} type="button" className="emp-menu-item w-full font-mono" onClick={() => insert(spec.max === 0 ? `${name}()` : `${name}()`, spec.max === 0 ? 0 : 1)} onMouseEnter={() => setHover({ sig: spec.sig, doc: spec.doc })}>
+                <button type="button" className="edb-fx-group" aria-expanded={!!s || shown.has(g)} onClick={() => toggle(g)} disabled={!!s}>
+                  <ChevronRight size={12} aria-hidden /> {g}
+                  <span className="tabular-nums">{fns.length}</span>
+                </button>
+                {(s || shown.has(g) ? fns : []).map(([name, spec]) => (
+                  <button key={name} type="button" className="emp-menu-item w-full font-mono" onClick={() => insert(spec.max === 0 ? `${name}()` : `${name}()`, spec.max === 0 ? 0 : 1)} {...explain({ sig: spec.sig, doc: spec.doc })}>
                     <span className="emp-menu-label text-body-sm">{name}</span>
                   </button>
                 ))}

@@ -54,7 +54,7 @@ pub struct LifeOsToday {
     pub tasks_database_id: Option<String>,
     /// Tasks not done.
     pub open: u32,
-    /// Open tasks due today.
+    /// Open tasks due or planned for today (or planned for a day that passed), not counting overdue ones.
     pub due_today: u32,
     /// Open tasks due before today.
     pub overdue: u32,
@@ -62,8 +62,8 @@ pub struct LifeOsToday {
     pub inbox: u32,
     /// Tasks per list key (`inbox` … `done`; `none` without a status).
     pub by_status: BTreeMap<String, u32>,
-    /// Home's "To do": open tasks in the Top 3, overdue, due today or scheduled today, Top 3 first, then overdue,
-    /// then by time; at most [`MAX_TODOS`].
+    /// Home's "To do": open tasks in the Top 3, overdue, due today or planned for today or before, Top 3 first, then
+    /// overdue, then by time; at most [`MAX_TODOS`].
     pub todos: Vec<LifeOsTodo>,
     /// How many tasks qualify for `todos` (it may hold fewer).
     pub todos_total: u32,
@@ -166,15 +166,20 @@ pub struct HabitsView {
     pub habits_database_id: Option<String>,
     /// The check-in log database.
     pub log_database_id: Option<String>,
-    /// Active habits due today (weekly targets are always due).
+    /// Active habits due today.
     pub due: u32,
-    /// How many of them are checked in (done or partly done).
+    /// How many of them are done (partly done is not done).
     pub done: u32,
-    /// This week's check-ins (Monday to today) ÷ what the schedules expect, 0–1.
-    pub week: f64,
+    /// This week's check-ins (Monday to today) ÷ what could be expected by now, 0–1. Each habit counts from the day
+    /// it started, up to its own target; what can still be done, today or later this week, is not missed yet.
+    /// `null` while nothing could have been missed.
+    pub week: Option<f64>,
+    /// How strict streaks are (the setup answer): `strict`, `never_miss_twice` or `skip_days`.
+    pub grace: String,
     /// Check-ins this month.
     pub month_checkins: u32,
-    /// Weekly completion (%) over the last 12 weeks, oldest first (empty when `heatDays` is 0).
+    /// Completion (%) of the last 12 calendar weeks, this one included, oldest first, counted as `week` is; weeks
+    /// that expected nothing are left out (empty when `heatDays` is 0).
     pub weekly: Vec<WeekPct>,
     /// Active habits, in the habits database's order.
     pub habits: Vec<HabitView>,
@@ -184,7 +189,7 @@ pub struct HabitsView {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeekPct {
-    /// First day (`YYYY-MM-DD`).
+    /// Its Monday (`YYYY-MM-DD`).
     pub week: String,
     /// Completion, 0–100 (one decimal).
     pub pct: f64,
@@ -218,8 +223,10 @@ pub struct HabitView {
     pub unit: String,
     /// Cue.
     pub cue: String,
-    /// Due today.
+    /// Due today: scheduled, not skipped, and for a weekly target checked in today or not met yet this week.
     pub due: bool,
+    /// Days checked in this week (Monday to today), fully or in part.
+    pub week_done: u32,
     /// Today's check-in.
     pub today: Option<HabitEntry>,
     /// Current streak (scheduled days, or weeks for weekly targets).
@@ -446,20 +453,20 @@ fn tasks_today(d: &MetricData, today: NaiveDate) -> LifeOsToday {
         out.open += 1;
         let due = t.date_value(r, due_p);
         let due_day = due.and_then(|v| day_in(v, tz));
-        if due_day == Some(today) {
-            out.due_today += 1;
-        }
+        let sched = t.date_value(r, sched_p);
+        let sched_day = sched.and_then(|v| day_in(v, tz));
         let late = due_day.is_some_and(|x| x < today);
         if late {
             out.overdue += 1;
+        } else if for_today(false, due_day, sched_day, today) {
+            out.due_today += 1;
         }
         if st == Some("inbox") {
             out.inbox += 1;
         }
         let top3 = t.check(r, top_p);
-        let sched = t.date_value(r, sched_p);
-        let sched_today = sched.and_then(|v| day_in(v, tz)) == Some(today);
-        if !(top3 || due_day.is_some_and(|x| x <= today) || sched_today) {
+        let sched_today = sched_day == Some(today);
+        if !for_today(top3, due_day, sched_day, today) {
             continue;
         }
         let at = match (sched, due) {
@@ -608,6 +615,17 @@ fn lists(d: &MetricData) -> Vec<LifeOsList> {
 
 // ───────────────────────────────────────────────────────────────────────────── Habits
 
+/// A task belongs to today when it is in the Top 3, due by today or planned for today or before (a time block that
+/// passed without the task being done is still to do). Tasks' Today list filters by the same rule.
+fn for_today(
+    top3: bool,
+    due: Option<NaiveDate>,
+    sched: Option<NaiveDate>,
+    today: NaiveDate,
+) -> bool {
+    top3 || due.is_some_and(|x| x <= today) || sched.is_some_and(|x| x <= today)
+}
+
 /// Rank of a log status when a day holds several check-ins (the best one counts).
 fn rank(status: &str) -> u8 {
     match status {
@@ -715,64 +733,91 @@ fn habits_view(d: &MetricData, today: NaiveDate, heat_days: u32) -> HabitsView {
             _ => 0.0,
         })
     };
-    // Today and this week (Monday to today).
+    let grace = metrics::grace_key(d);
+    out.grace = grace.to_owned();
+    let rests = |id: &str, d: NaiveDate| {
+        days_of(id)
+            .get(&d)
+            .is_some_and(|(st, _)| matches!(*st, "skipped" | "frozen"))
+    };
     let monday = monday_of(today);
-    let (mut exp, mut got) = (0.0, 0.0);
-    for def in &defs {
-        let weekly = def.schedule_key == "x_per_week";
-        if def.expected(today) || weekly {
-            out.due += 1;
-            if checked(&def.row.id, today) > 0.0 {
-                out.done += 1;
-            }
+    // Days checked in from Monday to `d`.
+    let week_done = |id: &str| {
+        let n = (0..7)
+            .map(|i| monday + Duration::days(i))
+            .filter(|x| *x <= today && checked(id, *x) > 0.0)
+            .count();
+        u32::try_from(n).unwrap_or(0)
+    };
+    let due_today = |def: &HabitDef<'_>| {
+        let id = &def.row.id;
+        if !def.expected(today) || rests(id, today) {
+            return false;
         }
-        let mut d = monday;
-        while d <= today {
-            if weekly || def.expected(d) {
-                exp += if weekly {
-                    f64::from(def.per_week) / 7.0
-                } else {
-                    1.0
-                };
-                got += checked(&def.row.id, d);
-            }
-            d += Duration::days(1);
+        def.schedule_key != "x_per_week" || checked(id, today) > 0.0 || week_done(id) < def.per_week
+    };
+    for def in defs.iter().filter(|x| due_today(x)) {
+        out.due += 1;
+        if checked(&def.row.id, today) >= 1.0 {
+            out.done += 1;
         }
     }
-    out.week = if exp > 0.0 { (got / exp).min(1.0) } else { 0.0 };
-    if heat_days > 0 {
-        // Weeks before any habit expected a check-in are left out (a new habit does not start the chart at 0%).
-        let mut started = false;
-        for w in (0..WEEKS).rev() {
-            let end = today - Duration::days(w * 7);
-            let start = end - Duration::days(6);
-            let (mut e, mut g) = (0u32, 0u32);
-            let mut d = start;
-            while d <= end {
-                for def in defs.iter().filter(|x| x.schedule_key != "x_per_week") {
-                    if !def.expected(d) {
-                        continue;
-                    }
-                    e += 1;
-                    if checked(&def.row.id, d) > 0.0 {
-                        g += 1;
-                    }
-                }
-                d += Duration::days(1);
-            }
-            started |= e > 0;
-            if !started {
-                continue;
-            }
-            out.weekly.push(WeekPct {
-                week: start.format("%Y-%m-%d").to_string(),
-                pct: if e > 0 {
-                    (f64::from(g) / f64::from(e) * 1000.0).round() / 10.0
-                } else {
-                    0.0
-                },
-            });
+    // (done, expected) of one habit in the week that starts on `mon`, up to today. What can still be done (the rest
+    // of today, a weekly target with days left) is not expected yet, so it is never counted as missed.
+    let week_of = |def: &HabitDef<'_>, mon: NaiveDate| -> (f64, f64) {
+        let id = &def.row.id;
+        let from = mon.max(def.started);
+        let sunday = mon + Duration::days(6);
+        let to = sunday.min(today);
+        if from > to {
+            return (0.0, 0.0);
         }
+        let days = || (0..=(to - from).num_days()).map(|i| from + Duration::days(i));
+        if def.schedule_key == "x_per_week" {
+            let open = (sunday - from).num_days() + 1;
+            let target = f64::from(def.per_week).min(open as f64);
+            let got = days().map(|x| checked(id, x)).sum::<f64>().min(target);
+            let next = if checked(id, today) > 0.0 || rests(id, today) {
+                today + Duration::days(1)
+            } else {
+                today
+            };
+            let left = ((sunday - next).num_days() + 1).max(0) as f64;
+            return (got, got + (target - got - left).max(0.0));
+        }
+        let (mut got, mut expected) = (0.0, 0.0);
+        for x in days().filter(|x| def.expected(*x)) {
+            let c = checked(id, x);
+            got += c;
+            expected += if x == today {
+                c
+            } else if grace == "skip_days" && rests(id, x) {
+                0.0
+            } else {
+                1.0
+            };
+        }
+        (got, expected)
+    };
+    let share = |mon: NaiveDate| {
+        let (got, expected) = defs.iter().fold((0.0, 0.0), |(g, e), def| {
+            let (a, b) = week_of(def, mon);
+            (g + a, e + b)
+        });
+        (expected > 0.0).then(|| got / expected)
+    };
+    out.week = share(monday);
+    if heat_days > 0 {
+        out.weekly = (0..WEEKS)
+            .rev()
+            .map(|w| monday - Duration::days(w * 7))
+            .filter_map(|mon| {
+                share(mon).map(|p| WeekPct {
+                    week: mon.format("%Y-%m-%d").to_string(),
+                    pct: (p * 1000.0).round() / 10.0,
+                })
+            })
+            .collect();
     }
     let (name_p, target_p, unit_p, cue_p) = (
         pick(h, "habit.name", "name"),
@@ -837,7 +882,8 @@ fn habits_view(d: &MetricData, today: NaiveDate, heat_days: u32) -> HabitsView {
             target: h.num(r, target_p),
             unit: h.text(r, unit_p),
             cue: h.text(r, cue_p),
-            due: def.expected(today) || def.schedule_key == "x_per_week",
+            due: due_today(def),
+            week_done: week_done(&r.id),
             today: days.get(&today).map(|(st, row)| HabitEntry {
                 row_id: row.id.clone(),
                 status: (*st).to_owned(),

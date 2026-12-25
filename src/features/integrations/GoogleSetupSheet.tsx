@@ -290,15 +290,15 @@ export function GoogleSetupSheet({ open, onOpenChange, feature = "calendar", cha
       ) : showClientForm ? (
         <div className="flex flex-col gap-4">
           <p className="text-body-sm text-secondary">
-            Ultranote connects to Google with a sign-in client you create in your own Google Cloud account, so your data goes straight between Google and this computer. Create an OAuth client of type Desktop app there, then paste its
-            client ID and secret here.
+            Google asks for a client ID first. You make it once, free, in your own Google account, so your data goes straight between Google and this computer. The guide shows each step: choose the type “Desktop app”, then paste the ID and
+            the secret here.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" iconRight={ExternalLink} onClick={() => openExternal(CLIENT_GUIDE_URL)}>
-              How to create a client
+              Show me how
             </Button>
             <Button size="sm" variant="ghost" iconRight={ExternalLink} onClick={() => openExternal(CLIENT_CONSOLE_URL)}>
-              Open Cloud Console
+              Open Google’s page
             </Button>
           </div>
           <Input

@@ -309,8 +309,9 @@ fn habits_view_uses_the_streak_columns_definition_and_stays_small() {
         "days before the start: {:?}",
         &h0.heat[..29]
     );
-    // Weeks before the habit started are left out of the consistency chart (no 0% → 100% jump).
-    assert_eq!(first.weekly.len(), 1);
+    // Weeks before the habit started are left out of the consistency chart (no 0% → 100% jump), and so is this one:
+    // on its first day, not checked yet, nothing could have been missed.
+    assert_eq!((first.weekly.len(), first.week), (0, None));
 
     // Backdate the start and check in three days in a row, today included.
     e.store
@@ -671,4 +672,252 @@ fn lifeapps_caches_are_dropped_on_demand_for_lock() {
     // They refill on the next call.
     e.store.lifeos_today(&tasks, t).unwrap();
     assert!(e.store.lifeapps_cached_entries() >= 2);
+}
+
+/// Sets a habit's `Started` date.
+fn start_on(e: &common::Env, k: &BTreeMap<String, String>, habit: &str, d: chrono::NaiveDate) {
+    e.store
+        .db_rows_update(vec![RowUpdate {
+            id: habit.to_owned(),
+            values: BTreeMap::from([(k["habits.prop:started"].clone(), Some(day(&ymd(d))))]),
+            base_rev: None,
+        }])
+        .unwrap();
+}
+
+/// A Habits install with these habits, its key map, and each habit's id by name.
+fn habits_with(
+    e: &common::Env,
+    pick: Value,
+    grace: &str,
+) -> (String, BTreeMap<String, String>, BTreeMap<String, String>) {
+    let inst = install(e, "habits", json!({"pick": pick, "grace": grace}));
+    let k = e.store.lifeapp_key_map(&inst).unwrap();
+    let ids = e
+        .store
+        .habits_view(&inst, today(), 0)
+        .unwrap()
+        .habits
+        .into_iter()
+        .map(|h| (h.name, h.id))
+        .collect();
+    (inst, k, ids)
+}
+
+/// Monday of the week `today()` is in, plus `n` days.
+fn weekday(n: i64) -> chrono::NaiveDate {
+    use chrono::Datelike;
+    let t = today();
+    t - chrono::Duration::days(i64::from(t.weekday().num_days_from_monday()))
+        + chrono::Duration::days(n)
+}
+
+#[test]
+fn a_new_habit_is_not_blamed_for_the_days_before_it() {
+    let e = env(false);
+    let (inst, k, ids) = habits_with(
+        &e,
+        json!([
+            {"name": "Read", "type": "yes_no", "schedule": "daily"},
+            {"name": "Gym", "type": "yes_no", "schedule": "x_per_week", "perWeek": 3},
+        ]),
+        "never_miss_twice",
+    );
+    let thursday = weekday(3);
+    for id in ids.values() {
+        start_on(&e, &k, id, thursday);
+    }
+    // Nothing could have been missed yet, so there is no percentage to show.
+    let v = e.store.habits_view(&inst, thursday, 7).unwrap();
+    assert_eq!((v.due, v.done, v.week), (2, 0, None));
+    for id in ids.values() {
+        check_in(&e, &k, id, &ymd(thursday), "done");
+    }
+    let v = e.store.habits_view(&inst, thursday, 7).unwrap();
+    assert_eq!((v.due, v.done, v.week), (2, 2, Some(1.0)));
+    assert_eq!(v.weekly.last().map(|w| w.pct), Some(100.0));
+
+    // The next morning, nothing checked yet: still no miss, in the week and in the 30-day rate.
+    let v = e.store.habits_view(&inst, weekday(4), 7).unwrap();
+    assert_eq!((v.done, v.week), (0, Some(1.0)));
+    let read = v.habits.iter().find(|h| h.id == ids["Read"]).unwrap();
+    assert!((read.rate30 - 1.0).abs() < 1e-9, "{}", read.rate30);
+}
+
+#[test]
+fn a_weekly_habit_has_a_trend_of_its_own_and_never_hides_another_habits_misses() {
+    let e = env(false);
+    let (inst, k, ids) = habits_with(
+        &e,
+        json!([{"name": "Gym", "type": "yes_no", "schedule": "x_per_week", "perWeek": 3}]),
+        "never_miss_twice",
+    );
+    let gym = &ids["Gym"];
+    start_on(&e, &k, gym, weekday(-35));
+    for w in 1..=5 {
+        for d in [0, 2, 4] {
+            check_in(&e, &k, gym, &ymd(weekday(d - 7 * w)), "done");
+        }
+    }
+    let v = e.store.habits_view(&inst, weekday(0), 7).unwrap();
+    assert_eq!(v.weekly.len(), 5, "five full weeks: {:?}", v.weekly);
+    assert!(v.weekly.iter().all(|w| (w.pct - 100.0).abs() < 1e-9));
+
+    // Five check-ins on a 3x habit do not cover three missed days of a daily one.
+    let e = env(false);
+    let (inst, k, ids) = habits_with(
+        &e,
+        json!([
+            {"name": "Gym", "type": "yes_no", "schedule": "x_per_week", "perWeek": 3},
+            {"name": "Read", "type": "yes_no", "schedule": "daily"},
+        ]),
+        "never_miss_twice",
+    );
+    start_on(&e, &k, &ids["Gym"], weekday(0));
+    start_on(&e, &k, &ids["Read"], weekday(1));
+    for d in 0..5 {
+        check_in(&e, &k, &ids["Gym"], &ymd(weekday(d)), "done");
+    }
+    let v = e.store.habits_view(&inst, weekday(4), 7).unwrap();
+    assert_eq!(v.week, Some(0.5));
+}
+
+#[test]
+fn a_weekly_habit_is_not_due_again_once_its_target_is_met() {
+    let e = env(false);
+    let (inst, k, ids) = habits_with(
+        &e,
+        json!([{"name": "Gym", "type": "yes_no", "schedule": "x_per_week", "perWeek": 3}]),
+        "never_miss_twice",
+    );
+    let gym = &ids["Gym"];
+    start_on(&e, &k, gym, weekday(-7));
+    for d in [0, 1] {
+        check_in(&e, &k, gym, &ymd(weekday(d)), "done");
+    }
+    let v = e.store.habits_view(&inst, weekday(2), 0).unwrap();
+    assert_eq!((v.due, v.done, v.habits[0].week_done), (1, 0, 2));
+    check_in(&e, &k, gym, &ymd(weekday(2)), "done");
+    // The day it was met, it counts as today's; from the next day it asks for nothing until Monday.
+    let v = e.store.habits_view(&inst, weekday(2), 0).unwrap();
+    assert_eq!((v.due, v.done, v.habits[0].week_done), (1, 1, 3));
+    let v = e.store.habits_view(&inst, weekday(3), 0).unwrap();
+    assert_eq!((v.due, v.done, v.habits[0].week_done), (0, 0, 3));
+    assert!(!v.habits[0].due);
+    let v = e.store.habits_view(&inst, weekday(7), 0).unwrap();
+    assert_eq!((v.due, v.habits[0].week_done), (1, 0));
+}
+
+#[test]
+fn a_partial_day_keeps_the_streak_but_is_not_done_and_a_skipped_day_asks_for_nothing() {
+    let e = env(false);
+    let (inst, k, ids) = habits_with(
+        &e,
+        json!([{"name": "Water", "type": "quantity", "schedule": "daily", "target": 8, "unit": "glasses"}]),
+        "skip_days",
+    );
+    let water = &ids["Water"];
+    start_on(&e, &k, water, weekday(0));
+    check_in(&e, &k, water, &ymd(weekday(0)), "done");
+    check_in(&e, &k, water, &ymd(weekday(1)), "partial");
+    let v = e.store.habits_view(&inst, weekday(1), 7).unwrap();
+    let h = &v.habits[0];
+    assert_eq!((v.due, v.done), (1, 0), "partly done is not done");
+    assert_eq!(h.streak, 2, "the smallest step still counts for the streak");
+    // The rest of today can still be done, so today is not held against you …
+    assert_eq!(v.week, Some(1.0));
+    // … but from tomorrow the day is worth half, everywhere.
+    let v = e.store.habits_view(&inst, weekday(2), 7).unwrap();
+    assert_eq!(v.week, Some(0.75));
+    assert!((v.habits[0].rate30 - 0.75).abs() < 1e-9);
+    assert_eq!(v.weekly.last().map(|w| w.pct), Some(75.0));
+
+    // A rest day: nothing due, nothing missed, the streak stands.
+    check_in(&e, &k, water, &ymd(weekday(2)), "skipped");
+    let v = e.store.habits_view(&inst, weekday(2), 7).unwrap();
+    assert_eq!((v.due, v.done, v.week), (0, 0, Some(0.75)));
+    assert_eq!(
+        v.habits[0].today.as_ref().map(|t| t.status.as_str()),
+        Some("skipped")
+    );
+    assert_eq!((v.grace.as_str(), v.habits[0].streak), ("skip_days", 2));
+    let v = e.store.habits_view(&inst, weekday(3), 7).unwrap();
+    assert_eq!((v.habits[0].streak, v.week), (2, Some(0.75)));
+}
+
+#[test]
+fn a_task_planned_for_today_or_earlier_belongs_to_today() {
+    let e = env(false);
+    let inst = install(&e, "life-os", json!({}));
+    let k = e.store.lifeapp_key_map(&inst).unwrap();
+    let t = today();
+    let mk = |title: &str, due: Option<i64>, sched: Option<i64>| {
+        let mut values = vec![
+            (k["tasks.prop:title"].clone(), CellValue::text(title)),
+            (k["tasks.prop:status"].clone(), status("next")),
+        ];
+        let on = |n: i64| day(&ymd(t + chrono::Duration::days(n)));
+        if let Some(n) = due {
+            values.push((k["tasks.prop:due"].clone(), on(n)));
+        }
+        if let Some(n) = sched {
+            values.push((k["tasks.prop:scheduled"].clone(), on(n)));
+        }
+        create(&e, &k["tasks"], values)
+    };
+    mk("due today", Some(0), None);
+    mk("planned for today", None, Some(0));
+    mk("planned for yesterday, due next week", Some(7), Some(-1));
+    mk("late, planned for today", Some(-2), Some(0));
+    mk("planned for tomorrow", None, Some(1));
+    let v = e.store.lifeos_today(&inst, t).unwrap();
+    // Late and today never count the same task twice, and together they are the list.
+    assert_eq!((v.due_today, v.overdue, v.todos_total), (3, 1, 4));
+}
+
+/// Texts of the reminders due in the next 400 days.
+fn reminders(e: &common::Env) -> Vec<String> {
+    const DAY: i64 = 86_400_000;
+    e.store
+        .reminder_list(common::T0, common::T0 + 400 * DAY)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.text)
+        .collect()
+}
+
+#[test]
+fn a_ritual_with_an_empty_rule_is_off_and_a_tune_up_turns_it_on() {
+    let e = env(false);
+    let off = |time: &str| json!({"rrule": "", "time": time});
+    let quiet = json!({"areas": ["work"], "rituals": {
+        "daily": off("08:30"), "shutdown": off("17:30"), "weekly": off("16:00"), "monthly": off("09:00")
+    }});
+    let inst = install(&e, "life-os", quiet.clone());
+    assert_eq!(reminders(&e), Vec::<String>::new());
+    let mut weekly = quiet.clone();
+    weekly["rituals"]["weekly"] = json!({"rrule": "FREQ=WEEKLY;BYDAY=FR", "time": "16:00"});
+    let d = e
+        .store
+        .lifeapp_tuneup_preview(&inst, &obj(weekly.clone()))
+        .unwrap();
+    assert_eq!(d.add.len(), 1, "one reminder to add");
+    e.store
+        .lifeapp_tuneup_apply(&inst, &obj(weekly), &[], &NoProgress)
+        .unwrap();
+    assert_eq!(reminders(&e), ["Time for your weekly review"]);
+    e.store
+        .lifeapp_tuneup_apply(&inst, &obj(quiet), &[], &NoProgress)
+        .unwrap();
+    assert_eq!(reminders(&e), Vec::<String>::new());
+}
+
+#[test]
+fn detaching_an_app_takes_its_reminders_with_it() {
+    let e = env(false);
+    let inst = install(&e, "life-os", json!({}));
+    assert_eq!(reminders(&e).len(), 4, "the four rituals");
+    e.store.lifeapp_detach(&inst).unwrap();
+    assert_eq!(reminders(&e), Vec::<String>::new());
+    assert_eq!(e.store.lifeapp_rearm_reminders().unwrap(), 0);
 }

@@ -19,13 +19,13 @@ export interface UseCard {
 
 /** The cards in order. Display names follow the brief's word table (§1). */
 export const USE_CARDS: UseCard[] = [
-  { key: "notes", appId: null, label: "Notes and documents", detail: "Write and plan" },
+  { key: "notes", appId: null, label: "Notes and documents", detail: "Always here" },
   { key: "tasks", appId: "life-os", label: "Tasks", detail: "To-dos and lists" },
-  { key: "habits", appId: "habits", label: "Habits", detail: "Streaks and check-ins" },
+  { key: "habits", appId: "habits", label: "Habits", detail: "Small things, every day" },
   { key: "money", appId: "money-hq", label: "Money", detail: "Budget and spending" },
-  { key: "investments", appId: "portfolio", label: "Investments", detail: "Holdings and returns" },
-  { key: "taxes", appId: "tax-organizer", label: "Taxes", detail: "Documents and deductions" },
-  { key: "spreadsheets", appId: "spreadsheet-studio", label: "Spreadsheets", detail: "Calculators and models" },
+  { key: "investments", appId: "portfolio", label: "Investments", detail: "What you own" },
+  { key: "taxes", appId: "tax-organizer", label: "Taxes", detail: "Papers and deductions" },
+  { key: "spreadsheets", appId: "spreadsheet-studio", label: "Spreadsheets", detail: "Tables that calculate" },
 ];
 
 /** Auto-lock for a new encrypted workspace: 15 idle minutes, sleep and screen lock (changeable in Settings). */

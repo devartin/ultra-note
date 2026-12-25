@@ -8,22 +8,28 @@ import type { FinanceGlance, FinanceOverview, Property, RowDTO } from '../../typ
 import { isIncomeGroup, isSavingGroup } from '../../figures';
 import type { MockHandlers } from '../ctx';
 import { handlers as db } from './db';
-import { addDays, handlers as finance, resolveSet } from './finance';
+import { addDays, handlers as finance, readLedger, resolveSet } from './finance';
 
 /** Rust `s(d)`: two decimals at most, no trailing zeros. */
 const dec = (n: number): string => String(Number(n.toFixed(2)));
 
 /**
  * Rust `glance_left` (fix round 2C, MO-15): the "left" Budget's hero and Overview show, or nothing when the month has
- * no budget to measure yet (Home then shows its first steps). 50/30/20, pay yourself first and track only: left to
- * spend, once anything counts toward it (income to spend, spending against it, or an amount assigned), so spending
- * before the first paycheck reads below zero on Home as on Overview and Budget. Envelopes and zero-based: assigned
- * minus spent, once something is assigned. `assigned` and `spent` cover the spending envelopes only.
+ * no budget to measure yet (Home then says what was spent). 50/30/20, pay yourself first and track only: left to spend,
+ * which there is once the month has income or amounts assigned to spending (`leftToSpendOf`). Envelopes and zero-based:
+ * assigned minus spent, once something is assigned. `assigned` and `spent` cover the spending envelopes only. Money that went out
+ * without a category is spent too, under every method (`leftSpent` includes it already).
  */
-export function glanceLeft(o: Pick<FinanceOverview, 'leftToSpend' | 'leftBudget' | 'leftSpent'>, assigned: number, spent: number): string | undefined {
-  const nonzero = (m: { amount: string } | undefined) => Math.abs(Number(m?.amount ?? 0)) >= 0.005;
-  if (o.leftToSpend) return assigned > 0 || nonzero(o.leftBudget) || nonzero(o.leftSpent) ? dec(Number(o.leftToSpend.amount)) : undefined;
-  return assigned > 0 ? dec(assigned - spent) : undefined;
+export function glanceLeft(o: Pick<FinanceOverview, 'leftToSpend' | 'uncategorizedOut'>, assigned: number, spent: number): string | undefined {
+  if (o.leftToSpend) return dec(Number(o.leftToSpend.amount));
+  return assigned > 0 ? dec(assigned - spent - Number(o.uncategorizedOut?.amount ?? 0)) : undefined;
+}
+
+/** Rust `glance_spent`: what went out against that budget, so `left + spent` is the month's budget. Without one, all of the month's spending, or nothing when none went out. */
+export function glanceSpent(o: Pick<FinanceOverview, 'leftSpent' | 'uncategorizedOut'>, spent: number, budgeted: boolean): string | undefined {
+  if (budgeted && o.leftSpent) return dec(Number(o.leftSpent.amount));
+  const all = spent + Number(o.uncategorizedOut?.amount ?? 0);
+  return budgeted || all >= 0.005 ? dec(all) : undefined;
 }
 
 export const handlers: MockHandlers = {
@@ -40,12 +46,18 @@ export const handlers: MockHandlers = {
       assigned += Number(b.assigned.amount) || 0;
       spent -= Number(b.activity.amount) || 0;
       const available = Number(b.available.amount) || 0;
+      // Under a plan by income a category nobody gave an amount has no limit to be over (carry: what is not of this month).
+      const carry = available - (Number(b.assigned.amount) || 0) - (Number(b.activity.amount) || 0);
+      if (!o.toBeAssigned && Number(b.assigned.amount) <= 0 && carry < 0.005) continue;
       if (available < 0 && (!over || available < over.available)) over = { name: b.name, available };
     }
     const until = addDays(today, 3);
-    const bill = o.upcoming.filter((u) => u.due >= today && u.due <= until).sort((a, b) => a.due.localeCompare(b.due))[0];
+    // A transfer to your own account is not a bill.
+    const moves = new Set(readLedger(ctx, set).recurring.filter((r) => r.kind === 'transfer').map((r) => r.id));
+    const bill = o.upcoming.filter((u) => u.due >= today && u.due <= until && !moves.has(u.rowId)).sort((a, b) => a.due.localeCompare(b.due))[0];
     // Rust `glance_snapshot`: with nothing assigned there is no budget to be over (fix1 walk-enc#7).
-    const alert: FinanceGlance['alert'] = over && assigned > 0
+    const left = glanceLeft(o, assigned, spent);
+    const alert: FinanceGlance['alert'] = over && assigned > 0 && left !== undefined
       ? { kind: 'over', name: over.name, amount: dec(-over.available) }
       : bill
         ? { kind: 'bill', name: bill.name, amount: dec(Math.abs(Number(bill.amount.amount))), due: bill.due }
@@ -68,10 +80,13 @@ export const handlers: MockHandlers = {
         if (v && (v.t === 'select' || v.t === 'status') && v.v === imported && (lastImportAt === undefined || r.createdAt > lastImportAt)) lastImportAt = r.createdAt;
       }
     }
+    const uncategorized = Number(o.uncategorizedOut?.amount ?? 0);
     const out: FinanceGlance = {
       currency: o.netWorth.currency,
       month,
-      left: glanceLeft(o, assigned, spent),
+      left,
+      spent: glanceSpent(o, spent, left !== undefined),
+      uncategorizedOut: left !== undefined && uncategorized > 0 ? dec(uncategorized) : undefined,
       toReview,
       reviewKind: reviewed ? 'review' : 'categorise',
       lastImportAt,

@@ -18,6 +18,9 @@ import { interpolate, test as whenHolds } from '../engine/expr';
 import { templates as moneyJsonTemplates } from '../../../../crates/emp-store/lifeapps/money-hq.json';
 import { templates as portfolioJsonTemplates } from '../../../../crates/emp-store/lifeapps/portfolio.json';
 
+/** Whether an account typed in setup counts toward the budget (money-hq.json): everyday ones do, loans and investments not. */
+const onBudget = (a: { type?: unknown; onBudget?: unknown }): boolean => ['checking', 'savings', 'cash', 'credit_card'].includes(String(a.type ?? 'checking')) || a.onBudget === true;
+
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const listOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObj) : isObj(v) && Array.isArray(v.items) ? (v.items as unknown[]).filter(isObj) : []);
 
@@ -310,21 +313,31 @@ export function appMoneyProps(ctx: MockCtx, db: DbApi, dbId: Id): { id: Id; curr
 /**
  * Moves money columns to `currency`, and every cell of a column that moves along with it (a cell keeps its own
  * currency, which is how it reads) unless each row picks its own, as desktop's tune-up does (`apply_setting_moves`).
- * Whether any row changed.
+ * An account in the old currency moves too, one you added or edited included: left behind, it would drop out of net
+ * worth. Whether any row changed.
  */
 export function moveMoneyColumns(ctx: MockCtx, dbId: Id, propIds: readonly Id[], currency: string): boolean {
   const props = ctx.db.table<PropRecord>('db_properties');
   const follow: Id[] = [];
+  let old = '';
   for (const id of propIds) {
     const p = props.get(id);
     if (!p || (p.config as { currency?: unknown }).currency === currency) continue;
+    old ||= String((p.config as { currency?: unknown }).currency ?? '').toUpperCase();
     props.update(id, (x) => void (x.config = { ...x.config, currency }));
     if (!(p.config as { perRowCurrency?: unknown }).perRowCurrency) follow.push(id);
   }
   const rows = ctx.db.table<RowRecord>('db_rows');
-  const stale = rows.filter((r) => r.databaseId === dbId && !r.deletedAt && follow.some((id) => { const v = r.values[id]; return v?.t === 'money' && v.cur !== currency; }));
+  const accountIn = old ? props.find((p) => p.databaseId === dbId && !p.deletedAt && p.role === 'acct.currency' && p.type === 'text')?.id : undefined;
+  const inOld = (r: RowRecord) => {
+    const v = accountIn ? r.values[accountIn] : undefined;
+    return v?.t === 'text' && v.v.map((s) => s.text).join('').trim().toUpperCase() === old;
+  };
+  const stale = rows.filter((r) => r.databaseId === dbId && !r.deletedAt && (inOld(r) || follow.some((id) => { const v = r.values[id]; return v?.t === 'money' && v.cur !== currency; })));
   for (const r of stale) {
+    const moves = inOld(r);
     rows.update(r.id, (x) => {
+      if (moves && accountIn) x.values[accountIn] = { t: 'text', v: [{ text: currency }] };
       for (const id of follow) {
         const v = x.values[id];
         if (v?.t === 'money' && v.cur !== currency) x.values[id] = { ...v, cur: currency };
@@ -416,7 +429,7 @@ export function moneyRowValues(ctx: MockCtx, db: DbApi, keyMap: Record<string, I
     put('acct.apr', c.num(it.apr === undefined || it.apr === null ? null : Number(it.apr)));
     put('acct.min_payment', money(it.minPayment));
     put('acct.limit', money(it.limit));
-    put('acct.on_budget', c.check(it.onBudget !== false));
+    put('acct.on_budget', c.check(onBudget(it)));
     put('acct.low_threshold', c.money(answers.method === 'track_only' ? 0 : 100, currency));
   } else if (r.db === 'recurring') {
     const income = r.key.startsWith('income:');
@@ -497,6 +510,13 @@ const METHOD_GROUPS: Record<string, readonly [other: string, fifty: string]> = {
   Travel: ['fun', 'wants'],
   Gifts: ['fun', 'wants'],
   Hobbies: ['fun', 'wants'],
+  // The categories of a new Money without sample data are money-hq.json's own (finance seed `manifestCategories`).
+  ...Object.fromEntries(
+    jsonRowsOf(moneyJsonTemplates, 'categories').flatMap((r) => {
+      const m = /"fifty_thirty_twenty", "([a-z_]+)", "([a-z_]+)"/.exec(String(r.values.group));
+      return m && m[1] !== m[2] ? [[r.key, [m[2], m[1]] as const]] : [];
+    }),
+  ),
 };
 /** money-hq.json's 50/30/20 groups, which the finance seed's Group choices lack; first, as in the manifest. */
 const FIFTY_GROUPS = [
@@ -773,7 +793,7 @@ ${disclaimer}`),
       ]
     : [];
   // The wizard asks for APR in whole percents (24.99, as money-hq.json stores it); this Accounts column holds fractions.
-  const acctSource = sampleAccounts.length ? sampleAccounts : userAccounts.map((a) => ({ name: String(a.name ?? 'Account'), type: String(a.type ?? 'checking'), balance: Number(a.balance ?? 0), apr: typeof a.apr === 'number' ? a.apr / 100 : undefined, limit: a.limit === undefined ? undefined : Number(a.limit), min: a.minPayment === undefined ? undefined : Number(a.minPayment), onBudget: a.onBudget !== false, institution: '', low: undefined as number | undefined }));
+  const acctSource = sampleAccounts.length ? sampleAccounts : userAccounts.map((a) => ({ name: String(a.name ?? 'Account'), type: String(a.type ?? 'checking'), balance: Number(a.balance ?? 0), apr: typeof a.apr === 'number' ? a.apr / 100 : undefined, limit: a.limit === undefined ? undefined : Number(a.limit), min: a.minPayment === undefined ? undefined : Number(a.minPayment), onBudget: onBudget(a), institution: '', low: undefined as number | undefined }));
   for (const a of acctSource) {
     const liability = ['credit_card', 'student_loan', 'auto_loan', 'mortgage', 'personal_loan', 'other_liability'].includes(a.type);
     const bal = liability ? -Math.abs(a.balance) : a.balance;
@@ -1193,7 +1213,7 @@ export async function installTax(env: Env): Promise<void> {
   // Outside the US the app is the Generic organizer (tax-organizer.json `when`): no estimator, quarterly, year-end or
   // retention pages, no estimated payments (r1-apps-r4#2).
   await env.step(env.on('estimator') ? 'Creating the estimator' : 'Creating your organizer');
-  if (env.on('estimator')) env.page('estimator', { title: 'Estimator', icon: lucide('calculator'), blocks: md(`Pulls figures from Money HQ and Portfolio when installed; each pulled figure needs your confirmation.\n## How it is calculated\nEvery line of the estimate is listed with its source.\n## Scenarios\n- +$5,000 self-employment income\n- +$X retirement contribution\n${disclaimer}`) });
+  if (env.on('estimator')) env.page('estimator', { title: 'Estimator', icon: lucide('calculator'), blocks: md(`Pulls figures from Money and Investments when installed; each pulled figure needs your confirmation.\n## How it is calculated\nEvery line of the estimate is listed with its source.\n## Scenarios\n- +$5,000 self-employment income\n- +$X retirement contribution\n${disclaimer}`) });
   if (env.on('quarterly')) env.page('quarterly', { title: 'Quarterly payments', icon: lucide('calendar'), blocks: md(`Estimated payments for tax year ${year}: April 15 · June 15 · September 15 · January 15.\n- [ ] Q1 paid\n- [ ] Q2 paid\n- [ ] Q3 paid\n- [ ] Q4 paid\n${disclaimer}`) });
   // tax-organizer.json `packet` names your filing status and dependents: written from its desktop template after setup.
   if (env.on('packet')) env.page('packet', { title: 'Preparer packet', icon: lucide('package'), blocks: [] });

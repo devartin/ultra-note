@@ -1,6 +1,7 @@
 //! Read-side views for the IPC layer: `PackedCells`, range windows, cell details, sheet metadata and
 //! conditional-format evaluation.
 
+use super::persist::{StyleRun, style_runs};
 use super::sheet::{CellInput, CondFormatRule};
 use super::{WbGrid, Workbook, finalize};
 use crate::address::{CellKey, Rect, SheetId, format_a1};
@@ -114,6 +115,13 @@ pub struct RangeData {
     pub row_heights: Vec<(u32, f64)>,
     /// Custom column widths inside the window.
     pub col_widths: Vec<(u32, f64)>,
+    /// Default styles of whole columns inside the window, as runs `(first, last, style)`: the look of cells that hold
+    /// nothing yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub col_styles: Vec<StyleRun>,
+    /// Default styles of whole rows inside the window (they win over the columns').
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_styles: Vec<StyleRun>,
     /// Merges intersecting the window.
     pub merges: Vec<Rect>,
     /// Conditional-format hits.
@@ -297,6 +305,18 @@ impl Workbook {
                 .range(rect.c0..=rect.c1)
                 .map(|(k, v)| (*k, *v))
                 .collect(),
+            col_styles: style_runs(
+                &s.col_styles
+                    .range(rect.c0..=rect.c1)
+                    .map(|(k, v)| (*k, *v))
+                    .collect(),
+            ),
+            row_styles: style_runs(
+                &s.row_styles
+                    .range(rect.r0..=rect.r1)
+                    .map(|(k, v)| (*k, *v))
+                    .collect(),
+            ),
             merges: s
                 .merges
                 .iter()

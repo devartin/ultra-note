@@ -1,6 +1,7 @@
 /* Dev-only: every chart type with realistic sample data (lazy-loaded by src/ui/Gallery.tsx). */
 import { addDays, addMonths, format } from "date-fns";
 import { useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { Card } from "@/ui/Card";
 import { Segmented } from "@/ui/Segmented";
 import { AreaChart, HeroAreaChart } from "./Area";
@@ -8,11 +9,16 @@ import { BarChart } from "./Bar";
 import { CandleChart, type CandleMode, type Ohlcv } from "./Candles";
 import { Donut } from "./Donut";
 import { FanChart, type FanPoint } from "./Fan";
+import { DayCells, type DayCell } from "./DayCells";
 import { Gauge } from "./Gauge";
 import { CalendarHeatmap, MatrixHeatmap } from "./Heatmap";
 import { LineChart } from "./Line";
+import { NowRows } from "./NowRows";
+import { PaceChart } from "./PaceChart";
 import { Sankey } from "./Sankey";
 import { Sparkline } from "./Sparkline";
+import { StackedAreaChart } from "./Stacked";
+import { TallyRow } from "./TallyRow";
 import { Treemap } from "./Treemap";
 import { Waterfall } from "./Waterfall";
 
@@ -132,8 +138,66 @@ export default function ChartGallery() {
 
   const monthTick = (v: unknown) => format(new Date(String(v) + "T00:00:00"), range === "1M" ? "MMM d" : "MMM");
 
+  const spent = [2150, 0, 0, 98, 42.5, 0, 131.2, 64, 0, 18.75, 0, 210, 0, 34.1, 88, 0, 0, 162.37, 12, 75, 0, 140, 0, 0, 61, 0];
+  const budget = [
+    { id: "utilities", label: "Utilities", value: 162.37, max: 160, note: "$2 over" },
+    { id: "phone", label: "Phone and internet", value: 135, max: 135, note: "$0 left" },
+    { id: "insurance", label: "Insurance", value: 182, max: 185, note: "$3 left" },
+    { id: "transit", label: "Transit", value: 98, max: 100, note: "$2 left" },
+    { id: "subs", label: "Subscriptions", value: 78, max: 85, note: "$7 left" },
+    { id: "groceries", label: "Groceries", value: 461, max: 680, note: "$219 left" },
+    { id: "household", label: "Household and everything for the kitchen", value: 73, max: 110, note: "$37 left" },
+  ];
+  const week = (done: number): DayCell[] =>
+    ["M", "T", "W", "T", "F", "S", "S"].map((letter, i) => ({ key: `d${i}`, letter, name: format(new Date(2026, 10, 23 + i), "EEEE, MMMM d"), state: i > 3 ? "future" : i === 3 ? "missed" : i < done ? "done" : i === done ? "part" : "missed", today: i === 3 }));
+  const debts = useMemo(() => Array.from({ length: 45 }, (_, i) => ({ m: format(addMonths(START, i), "yyyy-MM"), car: Math.max(0, 9200 - i * 330), loan: Math.max(0, 7400 - i * 210), card: Math.max(0, 4184 - i * 260) })), []);
+  const prices = useMemo(() => netWorthSeries(1826).map((d, i) => ({ ...d, paid: 140_000 + Math.floor(i / 45) * 2500 })), []);
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" data-area="money" data-chart-gallery="">
+      <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
+        <Card title="Am I on track?">
+          <PaceChart spent={spent} budget={4880} days={30} dayLabel={(d) => `Nov ${d}`} summaryLabel="November budget" />
+        </Card>
+        <Card title="Over pace, early in the month">
+          <PaceChart spent={[1200, 340, 220]} budget={2000} days={30} dayLabel={(d) => `Nov ${d}`} summaryLabel="November budget" />
+        </Card>
+        <Card title="Budget">
+          <NowRows label="November budget" rows={budget} now={0.87} nowLabel="Today, 87% through November" onSelect={() => undefined} />
+        </Card>
+        <Card title="Spending">
+          <NowRows label="Spending" scale="shared" rows={spending.slice(0, 7).map((x) => ({ id: x.id, label: x.label, value: x.value, note: `$${Math.round(x.value).toLocaleString()}` }))} />
+        </Card>
+        <Card title="Habits">
+          <div data-area="doing" className="flex flex-col gap-4">
+            {["Meditate", "Read 20 min", "Strength train"].map((h, k) => (
+              <div key={h} className="flex items-center gap-4">
+                <span className="flex-1">{h}</span>
+                <TallyRow label={h} days={Array.from({ length: 28 }, (_, i) => (k === 2 && i % 3 === 1 ? null : (i * (k + 2) + k) % 9 < 7 ? 1 : i % 2 ? 0 : 0.5))} />
+                <DayCells label={h} days={week(3 - k)} onToggle={() => undefined} />
+              </div>
+            ))}
+            <DayCells label="Water" size="lg" days={week(2)} onToggle={() => undefined} />
+          </div>
+        </Card>
+        <Card title="Debts paid off">
+          <StackedAreaChart data={debts} x="m" series={[{ key: "car", label: "Auto loan" }, { key: "loan", label: "Student loan" }, { key: "card", label: "Card" }]} height={200} xFormat={(v) => format(new Date(`${String(v)}-01T00:00:00`), "MMM yy")} summary="Debt balances over time" />
+        </Card>
+      </div>
+      <Card title="Value and what was paid in, five years of days">
+        <LineChart
+          data={prices}
+          x="date"
+          series={[{ key: "value", label: "Value", area: true }, { key: "paid", label: "Paid in", color: "var(--text-tertiary)", dashed: true }]}
+          colorBySign={false}
+          startReference={false}
+          hero
+          height={220}
+          curve="linear"
+          xFormat={(v) => format(new Date(`${String(v)}T00:00:00`), "MMM yy")}
+          summaryLabel="Portfolio value"
+        />
+      </Card>
       <Card pad="lg">
         <HeroAreaChart
           data={nwView}
@@ -157,7 +221,7 @@ export default function ChartGallery() {
           }
         />
       </Card>
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
         <Card title="Income vs expenses" subtitle="Last 6 months · hover dims other months">
           <BarChart data={cashflow} x="month" series={[{ key: "income", label: "Income", color: "var(--accent-solid)" }, { key: "expenses", label: "Expenses", kind: "expense" }]} height={220} summaryLabel="Income and expenses" />
         </Card>
@@ -227,7 +291,7 @@ export default function ChartGallery() {
       >
         <CandleChart data={candles} mode={mode} height={320} summaryLabel="EMPX price" />
       </Card>
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
         <Card title="Retirement projection" subtitle="Median with p25–p75 and p10–p90 bands">
           <FanChart reveal data={fan} height={240} target={{ value: 130_000, label: "Goal $130k" }} summaryLabel="Investment projection" />
         </Card>
@@ -274,7 +338,7 @@ export default function ChartGallery() {
           </div>
         </Card>
       </div>
-      <Card title="Sparklines" subtitle="Pure SVG, LTTB above 120 points">
+      <Card title="Sparklines">
         <div className="grid grid-cols-6 gap-4">
           {["EMPX", "NOVA", "ORBT", "KITE", "LUMA", "VOLT"].map((s, i) => {
             const r = rng(100 + i);
@@ -294,4 +358,40 @@ export default function ChartGallery() {
       </Card>
     </div>
   );
+}
+
+/** Mounts the gallery on its own (screenshots and measurements of the charts without the app around them). */
+export function mountChartGallery(el: HTMLElement): () => void {
+  const root = createRoot(el);
+  root.render(<ChartGallery />);
+  return () => root.unmount();
+}
+
+/** How long the five-year daily chart takes to mount, to change its numbers and to change its width, in ms (medians). */
+export async function measureLine(el: HTMLElement): Promise<Record<string, number>> {
+  const { flushSync } = await import("react-dom");
+  const root = createRoot(el);
+  const a = netWorthSeries(1826);
+  const c = a.map((d) => ({ ...d, value: d.value * 1.01 }));
+  const xf = (v: unknown) => format(new Date(`${String(v)}T00:00:00`), "MMM yy");
+  const chart = (data: typeof a, key: number) => <LineChart key={key} data={data} x="date" series={[{ key: "value", label: "Value" }]} area height={220} curve="linear" xFormat={xf} summaryLabel="Measured" />;
+  const time = (run: () => void) => {
+    const t0 = performance.now();
+    run();
+    void el.offsetHeight; // style and layout belong to the draw
+    return performance.now() - t0;
+  };
+  const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  const median = (v: number[]) => +[...v].sort((x, y) => x - y)[v.length >> 1].toFixed(2);
+  const mount: number[] = [];
+  const update: number[] = [];
+  for (let i = 0; i < 25; i++) {
+    mount.push(time(() => flushSync(() => root.render(chart(a, i)))));
+    await frame();
+    update.push(time(() => flushSync(() => root.render(chart(i % 2 ? a : c, i)))));
+    await frame();
+  }
+  const out = { mountFirst: +mount[0].toFixed(2), mount: median(mount), update: median(update), points: a.length, nodes: el.querySelectorAll("svg *").length };
+  root.unmount();
+  return out;
 }

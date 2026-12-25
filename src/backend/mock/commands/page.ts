@@ -6,7 +6,9 @@
 import { BackendError } from '../../errors';
 import type { Backlink, Id, PageMeta, TipTapDoc, TipTapNode } from '../../types';
 import type { MockCtx, MockHandlers, PageRecord, WorkspaceRecord } from '../ctx';
-import { b, docText, extractBlocks, findBlock, inlineText, makeDoc, outgoingLinks, outline, regenerateIds, setTodoChecked } from '../lib/doc';
+import { b, docText, extractBlocks, findBlock, inlineText, makeDoc, outgoingLinks, outline, regenerateIds, setTodoChecked, walkBlocks } from '../lib/doc';
+import { fold, tokenize } from '../lib/search';
+import type { RowRecord } from './db';
 import { TITLE_MAX } from '../lib/pages';
 import { byNewest, type VersionRecord } from '../lib/versions';
 import { kvRead, kvWrite } from './kv';
@@ -113,6 +115,49 @@ function rewritePageRefs(doc: TipTapDoc, map: Record<string, string>): TipTapDoc
 }
 
 /** A block's text for backlink snippets: page mentions become "@Title"; `at` is where the first link to `target` starts. */
+/** ±60 characters of `text` around a place in it. */
+function around(text: string, at: number, length: number): string {
+  const start = Math.max(0, at - 60);
+  const end = Math.min(text.length, at + length + 60);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+interface NoteSource {
+  doc: TipTapDoc;
+  updatedAt: number;
+  source: Pick<Backlink, 'sourceId' | 'sourceTitle' | 'sourceIcon' | 'sourceKind' | 'sourcePath'>;
+}
+
+/** The live documents of the target's workspace that could link to it: its other pages, and the notes of database rows. */
+function notesOf(ctx: MockCtx, target: PageRecord): NoteSource[] {
+  const out: NoteSource[] = [];
+  for (const p of ctx.pages.table().values()) {
+    if (p.deletedAt || p.id === target.id || p.workspaceId !== target.workspaceId) continue;
+    const doc = ctx.docs.get(p.id)?.doc;
+    if (doc) out.push({ doc, updatedAt: p.updatedAt, source: { sourceId: p.id, sourceTitle: p.title || 'Untitled', ...(p.icon ? { sourceIcon: p.icon } : {}) } });
+  }
+  const dbs = ctx.db.table<{ id: Id; primaryPropId: Id }>('db_databases');
+  for (const r of ctx.db.table<RowRecord>('db_rows').values()) {
+    const doc = r.deletedAt ? undefined : ctx.docs.get(r.id)?.doc;
+    const home = doc && ctx.pages.get(r.databaseId);
+    if (!doc || !home || home.deletedAt || home.workspaceId !== target.workspaceId) continue;
+    const title = r.values[dbs.get(r.databaseId)?.primaryPropId ?? ''] as { v?: { text?: string }[] } | undefined;
+    const icon = r.icon ?? home.icon;
+    out.push({
+      doc,
+      updatedAt: r.updatedAt,
+      source: {
+        sourceId: r.id,
+        sourceTitle: (title?.v ?? []).map((t) => t.text ?? '').join('') || 'Untitled',
+        ...(icon ? { sourceIcon: icon } : {}),
+        sourceKind: 'row',
+        sourcePath: [...ctx.pages.ancestors(home.id), home].map((x) => x.title || 'Untitled'),
+      },
+    });
+  }
+  return out;
+}
+
 function snippetText(container: TipTapNode | null, target: Id, ctx: MockCtx): { text: string; at: number | null } {
   let text = '';
   let at: number | null = null;
@@ -312,27 +357,35 @@ export const handlers: MockHandlers = {
   page_backlinks: (req, ctx) => {
     const target = ctx.pages.require(req.id);
     const out: Backlink[] = [];
-    for (const p of ctx.pages.table().values()) {
-      if (p.deletedAt || p.id === target.id || p.workspaceId !== target.workspaceId) continue;
-      const d = ctx.docs.get(p.id);
-      if (!d) continue;
+    for (const p of notesOf(ctx, target)) {
       const seenBlocks = new Set<string>();
-      for (const link of outgoingLinks(d.doc)) {
+      for (const link of outgoingLinks(p.doc)) {
         if (link.targetPageId !== target.id || seenBlocks.has(link.blockId)) continue;
         seenBlocks.add(link.blockId);
         // Page mentions read as "@<current title>", as Rust's page_backlinks writes them (ED-29).
-        const { text: raw, at } = snippetText(findBlock(d.doc, link.blockId), target.id, ctx);
+        const { text: raw, at } = snippetText(findBlock(p.doc, link.blockId), target.id, ctx);
         const text = raw.replace(/\s+/g, ' ').trim();
-        const offset = at ?? link.offset;
-        const start = Math.max(0, offset - 60);
-        const end = Math.min(text.length, offset + 60);
-        const snippet = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}` || p.title;
-        const bl: Backlink = { sourceId: p.id, sourceTitle: p.title || 'Untitled', blockId: link.blockId, snippet };
-        if (p.icon) bl.sourceIcon = p.icon;
-        out.push(bl);
+        out.push({ ...p.source, blockId: link.blockId, snippet: around(text, at ?? link.offset, 0) || p.source.sourceTitle });
       }
     }
     return out.sort((a, b2) => a.sourceTitle.localeCompare(b2.sourceTitle));
+  },
+
+  // Rust `page_unlinked_mentions`: the title as whole words, where nothing links here yet.
+  page_unlinked_mentions: (req, ctx) => {
+    const target = ctx.pages.require(req.id);
+    const words = tokenize(target.title);
+    if (target.title.replace(/[^\p{L}\p{N}]/gu, '').length < 4) return [];
+    const says = new RegExp(`(?<![\\p{L}\\p{N}])${words.join('[^\\p{L}\\p{N}]+')}(?![\\p{L}\\p{N}])`, 'u');
+    const out: Backlink[] = [];
+    for (const p of notesOf(ctx, target).sort((a, b2) => b2.updatedAt - a.updatedAt)) {
+      if (outgoingLinks(p.doc).some((l) => l.targetPageId === target.id)) continue;
+      walkBlocks(p.doc, (v) => {
+        const m = says.exec(fold(v.text));
+        if (m) out.push({ ...p.source, blockId: v.id, snippet: around(v.text, m.index, m[0].length) });
+      });
+    }
+    return out.slice(0, Math.max(1, Math.min(200, req.limit)));
   },
 
   page_outline: (req, ctx) => {

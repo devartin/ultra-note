@@ -16,6 +16,8 @@
  *   links between pages become mentions (unresolved ones are reported with the page they are on). The whole import is
  *   one `import_undo` unit.
  */
+import { undoStatement } from './finance';
+import { ESCAPED, highlightAll } from '../lib/highlight';
 import { BackendError } from '../../errors';
 import type { BlockColor, CellValue, Id, ImportKind, TipTapDoc, TipTapNode } from '../../types';
 import type { GrantsService, MockCallCtx, MockCtx, MockHandlers } from '../ctx';
@@ -253,7 +255,7 @@ interface Frame {
  *  `EmptyWiki`). */
 type LinkState =
   | { k: 'href' }
-  | { k: 'page'; id: Id | undefined; target: string; start: number }
+  | { k: 'page'; id: Id | undefined; target: string; heading?: string; start: number }
   | { k: 'image'; src: string }
   | { k: 'emptyWiki'; start: number; target: string; pothole: boolean }
   /** An `emp://page/<id>` link to a page of the workspace (Rust `Internal`, fix round 5). */
@@ -473,6 +475,9 @@ class MdBuilder {
     for (const blk of p) this.pushContainer(this.wrap(blk));
   }
 
+  /** The text event being read follows a backslash in the source. */
+  escaped = false;
+
   text(t: string) {
     if (!t || this.links[this.links.length - 1]?.k === 'image') return;
     this.inline.push(textNode(t, this.marks));
@@ -546,7 +551,7 @@ class MdBuilder {
       case 'end':
         return this.end(ev.tag);
       case 'text':
-        return this.text(ev.text);
+        return this.text(this.escaped && ev.text.startsWith('=') ? ESCAPED + ev.text : ev.text);
       case 'code':
         this.inline.push({ type: 'text', text: ev.text, marks: [...this.marks.map((m) => ({ ...m })), { type: 'code' }] });
         return;
@@ -662,7 +667,9 @@ class MdBuilder {
         if (tag.wiki && !trimWs(decoded)) this.links.push({ k: 'emptyWiki', start: this.inline.length, target: dest, pothole: !!tag.pothole });
         else if (tag.wiki || local) {
           const target = decoded.split('#')[0];
-          this.links.push({ k: 'page', id: target ? this.cx.resolvePage?.(target) : undefined, target, start: this.inline.length });
+          // `[[Page#Heading]]`: the page opens there; a block reference (`#^id`) names no heading (Rust `heading`).
+          const heading = tag.wiki && decoded.includes('#') ? decoded.slice(decoded.lastIndexOf('#') + 1).trim() : '';
+          this.links.push({ k: 'page', id: target ? this.cx.resolvePage?.(target) : undefined, target, ...(heading && !heading.startsWith('^') ? { heading } : {}), start: this.inline.length });
         } else if (allowedHref(dest)) {
           this.marks.push({ type: 'link', attrs: { href: dest } });
           this.links.push({ k: 'href' });
@@ -819,7 +826,7 @@ class MdBuilder {
           this.text(l.pothole ? `[[${l.target}|${label}]]` : `[[${label}]]`);
         } else if (l?.k === 'page') {
           const label = plain(this.inline.splice(Math.min(l.start, this.inline.length)));
-          if (l.id) this.inline.push({ type: 'mention', attrs: { kind: 'page', pageId: l.id } });
+          if (l.id) this.inline.push({ type: 'mention', attrs: { kind: 'page', pageId: l.id, ...(l.heading ? { heading: l.heading } : {}) } });
           else {
             if (l.target) this.cx.unresolved?.push({ title: label || l.target, ref: l.target });
             this.text(label || l.target);
@@ -875,6 +882,7 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
   for (const ev of mdEvents(src)) {
     if (ev.t === 'text' && bld.readsText()) {
       if (ev.at !== null) bld.collectTags(src, ev.at, ev.text);
+      bld.escaped = ev.at !== null && src[ev.at - 1] === '\\';
       if (!bld.inline.length) bld.refLead = ev.at === null && /^\p{White_Space}/u.test(ev.text);
     }
     bld.event(ev);
@@ -883,7 +891,7 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
   bld.flushInline();
   while (bld.frames.length > 1) bld.popFrame();
   const pairs = frontSrc !== null ? parseFrontMatter(frontSrc) : [];
-  const blocks = bld.frames[0].children;
+  const blocks = highlightAll(bld.frames[0].children);
   // The page's own metadata (an Ultranote / Obsidian export's title, id and dates) is not shown again.
   const shown = pairs.filter(([k]) => !['title', 'id', 'emp_id', 'created', 'updated', 'aliases'].includes(k.toLowerCase()));
   if (shown.length) {
@@ -898,7 +906,7 @@ export function parseMarkdown(md: string, cx: MdContext = {}, opts: { takeTitle?
   if (pairs.length) out.frontMatter = Object.fromEntries(pairs);
   // The page is named by the file's `title:`, else by the heading it opens with (taken out of the text).
   const named = pairs.find(([k, v]) => k.toLowerCase() === 'title' && trimWs(v))?.[1] ?? (bld.titleDropped ? (bld.title ?? undefined) : undefined);
-  if (named !== undefined) out.title = named;
+  if (named !== undefined) out.title = named.replaceAll(ESCAPED, '');
   return out;
 }
 
@@ -1529,7 +1537,7 @@ async function importNotionFiles(ctx: MockCallCtx, files: Files, workspaceId: Id
       title: cleanTitle(it.title),
       icon: lucide('folder-open'),
       silent: true,
-    });
+    }, true); // Notion writes numbers with a decimal point wherever it runs
     warnings.push(...res.warnings);
     it.newId = res.databaseId;
     created.pageIds.push(res.databaseId);
@@ -1794,7 +1802,11 @@ export const handlers: MockHandlers = {
   },
 
   import_undo: (req, ctx) => {
+    const rows = undoStatement(ctx, req.importJobId);
+    if (rows !== null) return { removed: rows };
     const rec = imports(ctx).get(req.importJobId);
+    const taken = rec ? null : (ctx.services.get<(id: Id) => number | null>('db.undoImport')?.(req.importJobId) ?? null);
+    if (taken !== null) return { removed: taken };
     if (!rec) throw new BackendError('NOT_FOUND', 'That import can no longer be undone');
     const live = rec.pageIds.filter((id) => ctx.pages.table().has(id));
     const roots = rec.rootIds.filter((id) => ctx.pages.table().has(id));

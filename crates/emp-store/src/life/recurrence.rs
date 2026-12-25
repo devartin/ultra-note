@@ -88,16 +88,34 @@ impl Rule {
         &self.rule
     }
 
+    /// The rule as the parser wants it: an `UNTIL` that is a day (`20270301`, as the app writes it) means the whole of
+    /// that day where the rule lives, so it becomes that day's last second in UTC.
+    fn resolved(&self) -> String {
+        self.rule
+            .split(';')
+            .map(|part| {
+                let day = part
+                    .split_once('=')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("UNTIL"))
+                    .and_then(|(_, v)| NaiveDate::parse_from_str(v.trim(), "%Y%m%d").ok())
+                    .and_then(|d| d.and_hms_opt(23, 59, 59))
+                    .and_then(|t| self.tz.from_local_datetime(&t).latest());
+                match day {
+                    Some(t) => format!("UNTIL={}", t.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")),
+                    None => part.to_owned(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
     fn set(&self, start: NaiveDateTime) -> Result<RRuleSet, String> {
         let stamp = start.format("%Y%m%dT%H%M%S");
+        let rule = self.resolved();
         let src = if self.tz == Tz::UTC {
-            format!("DTSTART:{stamp}Z\nRRULE:{}", self.rule)
+            format!("DTSTART:{stamp}Z\nRRULE:{rule}")
         } else {
-            format!(
-                "DTSTART;TZID={}:{stamp}\nRRULE:{}",
-                self.tz.name(),
-                self.rule
-            )
+            format!("DTSTART;TZID={}:{stamp}\nRRULE:{rule}", self.tz.name())
         };
         src.parse::<RRuleSet>().map_err(|e| e.to_string())
     }
@@ -245,6 +263,54 @@ mod tests {
         assert_eq!(c.date().to_string(), "2026-11-14");
         let s = next_after(&r, dt("2026-11-11T18:00"), RecurrenceMode::Schedule).unwrap();
         assert_eq!(s.date().to_string(), "2026-11-13");
+    }
+
+    /// The rules `src/lib/nlp.ts` writes for what people type (power-day#1).
+    #[test]
+    fn typed_repeats_with_an_end_or_a_day_of_the_month() {
+        let days = |rule: &str, start: &str, tz: Option<&str>| -> Vec<String> {
+            Rule::parse(rule, start, tz)
+                .unwrap()
+                .between(dt("2026-12-24T00:00"), dt("2027-04-30T23:59"))
+                .iter()
+                .map(|d| d.format("%m-%d").to_string())
+                .collect()
+        };
+        // "every day for 2 weeks": fourteen days, the last one included, wherever the person is.
+        for tz in [None, Some("America/New_York"), Some("Asia/Tokyo")] {
+            let v = days("FREQ=DAILY;UNTIL=20270106", "2026-12-24", tz);
+            assert_eq!((v.len(), v[13].as_str()), (14, "01-06"), "{tz:?}");
+        }
+        let v = days(
+            "FREQ=DAILY;UNTIL=20270106",
+            "2026-12-24T20:00:00",
+            Some("America/New_York"),
+        );
+        assert_eq!(v.len(), 14, "a late hour of the last day still counts");
+        assert_eq!(
+            days("FREQ=MONTHLY;BYDAY=-1FR", "2026-12-25", None),
+            ["12-25", "01-29", "02-26", "03-26", "04-30"]
+        );
+        assert_eq!(
+            days("FREQ=MONTHLY;BYDAY=1MO", "2027-01-04", None),
+            ["01-04", "02-01", "03-01", "04-05"]
+        );
+        assert_eq!(
+            days("FREQ=MONTHLY;BYMONTHDAY=1,15", "2027-01-01", None).len(),
+            8
+        );
+        assert_eq!(
+            days("FREQ=MONTHLY;BYMONTHDAY=-1", "2026-12-31", None),
+            ["12-31", "01-31", "02-28", "03-31", "04-30"]
+        );
+        assert_eq!(
+            days("FREQ=WEEKLY;INTERVAL=2;BYDAY=TU", "2026-12-29", None)[..3],
+            ["12-29", "01-12", "01-26"]
+        );
+        // After the last day there is no next one.
+        let r = Rule::parse("FREQ=DAILY;INTERVAL=2;UNTIL=20270301", "2026-12-25", None).unwrap();
+        assert!(next_after(&r, dt("2027-03-01T23:59"), RecurrenceMode::Schedule).is_none());
+        assert!(next_after(&r, dt("2027-03-05T12:00"), RecurrenceMode::Completion).is_none());
     }
 
     #[test]

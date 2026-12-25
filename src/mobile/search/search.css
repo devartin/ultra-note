@@ -1,0 +1,72 @@
+/* Search on the iPhone. Rows and heads are the kit's. */
+.ph-search-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: 10px 0 0;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-field, var(--bg-well));
+  box-shadow: var(--edge-field);
+  color: var(--icon);
+}
+.ph-search-field:focus-within {
+  box-shadow: var(--edge-focus);
+}
+.ph-search-field > svg {
+  flex: none;
+}
+.ph-search-field > input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: max(16px, calc(17px * var(--type-scale)));
+  appearance: none;
+}
+.ph-search-field > input::placeholder {
+  color: var(--text-tertiary);
+}
+.ph-search-field > input::-webkit-search-cancel-button {
+  display: none;
+}
+.ph-search-field > button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-inline-end: -4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--icon);
+}
+/* The one that is most likely meant. */
+.ph-search-best {
+  margin-top: 14px;
+}
+.ph-search-best + .ph-section {
+  margin-top: 18px;
+}
+.ph-search-none {
+  padding: 36px 0 0;
+}
+.ph-search-none > p {
+  margin: 0 0 18px;
+  font-size: calc(20px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(28 / 20);
+  letter-spacing: -0.014em;
+  overflow-wrap: anywhere;
+}
+.ph-search-none > div {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}

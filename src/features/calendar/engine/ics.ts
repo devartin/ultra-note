@@ -14,6 +14,9 @@ export interface IcsEvent {
   location?: string;
   description?: string;
   rrule?: string;
+  /** Written with a rule: the zone its clock time is kept in, and the days it leaves out. */
+  tz?: string;
+  skipped?: string[];
 }
 
 const MAX_EVENTS = 5000;
@@ -83,7 +86,7 @@ export function parseIcs(text: string): { events: IcsEvent[]; calendarName?: str
         if (!end) end = cur.start;
         // DTEND for all-day events is exclusive in iCalendar; we store inclusive ends.
         if (cur.allDay && cur.end && cur.end > cur.start) end = addDaysIso(cur.end, -1);
-        events.push({ uid: cur.uid ?? `ics-${events.length}`, kind: cur.kind ?? 'event', title: cur.title || 'Untitled event', start: cur.start, end, allDay: !!cur.allDay, location: cur.location, description: cur.description, rrule: cur.rrule });
+        events.push({ uid: cur.uid ?? `ics-${events.length}`, kind: cur.kind ?? 'event', title: cur.title || 'Untitled event', start: cur.start, end, allDay: !!cur.allDay, location: cur.location, description: cur.description, rrule: cur.rrule, ...(cur.skipped ? { skipped: cur.skipped } : {}) });
       } else if (cur.kind === 'todo') {
         events.push({ uid: cur.uid ?? `todo-${events.length}`, kind: 'todo', title: cur.title || 'Untitled task', start: '', end: '', allDay: true, description: cur.description });
       }
@@ -129,6 +132,9 @@ export function parseIcs(text: string): { events: IcsEvent[]; calendarName?: str
       case 'RRULE':
         cur.rrule = value;
         break;
+      case 'EXDATE':
+        cur.skipped = [...(cur.skipped ?? []), ...value.split(',').flatMap((v) => parseDate(v, params)?.iso.slice(0, 10) ?? [])];
+        break;
       default:
         break;
     }
@@ -167,7 +173,7 @@ export function expand(ev: IcsEvent, from: string, to: string, cap = 500): IcsEv
     else if (freq === 'MONTHLY') hit = d.getDate() === new Date(`${startDay}T12:00:00`).getDate();
     else if (freq === 'YEARLY') hit = day.slice(5) === startDay.slice(5);
     else hit = diffDays === 0;
-    if (hit) emit(day);
+    if (hit && !ev.skipped?.includes(day)) emit(day);
   }
   return out;
 }
@@ -176,6 +182,12 @@ function fmtDate(iso: string, allDay: boolean): string {
   if (allDay) return iso.slice(0, 10).replace(/-/g, '');
   const d = new Date(iso);
   return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+}
+
+/** `20270304T210000`: a moment on the clock of `tz`. */
+function wall(iso: string, tz: string): string {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+  return `${p.year}${p.month}${p.day}T${p.hour}${p.minute}${p.second}`;
 }
 
 function fold(line: string): string {
@@ -196,6 +208,9 @@ export function writeIcs(events: IcsEvent[], name = 'Ultranote', stamp = new Dat
     lines.push('BEGIN:VEVENT', `UID:${e.uid}`, `DTSTAMP:${dtstamp}`);
     if (e.allDay) {
       lines.push(`DTSTART;VALUE=DATE:${fmtDate(e.start, true)}`, `DTEND;VALUE=DATE:${fmtDate(addDaysIso(e.end.slice(0, 10) || e.start.slice(0, 10), 1), true)}`);
+    } else if (e.rrule && e.tz) {
+      // A repeating event keeps its clock time: written in its zone, not in UTC (as Rust does).
+      lines.push(`DTSTART;TZID=${e.tz}:${wall(e.start, e.tz)}`, `DTEND;TZID=${e.tz}:${wall(e.end || e.start, e.tz)}`);
     } else {
       lines.push(`DTSTART:${fmtDate(e.start, false)}`, `DTEND:${fmtDate(e.end || e.start, false)}`);
     }
@@ -203,6 +218,10 @@ export function writeIcs(events: IcsEvent[], name = 'Ultranote', stamp = new Dat
     if (e.location) lines.push(`LOCATION:${escapeText(e.location)}`);
     if (e.description) lines.push(`DESCRIPTION:${escapeText(e.description)}`);
     if (e.rrule) lines.push(`RRULE:${e.rrule}`);
+    for (const day of e.skipped ?? []) {
+      const d = day.replace(/-/g, '');
+      lines.push(e.allDay ? `EXDATE;VALUE=DATE:${d}` : e.tz ? `EXDATE;TZID=${e.tz}:${d}${wall(e.start, e.tz).slice(8)}` : `EXDATE:${d}${fmtDate(e.start, false).slice(8)}`);
+    }
     lines.push('END:VEVENT');
   }
   lines.push('END:VCALENDAR');

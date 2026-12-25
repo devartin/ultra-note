@@ -2,12 +2,13 @@ import {
   AreaSeries, CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle,
   type IChartApi, type ISeriesApi, type MouseEventParams, type SeriesType, type Time, type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { cn } from "@/lib/cn";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { wordsTag } from "@/lib/dates";
 import { summarizeSeries } from "./a11y";
 import { MASK, valueFormatter, withAlpha, type ValueFormat } from "./axis";
 import { ChartFrame } from "./ChartFrame";
-import { useChartTheme, type ChartTheme } from "./theme";
+import { vars } from "./vars";
+import { AREA, resolveVar, useChartTheme, type ChartTheme } from "./theme";
 
 export interface Ohlcv {
   /** Unix seconds (UTC) or 'YYYY-MM-DD'. */
@@ -24,7 +25,7 @@ export type CandleMode = "candles" | "line" | "area";
 export interface CandleChartProps {
   data: Ohlcv[];
   mode?: CandleMode;
-  /** SMA periods to overlay (default 20/50/200 in categorical colours 2/4/6, §13.5). */
+  /** SMA periods to overlay (default 20/50/200): told apart by their line (solid, dashed, dotted), not by hue. */
   sma?: number[];
   volume?: boolean;
   height?: number;
@@ -39,7 +40,27 @@ export interface CandleChartProps {
   className?: string;
 }
 
-const SMA_COLORS = [1, 3, 5]; // categorical indices 2, 4, 6
+/** The averages, in the order given: the accent, then quiet ink, solid and dashed. `key` draws the same line in the legend. */
+const SMA_LINES = [
+  { ink: "area", style: LineStyle.Solid, key: "accent" },
+  { ink: "textTertiary", style: LineStyle.Solid, key: "solid" },
+  { ink: "textTertiary", style: LineStyle.Dashed, key: "dashed" },
+] as const;
+
+/** An average by what it is over: "20-day average", or weeks and months where each point of the chart is one. */
+export function averageName(data: readonly Pick<Ohlcv, "time">[], period: number): string {
+  const at = (t: number | string) => (typeof t === "number" ? t * (t < 1e11 ? 1000 : 1) : Date.parse(t));
+  const n = data.length;
+  const gap = n > 1 ? (at(data[n - 1].time) - at(data[0].time)) / (n - 1) / 86_400_000 : 1;
+  return `${period}-${gap < 4 ? "day" : gap < 15 ? "week" : "month"} average`;
+}
+
+/** The theme with the accent as a concrete colour: a canvas cannot read var(). */
+type Inks = ChartTheme & { area: string };
+const smaLook = (t: Inks, i: number) => {
+  const l = SMA_LINES[i % SMA_LINES.length];
+  return { color: t[l.ink], lineStyle: l.style, lineWidth: 1 as const };
+};
 
 export function sma(data: readonly Ohlcv[], period: number): { time: Time; value: number }[] {
   const out: { time: Time; value: number }[] = [];
@@ -56,37 +77,43 @@ function toTime(t: number | string): Time {
   return (typeof t === "number" ? (t as UTCTimestamp) : t) as Time;
 }
 
-function chartOptions(t: ChartTheme, fmt: (n: number) => string) {
-  const cross = withAlpha(t.textTertiary, 0.5);
+/** At least this many text heights between two price lines: two or three lines, as the other charts have. */
+const LINES_APART = 7.5;
+/** Closer to the price tag than this (px), a price on the axis would stand under it. */
+const TAG_ROOM = 18;
+
+function chartOptions(t: ChartTheme, fmt: (n: number) => string, floor: number, underTag: (price: number) => boolean) {
+  const cross = withAlpha(t.text, 0.3);
+  const price = (p: number) => (t.privacy ? MASK : p < floor ? "" : fmt(p));
   return {
     layout: {
       background: { type: ColorType.Solid, color: "transparent" },
       textColor: t.textTertiary,
       fontFamily: t.fontFamily,
-      fontSize: 11,
+      fontSize: 12,
       attributionLogo: false,
     },
-    // No gridlines (§6.3): the axis stays quiet; the dotted price line is the only reference.
-    grid: { vertLines: { visible: false }, horzLines: { visible: false } },
-    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.24 } },
-    timeScale: { borderVisible: false, rightOffset: 6, barSpacing: 8, minBarSpacing: 2, fixLeftEdge: true },
+    grid: { vertLines: { visible: false }, horzLines: { visible: true, color: t.grid, style: LineStyle.Solid } },
+    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.24 }, tickMarkDensity: LINES_APART },
+    timeScale: { borderVisible: false, rightOffset: 6, barSpacing: 8, minBarSpacing: 2, fixLeftEdge: true, allowBoldLabels: false },
     crosshair: {
       mode: CrosshairMode.Magnet,
-      vertLine: { color: cross, style: LineStyle.Dashed, width: 1 as const, labelBackgroundColor: t.text },
-      horzLine: { color: cross, style: LineStyle.Dashed, width: 1 as const, labelBackgroundColor: t.text },
+      vertLine: { color: cross, style: LineStyle.Solid, width: 1 as const, labelBackgroundColor: t.text },
+      horzLine: { color: cross, style: LineStyle.Solid, width: 1 as const, labelBackgroundColor: t.text },
     },
-    localization: { priceFormatter: (p: number) => (t.privacy ? MASK : fmt(p)) },
+    localization: { locale: wordsTag(), priceFormatter: price, tickmarksPriceFormatter: (all: number[]) => all.map((p) => (underTag(p) ? "" : price(p))) },
     handleScale: { axisPressedMouseMove: { time: true, price: false } },
   };
 }
 
 /**
- * lightweight-charts v5 wrapper (§13.5): transparent layout, tertiary 11px text in the UI face (--font-ui), no gridlines,
- * magnet dashed crosshair, gain/loss candles without borders, volume histogram on its own scale (alpha .35),
- * Line/Area/Candles modes and SMA overlays. Theme changes call applyOptions — the chart is never recreated.
+ * lightweight-charts v5 wrapper: transparent layout, quiet 12px text in the UI face, faint level lines, a 1px crosshair. Candles
+ * take the muted gain and loss colours; up is outlined and down is filled, so they read without colour too (and with the "one
+ * colour" number setting); volume is a quiet row of ink. Theme changes call applyOptions and a resize goes to
+ * the library's own observer — the chart is never recreated.
  */
 export function CandleChart({ data, mode = "candles", sma: smaPeriods = [20, 50, 200], volume = true, height = 320, format = "money", currency = "USD", onCrosshair, header, loading, cached, summaryLabel = "Price", className }: CandleChartProps) {
-  const t = useChartTheme();
+  const theme = useChartTheme();
   const fmt = useMemo(() => valueFormatter(format, currency), [format, currency]);
   const host = useRef<HTMLDivElement | null>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -94,23 +121,34 @@ export function CandleChart({ data, mode = "candles", sma: smaPeriods = [20, 50,
   const vol = useRef<ISeriesApi<"Histogram"> | null>(null);
   const smaSeries = useRef<ISeriesApi<"Line">[]>([]);
   const [ready, setReady] = useState(false);
+  // The room kept for volume can run the axis below zero: a price that was never negative gets no label there.
+  const floor = useMemo(() => (data.every((d) => d.low >= 0) ? 0 : -Infinity), [data]);
+  // An index has no volume: no row of empty marks under it.
+  const hasVolume = useMemo(() => volume && data.some((d) => (d.volume ?? 0) > 0), [volume, data]);
   const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const t = useMemo<Inks>(() => ({ ...theme, area: el ? resolveVar(el, AREA) : theme.text }), [theme, el]);
   const cb = useRef(onCrosshair);
   cb.current = onCrosshair;
-  const dataRef = useRef(data);
-  dataRef.current = data;
+  const byTime = useMemo(() => new Map(data.map((d) => [String(toTime(d.time)), d])), [data]);
+  const barsRef = useRef(byTime);
+  barsRef.current = byTime;
+  const last = useRef<number | undefined>(undefined);
+  last.current = data.at(-1)?.close;
+  const underTag = useCallback((price: number) => {
+    const [at, tag] = [price, last.current].map((p) => (p === undefined ? null : (main.current?.priceToCoordinate(p) ?? null)));
+    return at !== null && tag !== null && Math.abs(at - tag) < TAG_ROOM;
+  }, []);
 
   // Create once per host element.
   useEffect(() => {
     if (!el) return;
     host.current = el;
-    const c = createChart(el, { ...chartOptions(t, fmt), autoSize: true });
+    const c = createChart(el, { ...chartOptions(t, fmt, floor, underTag), autoSize: true });
     chart.current = c;
     const onMove = (p: MouseEventParams<Time>) => {
       if (!cb.current) return;
       if (!p.time || !p.point || p.point.x < 0) return cb.current(null);
-      const bar = dataRef.current.find((d) => String(toTime(d.time)) === String(p.time));
-      cb.current(bar ?? null);
+      cb.current(barsRef.current.get(String(p.time)) ?? null);
     };
     c.subscribeCrosshairMove(onMove);
     setReady(true);
@@ -130,13 +168,12 @@ export function CandleChart({ data, mode = "candles", sma: smaPeriods = [20, 50,
   useEffect(() => {
     const c = chart.current;
     if (!c) return;
-    c.applyOptions(chartOptions(t, fmt));
+    c.applyOptions(chartOptions(t, fmt, floor, underTag));
     if (main.current) main.current.applyOptions(mainOptions(mode, t) as never);
-    vol.current?.applyOptions({ color: withAlpha(t.textTertiary, 0.35) });
-    smaSeries.current.forEach((s, i) => s.applyOptions({ color: t.categorical[SMA_COLORS[i % 3]] }));
+    smaSeries.current.forEach((s, i) => s.applyOptions(smaLook(t, i)));
     if (vol.current) vol.current.setData(volumeData(data, t));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, fmt, ready]);
+  }, [t, fmt, floor, ready]);
 
   // Main series by mode.
   useEffect(() => {
@@ -167,7 +204,7 @@ export function CandleChart({ data, mode = "candles", sma: smaPeriods = [20, 50,
   useEffect(() => {
     const c = chart.current;
     if (!c) return;
-    if (!volume) {
+    if (!hasVolume) {
       if (vol.current) c.removeSeries(vol.current);
       vol.current = null;
       return;
@@ -178,7 +215,7 @@ export function CandleChart({ data, mode = "candles", sma: smaPeriods = [20, 50,
     }
     vol.current.setData(volumeData(data, t));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [volume, data, ready]);
+  }, [hasVolume, data, ready]);
 
   // SMA overlays.
   useEffect(() => {
@@ -188,8 +225,7 @@ export function CandleChart({ data, mode = "candles", sma: smaPeriods = [20, 50,
     smaSeries.current = smaPeriods
       .filter((p) => data.length >= p)
       .map((p, i) => {
-        const s = c.addSeries(LineSeries, { color: t.categorical[SMA_COLORS[i % 3]], lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: "" });
-        s.applyOptions({ lineWidth: 1.25 as never });
+        const s = c.addSeries(LineSeries, { ...smaLook(t, i), lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: "" });
         s.setData(sma(data, p));
         return s;
       });
@@ -211,45 +247,36 @@ export function CandleChart({ data, mode = "candles", sma: smaPeriods = [20, 50,
       header={header}
       className={className}
       footer={
-        <div className="flex items-center gap-3 mt-1.5 text-tertiary" style={{ fontSize: 11 }}>
+        <div className="ch-legend">
           {mode !== "line" && smaPeriods.length
             ? smaPeriods.map((p, i) => (
-                <span key={p} className="inline-flex items-center gap-1.5">
-                  <span style={{ width: 10, height: 2, background: t.categorical[SMA_COLORS[i % 3]] }} />
-                  SMA {p}
+                <span key={p}>
+                  <i className="ch-legend-line" data-line={SMA_LINES[i % SMA_LINES.length].key} />
+                  {averageName(data, p)}
                 </span>
               ))
             : null}
-          <span className="ml-auto">Charts by TradingView Lightweight Charts™</span>
+          <span className="ch-legend-end">Charts by TradingView Lightweight Charts™</span>
         </div>
       }
     >
-      {() => <div ref={setEl} className={cn("w-full h-full")} style={{ animation: t.reducedMotion ? undefined : "emp-fade-in 200ms cubic-bezier(.2,0,0,1) both" }} />}
+      {() => <div ref={setEl} className="ch-canvas emp-fade-enter" style={vars({ "--h": `${height}px` })} />}
     </ChartFrame>
   );
 }
 
-function mainOptions(mode: CandleMode, t: ChartTheme) {
+function mainOptions(mode: CandleMode, t: Inks) {
   if (mode === "candles") {
-    return { upColor: t.gain, downColor: t.loss, wickUpColor: t.gain, wickDownColor: t.loss, borderVisible: false, priceLineColor: t.textTertiary, priceLineStyle: LineStyle.Dotted };
+    // An up body is paper inside its outline; below about 5px a bar the outline is all there is, which still reads as light.
+    return { upColor: t.canvas, borderUpColor: t.gain, wickUpColor: t.gain, downColor: t.loss, borderDownColor: t.loss, wickDownColor: t.loss, borderVisible: true, priceLineColor: t.textTertiary, priceLineStyle: LineStyle.Dotted };
   }
-  if (mode === "area") {
-    return {
-      // Flat 6% ink wash, never a gradient (§6.3): both stops are the same colour.
-      lineColor: t.chartLine,
-      topColor: withAlpha(t.chartLine, 0.06),
-      bottomColor: withAlpha(t.chartLine, 0.06),
-      lineWidth: 2,
-      priceLineColor: t.textTertiary,
-      priceLineStyle: LineStyle.Dotted,
-      crosshairMarkerRadius: 4,
-      crosshairMarkerBorderColor: t.canvas,
-      crosshairMarkerBackgroundColor: t.chartLine,
-    };
-  }
-  return { color: t.chartLine, lineWidth: 2, priceLineColor: t.textTertiary, priceLineStyle: LineStyle.Dotted, crosshairMarkerRadius: 4, crosshairMarkerBorderColor: t.canvas, crosshairMarkerBackgroundColor: t.chartLine };
+  const line = { lineWidth: 2 as const, priceLineColor: t.textTertiary, priceLineStyle: LineStyle.Dotted, crosshairMarkerRadius: 4, crosshairMarkerBorderColor: t.canvas, crosshairMarkerBackgroundColor: t.area };
+  // A flat fill, never a gradient: both stops are the same colour.
+  if (mode === "area") return { ...line, lineColor: t.area, topColor: withAlpha(t.area, 0.09), bottomColor: withAlpha(t.area, 0.09) };
+  return { ...line, color: t.area };
 }
 
-function volumeData(data: readonly Ohlcv[], t: ChartTheme) {
-  return data.map((d) => ({ time: toTime(d.time), value: d.volume ?? 0, color: withAlpha(d.close >= d.open ? t.gain : t.loss, 0.35) }));
+function volumeData(data: readonly Ohlcv[], t: Inks) {
+  const ink = withAlpha(t.text, 0.14);
+  return data.map((d) => ({ time: toTime(d.time), value: d.volume ?? 0, color: ink }));
 }

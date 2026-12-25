@@ -97,7 +97,7 @@ export default async function run({ shots }) {
     check(state === 'ready', `apps build on Home (state ${state})`);
     await u.shot('03-home-ready');
     const text = await u.text('main');
-    for (const t of ['New document', 'New spreadsheet', 'New project', 'Add an app', 'Import', 'Getting started']) check(text.includes(t), `Home lacks "${t}"`);
+    for (const t of ['New document', 'New spreadsheet', 'New project', 'Add an app', 'Import', 'First steps']) check(text.includes(t), `Home lacks "${t}"`);
     check(!/Life apps|Life OS|Money HQ/.test(text), 'Home uses plain app names');
     check(await s.exec(`return !!document.querySelector('.emp-sb, aside') && /Sam.s workspace|Sam’s/.test(document.body.innerText)`), 'the workspace is named after the person');
 
@@ -210,7 +210,7 @@ export default async function run({ shots }) {
     const vis2 = await visibleAt(s);
     check(vis2 !== null && vis2 <= VISIBLE_MS, `relaunch: window visible after ${vis2} ms`);
     await waitBoot(s, u);
-    await u.waitText('Getting started', 20000).catch(() => failures.push('relaunch did not open Home'));
+    await u.waitText('First steps', 20000).catch(() => failures.push('relaunch did not open Home'));
     check(!(await u.has('Welcome to Ultranote')), 'relaunch showed first run again');
     await u.shot('08-relaunch');
     failures.push(...(await readyProblems(s, home, 'relaunch')));

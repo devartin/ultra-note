@@ -70,6 +70,21 @@ fn remote_key(s: &Session, provider: &str, remote_id: &str) -> Result<String> {
     Ok(k.chars().take(32).collect())
 }
 
+/// Files every link under the vault's new key ([`Store::recover_device_key`]).
+pub(crate) fn rekey(tx: &Connection, codec: &Codec) -> Result<()> {
+    for l in read_links(tx, codec, &format!("SELECT {COLS} FROM sync_links"), [])? {
+        let k = codec
+            .keys()
+            .blind_index(&format!("sync:{}", l.provider), l.remote_id.as_bytes())?;
+        let k: String = k.chars().take(32).collect();
+        tx.execute(
+            "UPDATE sync_links SET remote_key = ?2 WHERE id = ?1",
+            params![l.id, k],
+        )?;
+    }
+    Ok(())
+}
+
 const COLS: &str = "id, provider, local_id, updated_at, rev, enc, payload";
 
 fn read_links(

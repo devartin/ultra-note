@@ -375,9 +375,7 @@
     "monthly_reset": 1
    },
    "warnings": [],
-   "recommendations": {
-    "style": "gtd"
-   }
+   "recommendations": {}
   },
   {
    "app": "habits",

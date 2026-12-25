@@ -182,11 +182,47 @@ function arityText(name: string, min: number, max: number): string {
   return `${name} needs ${min} to ${max} values${sep}.`;
 }
 
+/** The common functions as Excel names them in other languages: a formula is written with the English names here. */
+const ELSEWHERE: Record<string, string> = Object.fromEntries(
+  [
+    'SUM SUMME SOMME SUMA SOMMA SOM',
+    'AVERAGE MITTELWERT MOYENNE PROMEDIO MEDIA GEMIDDELDE',
+    'COUNT ANZAHL NB CONTAR CONTA.NUMERI AANTAL',
+    'COUNTA ANZAHL2 NBVAL CONTARA CONTA.VALORI AANTALARG',
+    'IF WENN SI SE ALS',
+    'IFERROR WENNFEHLER SIERREUR SI.ERROR SE.ERRORE SEERRO ALS.FOUT',
+    'SUMIF SUMMEWENN SOMME.SI SUMAR.SI SOMMA.SE SOMASE SOM.ALS',
+    'SUMIFS SUMMEWENNS SOMME.SI.ENS SUMAR.SI.CONJUNTO SOMMA.PIÙ.SE SOMASES',
+    'COUNTIF ZÄHLENWENN NB.SI CONTAR.SI CONTA.SE CONT.SE AANTAL.ALS',
+    'VLOOKUP SVERWEIS RECHERCHEV BUSCARV BUSCAR.V CERCA.VERT PROCV VERT.ZOEKEN',
+    'XLOOKUP XVERWEIS RECHERCHEX BUSCARX CERCA.X PROCX X.ZOEKEN',
+    'ROUND RUNDEN ARRONDI REDONDEAR ARROTONDA ARRED AFRONDEN',
+    'TODAY HEUTE AUJOURDHUI AUJOURD.HUI HOY OGGI HOJE VANDAAG',
+    'NOW JETZT MAINTENANT AHORA ADESSO AGORA NU',
+    'DATE DATUM FECHA DATA',
+    'YEAR JAHR ANNEE AÑO ANNO ANO JAAR',
+    'MONTH MONAT MOIS MES MESE MÊS MAAND',
+    'PMT RMZ VPM PAGO RATA PGTO BET',
+  ].flatMap((l) => {
+    const [name, ...others] = l.split(' ');
+    return others.map((o) => [o, name]);
+  }),
+);
+
+/** The first function of a formula that goes by another name here. */
+function foreignFunction(formula: string): { typed: string; name: string } | null {
+  for (const [, fn] of formula.replace(/"[^"]*"/g, '').matchAll(/([\p{L}_][\p{L}\d_.]*)\s*\(/gu)) {
+    const typed = fn.toUpperCase();
+    if (Object.hasOwn(ELSEWHERE, typed)) return { typed, name: ELSEWHERE[typed] };
+  }
+  return null;
+}
+
 /**
  * A formula or cell error in plain words: the parser's position spans ("(at 3..4)") are dropped and the common
  * messages are explained the way a newcomer would understand them.
  */
-export function friendlyFormulaError(message: string): string {
+export function friendlyFormulaError(message: string, formula = ''): string {
   const m = message.replace(/\s*\((?:at\s+)?\d+\.\.\d+\)\s*$/, '').trim();
   const known: [RegExp, string | ((x: RegExpExecArray) => string)][] = [
     [/^Unexpected end of formula$/i, 'This formula isn’t finished. Add the missing value or closing bracket.'],
@@ -199,6 +235,10 @@ export function friendlyFormulaError(message: string): string {
     [/^Unknown function or name\.?$/i, 'There is no function or named range with that name. Check the spelling.'],
     [/^([A-Z][A-Z0-9._]*) takes (\d+)(?: to (\d+))? arguments?$/, (x) => arityText(x[1], Number(x[2]), Number(x[3] ?? x[2]))],
   ];
+  if (/^Unknown function or name\.?$|doesn’t recognise\.?$/i.test(m)) {
+    const hint = foreignFunction(formula);
+    if (hint) return `There is no function ${hint.typed}. Did you mean ${hint.name}?`;
+  }
   for (const [re, out] of known) {
     const x = re.exec(m);
     if (x) return typeof out === 'string' ? out : out(x);

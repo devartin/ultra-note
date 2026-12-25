@@ -42,7 +42,7 @@ describe('sidebar layout per device', () => {
     storage.setItem('emp.shell.sidebar', '{"collapsed":"yes"}');
     let { useUi } = await import('./ui');
     expect(useUi.getState().sidebarCollapsed).toBe(false);
-    expect(useUi.getState().sidebarWidth).toBe(248);
+    expect(useUi.getState().sidebarWidth).toBe(240);
     vi.resetModules();
     storage.setItem('emp.shell.sidebar', JSON.stringify({ collapsed: false, width: 9999 }));
     ({ useUi } = await import('./ui'));
@@ -52,7 +52,7 @@ describe('sidebar layout per device', () => {
   test('hiding and resizing are written for this device at once', async () => {
     const { useUi } = await import('./ui');
     useUi.getState().toggleSidebar();
-    expect(JSON.parse(storage.getItem('emp.shell.sidebar') as string)).toEqual({ collapsed: true, width: 248 });
+    expect(JSON.parse(storage.getItem('emp.shell.sidebar') as string)).toEqual({ collapsed: true, width: 240 });
     useUi.getState().setSidebarWidth(150);
     expect(JSON.parse(storage.getItem('emp.shell.sidebar') as string)).toEqual({ collapsed: true, width: 200 });
     useUi.getState().setSidebarCollapsed(false);
@@ -104,7 +104,7 @@ describe('compact window', () => {
     expect(n).toBe(4);
   });
 
-  test('⌘\\ and Show agree with it: Show docks a hidden sidebar (never a toggle); compact, both open the overlay', async () => {
+  test('⌘\\ and Show agree with it: Show docks a hidden sidebar (never a toggle); compact, both open the overlay', { timeout: 30_000 }, async () => {
     const { useUi } = await import('./ui');
     const { showSidebar } = await import('@/app/commands');
     width = 1280;

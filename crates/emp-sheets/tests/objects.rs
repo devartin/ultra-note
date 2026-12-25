@@ -571,6 +571,7 @@ fn sorting_from_one_cell_sorts_the_whole_table_under_its_heading() {
             desc: false,
         }],
         false,
+        false,
     )
     .expect("sort");
     let at = |w: &Workbook, r: u32, c: u32| w.sheet(s).map(|sh| sh.value_at(r, c));
@@ -606,6 +607,7 @@ fn sorting_from_one_cell_sorts_the_whole_table_under_its_heading() {
             col: 0,
             desc: false,
         }],
+        false,
         false,
     )
     .expect("sort");
@@ -795,4 +797,73 @@ fn xlsx_round_trip_keeps_charts_and_filter() {
         }]
     );
     assert_eq!(w2.filter_hidden_rows(sid), [(2, 2)]);
+}
+
+/// Reported in the household budget: a chart of the months had one spike, the yearly total beside them.
+#[test]
+fn a_suggested_chart_leaves_the_totals_out() {
+    let (mut w, s) = wb();
+    for (a1, v) in [
+        ("A1", "Category"),
+        ("B1", "Jan"),
+        ("C1", "Feb"),
+        ("D1", "Total"),
+        ("E1", "% of budget"),
+        ("A2", "Rent"),
+        ("B2", "10"),
+        ("C2", "11"),
+        ("D2", "21"),
+        ("E2", "1"),
+        ("A3", "Food"),
+        ("B3", "5"),
+        ("C3", "6"),
+        ("D3", "11"),
+        ("E3", "1"),
+        ("A4", "Total spent"),
+        ("B4", "15"),
+        ("C4", "17"),
+        ("D4", "32"),
+        ("E4", "1"),
+    ] {
+        set(&mut w, s, a1, v);
+    }
+    let sug = w.suggest_chart(s, Rect::cell(1, 1)).expect("suggest");
+    assert_eq!(sug.range, "A1:C3");
+    assert_eq!(
+        sug.legend,
+        Some(emp_sheets::workbook::objects::LegendPos::Bottom)
+    );
+    // Cells you selected are charted as you selected them.
+    let own = w.suggest_chart(s, Rect::new(0, 0, 3, 3)).expect("suggest");
+    assert_eq!(own.range, "A1:D4");
+    let one = w.suggest_chart(s, Rect::new(0, 0, 2, 1)).expect("suggest");
+    assert_eq!(
+        one.legend,
+        Some(emp_sheets::workbook::objects::LegendPos::None)
+    );
+}
+
+/// The block under a section title: no headings of its own, a budget first, then the months and their sum.
+#[test]
+fn a_block_without_headings_is_charted_without_its_sums() {
+    let (mut w, s) = wb();
+    set(&mut w, s, "A1", "EXPENSES");
+    for (i, (name, plan, a, b)) in [
+        ("Rent", 100, 90, 95),
+        ("Food", 50, 40, 60),
+        ("Fun", 20, 5, 9),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = i + 2;
+        set(&mut w, s, &format!("A{r}"), name);
+        set(&mut w, s, &format!("B{r}"), &plan.to_string());
+        set(&mut w, s, &format!("C{r}"), &a.to_string());
+        set(&mut w, s, &format!("D{r}"), &b.to_string());
+        set(&mut w, s, &format!("E{r}"), &format!("=SUM(C{r}:D{r})"));
+        set(&mut w, s, &format!("F{r}"), &format!("=E{r}/2"));
+    }
+    let sug = w.suggest_chart(s, Rect::cell(2, 2)).expect("suggest");
+    assert_eq!(sug.range, "A2:D4");
 }

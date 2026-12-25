@@ -122,7 +122,7 @@ fn sheets_structure_and_exports() {
         .unwrap();
     let id = wb.page.id.clone();
     let s1 = wb.sheets[0].id.clone();
-    let s2 = e.store.sheet_add(&id, Some("Inputs"), None).unwrap();
+    let s2 = e.store.sheet_add(&id, Some("Inputs"), None, None).unwrap();
     e.store
         .sheet_set_cells(&s2.id, vec![edit(0, 0, "5")], rect(0, 0, 5, 5), None)
         .unwrap();
@@ -424,4 +424,53 @@ fn a_chart_changed_after_it_was_deleted_elsewhere_stays_deleted() {
         )
         .unwrap_err();
     assert!(matches!(err, StoreError::Invalid { .. }), "{err:?}");
+}
+
+/// Lists survive a restart, are refused with words, and a filled sheet is one undo step.
+#[test]
+fn dropdown_lists_and_filled_sheets_are_saved() {
+    use emp_sheets::workbook::lists::ListSpec;
+    use emp_sheets::workbook::ops::{ContentCell, SheetContent};
+    let e = env(true);
+    let ws = e.workspace();
+    let made = e
+        .store
+        .sheet_workbook_create(&ws, None, "Tracker", None)
+        .unwrap();
+    let (wb, sheet) = (made.page.id.clone(), made.sheets[0].id.clone());
+    let list = ListSpec {
+        rect: rect(0, 0, 0, 0),
+        values: Some(vec!["Open".into(), "Done".into()]),
+        range: None,
+        strict: true,
+    };
+    e.store
+        .sheet_list_set(&sheet, &[rect(1, 0, 9, 0)], Some(&list))
+        .unwrap();
+    let r = e
+        .store
+        .sheet_set_cells(&sheet, vec![edit(1, 0, "Opne")], rect(0, 0, 9, 9), None)
+        .unwrap();
+    assert_eq!(r.errors.unwrap()[0].message, "Choose one of: Open, Done.");
+    let content = SheetContent {
+        cells: vec![ContentCell {
+            row: 0,
+            col: 0,
+            input: "=COUNTA(Sheet1!A2:A10)".into(),
+            style: None,
+        }],
+        col_widths: vec![(0, 200.0)],
+        frozen: (1, 0),
+    };
+    let s2 = e
+        .store
+        .sheet_add(&wb, Some("Summary"), Some(&sheet), Some(content))
+        .unwrap();
+    assert_eq!((s2.name.as_str(), s2.frozen.rows), ("Summary", 1));
+    e.store.sheets_drop_cache();
+    let v = e.store.sheet_list_values(&sheet, 5, 0).unwrap().unwrap();
+    assert_eq!((v.values.len(), v.strict), (2, true));
+    assert!(e.store.sheet_list_values(&sheet, 0, 0).unwrap().is_none());
+    let got = e.store.sheet_get_range(&sheet, rect(0, 0, 0, 0)).unwrap();
+    assert_eq!(got.lists.len(), 1);
 }

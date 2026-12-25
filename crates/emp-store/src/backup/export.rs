@@ -4,11 +4,12 @@
 //! into a `<Title>/` folder; page mentions become relative links; assets are copied to `assets/` when requested.
 //! In encrypted vaults this requires re-auth and is logged as `export_plain`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::doc::{PageResolver, html::to_html, markdown::to_markdown};
-use crate::model::{PageKind, PageMeta, SecurityEvent, TipTapDoc};
+use crate::model::{Cover, Icon, PageFlags, PageKind, PageMeta, SecurityEvent, TipTapDoc};
+use crate::query::model::{CellValue, FileRef, PropType, PropertySpec, RowDto};
 use crate::{Progress, Result, Store, StoreError};
 
 /// Export format.
@@ -85,6 +86,17 @@ impl PageResolver for Resolver<'_> {
     }
 }
 
+/// The files in a row's cells.
+fn row_files(row: &RowDto) -> impl Iterator<Item = &FileRef> {
+    row.values
+        .values()
+        .filter_map(|v| match v {
+            CellValue::Files { v } => Some(v),
+            _ => None,
+        })
+        .flatten()
+}
+
 /// Databases and spreadsheets a document embeds (their blocks are not links, so the link index does not list them).
 fn embedded_ids(doc: &TipTapDoc) -> Vec<String> {
     let mut out = Vec::new();
@@ -100,7 +112,83 @@ fn embedded_ids(doc: &TipTapDoc) -> Vec<String> {
     out
 }
 
-fn front_matter(meta: &PageMeta) -> String {
+/// What Markdown has no words for: a page's icon, cover and settings, and what the columns of a database are. One line
+/// of the front matter, which the import reads back ([`PageLook`]); other programs pass over it.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct PageLook {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Icon>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Cover>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flags: Option<PageFlags>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<PropertySpec>,
+    /// Where the pictures named above are, by id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+}
+
+/// The front matter key of [`PageLook`].
+pub(crate) const LOOK_KEY: &str = "ultranote";
+
+/// The pictures a page's icon and cover are made of.
+fn look_assets(m: &PageMeta) -> impl Iterator<Item = &String> {
+    let icon = match &m.icon {
+        Some(Icon::Asset { asset_id }) => Some(asset_id),
+        _ => None,
+    };
+    let cover = match &m.cover {
+        Some(Cover::Asset { asset_id, .. }) => Some(asset_id),
+        _ => None,
+    };
+    icon.into_iter().chain(cover)
+}
+
+/// Columns whose cells a CSV holds whole, so that they can come back as what they were. (A relation, a formula and
+/// files in cells come back as the text they show.)
+fn keeps_type(k: PropType) -> bool {
+    matches!(
+        k,
+        PropType::Text
+            | PropType::Number
+            | PropType::Money
+            | PropType::Select
+            | PropType::MultiSelect
+            | PropType::Status
+            | PropType::Date
+            | PropType::Checkbox
+            | PropType::Url
+            | PropType::Email
+            | PropType::Phone
+            | PropType::Rating
+            | PropType::Progress
+    )
+}
+
+fn front_matter(meta: &PageMeta, r: &Resolver<'_>, properties: Vec<PropertySpec>) -> String {
+    let flags = PageFlags {
+        full_width: meta.flags.full_width,
+        small_text: meta.flags.small_text,
+        font: meta.flags.font,
+        project: meta.flags.project,
+        ..PageFlags::default()
+    };
+    let look = PageLook {
+        icon: meta.icon.clone(),
+        cover: meta.cover.clone(),
+        flags: (flags != PageFlags::default()).then_some(flags),
+        properties,
+        files: look_assets(meta)
+            .filter_map(|id| Some((id.clone(), r.asset_href(id)?)))
+            .collect(),
+    };
+    let look = serde_json::to_string(&look)
+        .ok()
+        .filter(|j| j != "{}")
+        .map(|j| format!("{LOOK_KEY}: {j}\n"))
+        .unwrap_or_default();
     let created = chrono::DateTime::from_timestamp_millis(meta.created_at)
         .map(|d| d.to_rfc3339())
         .unwrap_or_default();
@@ -108,7 +196,7 @@ fn front_matter(meta: &PageMeta) -> String {
         .map(|d| d.to_rfc3339())
         .unwrap_or_default();
     format!(
-        "---\ntitle: {}\nid: {}\ncreated: {created}\nupdated: {updated}\n---\n\n",
+        "---\ntitle: {}\nid: {}\ncreated: {created}\nupdated: {updated}\n{look}---\n\n",
         serde_json::to_string(&meta.title).unwrap_or_default(),
         meta.id
     )
@@ -138,6 +226,14 @@ impl Store {
         let rows_rel = rel.with_extension("");
         let rows_dir = md_path.with_extension("");
         std::fs::create_dir_all(&rows_dir)?;
+        // The files in the rows' cells, as links under the row's title (their cells hold only the names).
+        let mut attached: HashMap<String, Vec<FileRef>> = HashMap::new();
+        for row in self.db_query_all(&m.id, None)? {
+            let files: Vec<FileRef> = row_files(&row).cloned().collect();
+            if !files.is_empty() {
+                attached.insert(row.id, files);
+            }
+        }
         let names = used.entry(rows_rel).or_default();
         // Rows sit one folder deeper than the database page: relative links climb one more level.
         let r = Resolver {
@@ -166,6 +262,14 @@ impl Store {
             }
             out.push_str(&format!("id: {row_id}\n---\n\n"));
             out.push_str(&format!("# {}\n\n", crate::doc::markdown::escape(&title)));
+            for f in attached.remove(&row_id).unwrap_or_default() {
+                if let Some(href) = r.asset_href(&f.asset_id) {
+                    out.push_str(&format!(
+                        "[{}](<{href}>)\n\n",
+                        crate::doc::markdown::escape(&f.name)
+                    ));
+                }
+            }
             if let Some((d, _)) = self.doc_get(&row_id)? {
                 out.push_str(&to_markdown(&d, &r));
                 out.push('\n');
@@ -246,12 +350,25 @@ impl Store {
         let mut asset_ids: HashSet<String> = HashSet::new();
         let mut linked: HashSet<String> = HashSet::new();
         for m in &metas {
+            asset_ids.extend(look_assets(m).cloned());
             if let Some((d, _)) = self.doc_get(&m.id)? {
                 let x = crate::doc::index::extract(&d);
                 asset_ids.extend(x.assets);
                 linked.extend(x.links.into_iter().map(|l| l.target));
                 linked.extend(embedded_ids(&d));
                 docs.insert(m.id.clone(), d);
+            }
+            // A database's rows are written too: the files in their cells and in their own text belong to the export.
+            if m.kind == PageKind::Database && opts.format == ExportFormat::Markdown {
+                for row in self.db_query_all(&m.id, None)? {
+                    asset_ids.extend(row_files(&row).map(|f| f.asset_id.clone()));
+                    if let Some((d, _)) = self.doc_get(&row.id)? {
+                        let x = crate::doc::index::extract(&d);
+                        asset_ids.extend(x.assets);
+                        linked.extend(x.links.into_iter().map(|l| l.target));
+                        linked.extend(embedded_ids(&d));
+                    }
+                }
             }
         }
         // Pages mentioned or embedded but not exported keep their titles (ED-14: "Link to [Plan](emp://page/…)", not
@@ -272,12 +389,18 @@ impl Store {
         std::fs::create_dir_all(dir)?;
         if opts.include_assets {
             let adir = dir.join("assets");
-            for a in self.asset_get(&asset_ids.iter().cloned().collect::<Vec<_>>())? {
-                std::fs::create_dir_all(&adir)?;
-                let name = format!("{}-{}", a.id, safe_file_name(&a.name));
-                self.asset_save_to(&a.id, &adir.join(&name))?;
-                assets.insert(a.id, format!("assets/{name}"));
-                files += 1;
+            let ids: Vec<String> = asset_ids.into_iter().collect();
+            for chunk in ids.chunks(1_000) {
+                for a in self.asset_get(chunk)? {
+                    if progress.cancelled() {
+                        return Err(StoreError::Cancelled);
+                    }
+                    std::fs::create_dir_all(&adir)?;
+                    let name = format!("{}-{}", a.id, safe_file_name(&a.name));
+                    self.asset_save_to(&a.id, &adir.join(&name))?;
+                    assets.insert(a.id, format!("assets/{name}"));
+                    files += 1;
+                }
             }
         }
         let total = metas.len() as u64;
@@ -304,7 +427,18 @@ impl Store {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let mut out = front_matter(m);
+                    let properties = self
+                        .db_get_schema(&m.id)?
+                        .properties
+                        .into_iter()
+                        .filter(|p| keeps_type(p.kind))
+                        .map(|p| PropertySpec {
+                            name: p.name,
+                            kind: p.kind,
+                            config: Some(p.config),
+                        })
+                        .collect();
+                    let mut out = front_matter(m, &r, properties);
                     out.push_str(&format!("# {}\n\n", crate::doc::markdown::escape(&m.title)));
                     if let Some(d) = doc {
                         out.push_str(&to_markdown(d, &r));
@@ -318,7 +452,7 @@ impl Store {
                     out
                 }
                 ExportFormat::Markdown => {
-                    let mut out = front_matter(m);
+                    let mut out = front_matter(m, &r, Vec::new());
                     out.push_str(&format!("# {}\n\n", crate::doc::markdown::escape(&m.title)));
                     if let Some(d) = doc {
                         out.push_str(&to_markdown(d, &r));

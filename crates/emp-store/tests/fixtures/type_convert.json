@@ -163,8 +163,16 @@
       "v": "1234.50"
      },
      null,
-     null,
-     null,
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "12"
+     },
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "12"
+     },
      null,
      null,
      {
@@ -175,7 +183,7 @@
      null,
      null,
      {
-      "cur": "USD",
+      "cur": "EUR",
       "t": "money",
       "v": "7"
      },
@@ -238,13 +246,21 @@
     "currency": "EUR",
     "type": "money",
     "values": [
-     null,
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1234.50"
+     },
      {
       "cur": "EUR",
       "t": "money",
       "v": "12"
      },
-     null
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1234.50"
+     }
     ]
    },
    "to": "money",
@@ -1981,6 +1997,184 @@
    },
    "values": [
     "Bill"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "the column says how its numbers are written, the region settles what is left",
+   "out": {
+    "type": "number",
+    "values": [
+     {
+      "t": "number",
+      "v": 1200.5
+     },
+     {
+      "t": "number",
+      "v": 80.0
+     },
+     {
+      "t": "number",
+      "v": 1234.0
+     },
+     {
+      "t": "number",
+      "v": 7.0
+     }
+    ]
+   },
+   "settings": {
+    "baseCurrency": "EUR",
+    "locale": "de-DE"
+   },
+   "to": "number",
+   "values": [
+    "1.200,50",
+    "80,00",
+    "1.234",
+    "7"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "no sign: the workspace's currency",
+   "out": {
+    "currency": "EUR",
+    "type": "money",
+    "values": [
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1200.50"
+     },
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "80.00"
+     },
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "7"
+     }
+    ]
+   },
+   "settings": {
+    "baseCurrency": "EUR",
+    "locale": "de-DE"
+   },
+   "to": "money",
+   "values": [
+    "1.200,50",
+    "80,00",
+    "7"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "amounts that name their currency say what the column holds",
+   "out": {
+    "currency": "GBP",
+    "type": "money",
+    "values": [
+     {
+      "cur": "GBP",
+      "t": "money",
+      "v": "1200.50"
+     },
+     {
+      "cur": "GBP",
+      "t": "money",
+      "v": "7"
+     },
+     {
+      "cur": "GBP",
+      "t": "money",
+      "v": "8"
+     }
+    ]
+   },
+   "to": "money",
+   "toConfig": {
+    "currency": "USD",
+    "decimals": 2,
+    "perRowCurrency": false
+   },
+   "values": [
+    "£1,200.50",
+    "£7",
+    "8"
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "number",
+   "fromConfig": {},
+   "out": {
+    "currency": "EUR",
+    "type": "money",
+    "values": [
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1234.5"
+     }
+    ]
+   },
+   "settings": {
+    "baseCurrency": "EUR",
+    "locale": "de-DE"
+   },
+   "to": "money",
+   "values": [
+    {
+     "t": "number",
+     "v": 1234.5
+    }
+   ]
+  },
+  {
+   "dayFirst": false,
+   "from": "text",
+   "fromConfig": {},
+   "note": "25/12 can only be a day first, and so is the rest of the column",
+   "out": {
+    "type": "date",
+    "values": [
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-25",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-03",
+       "time": false
+      }
+     },
+     {
+      "t": "date",
+      "v": {
+       "start": "2027-01-03",
+       "time": false
+      }
+     }
+    ]
+   },
+   "to": "date",
+   "values": [
+    "25/12/2026",
+    "03/12/2026",
+    "3/1/27"
    ]
   }
  ],

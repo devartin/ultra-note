@@ -1,14 +1,13 @@
 /**
- * Lock screen (§6.3, §9.9, §9.10). A plain full-window stage; no app content is mounted. A 360px card with the
- * workspace avatar, an xl password field, "Unlock" (xl, full width) and "Use recovery key". Wrong password shakes the
- * card; Caps Lock shows a chip; backoff shows a live countdown inside the disabled button; the KDF shows a shimmer.
- * On success the vault store flips to unlocked and boot.ts enters the shell (App animates the hand-off).
+ * Lock screen (SPEC §6.3, §9.9, §9.10): whose workspace it is, why it is locked, the password. No app content is
+ * mounted. A wrong password shakes the field; Caps Lock shows a chip; backoff shows a live countdown inside the disabled
+ * button; the KDF shows a moving line. On success the vault store flips to unlocked and boot.ts enters the shell (App
+ * animates the hand-off).
  *
- * Motion (register vaultUnlock, C3, brief §4 "signature"): the AppMark drops in and the form rises with it (no
- * stagger); on success the mark presses and opens while the card fades and grows 2% (no blur) and the stage fades, all
- * done within 440ms. Reduced motion: no travel, ≤ 80ms opacity only.
+ * Motion (register vaultUnlock, C3): the screen is all there from the first frame, ready for typing; on success the mark
+ * opens while the stage fades, done within 440ms. Reduced motion: opacity only, ≤ 80ms.
  */
-import { ArrowLeft, KeyRound, Lock } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { AnimatePresence, m, useAnimationControls, useIsPresent } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasCode, isApiError, errorMessage } from "@/backend";
@@ -18,7 +17,7 @@ import { useVault } from "@/stores/vault";
 import { Button } from "@/ui/Button";
 import { shake } from "@/ui/motion/presets";
 import { REDUCED_FADE_MS } from "@/ui/motion/register";
-import { ease, spring } from "@/ui/motion/tokens";
+import { ease } from "@/ui/motion/tokens";
 import { useReducedMotionPref } from "@/ui/motion/useReducedEffects";
 import { AppMark } from "./AppMark";
 import { PasswordField } from "./PasswordField";
@@ -86,15 +85,6 @@ function fmtWait(s: number): string {
   return `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** A row of the lock card rising into place with the others once the mark lands (no per-row stagger). */
-function rise(reduced: boolean, scaleFrom = 1) {
-  return {
-    hidden: reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: scaleFrom },
-    // motion: vaultUnlock
-    show: { opacity: 1, y: 0, scale: 1, transition: reduced ? { duration: REDUCED_FADE_MS / 1000 } : { ...spring.settle, opacity: { duration: 0.2, ease: ease.out } } },
-  };
-}
-
 export default function LockScreen() {
   const status = useVault((s) => s.status);
   const unlocking = useVault((s) => s.unlocking);
@@ -108,11 +98,7 @@ export default function LockScreen() {
   const wait = useCountdown(lockoutUntil);
   const controls = useAnimationControls();
   const inputRef = useRef<HTMLInputElement>(null);
-  // S2: the slab stack drops in, presses on success, jolts on a wrong password and separates as the vault opens.
   const present = useIsPresent();
-  const [markStage, setMarkStage] = useState<"drop" | "rest" | "press" | "jolt">("drop");
-  const [markKey, setMarkKey] = useState(0);
-  const stage = present ? markStage : "open";
 
   useEffect(() => {
     // Warm the shell while the user types (§12: preload shell chunks during the KDF).
@@ -136,8 +122,6 @@ export default function LockScreen() {
     void preloadShell();
     try {
       await useVault.getState().unlock(password);
-      setMarkStage("press");
-      setMarkKey((n) => n + 1);
     } catch (e) {
       const retry = isApiError(e) ? e.details?.retryAfterMs : undefined;
       if (retry) setLockoutUntil(Date.now() + retry);
@@ -145,8 +129,6 @@ export default function LockScreen() {
         const tries = Math.max(attempts + 1, useVault.getState().status?.failedAttempts ?? 0);
         setError(tries >= 3 ? `That password isn’t right. After 5 tries you’ll wait a little before trying again.` : "That password isn’t right. Try again.");
         setPassword("");
-        setMarkStage("jolt");
-        setMarkKey((n) => n + 1);
         if (!reduced) void controls.start(shake);
       } else if (hasCode(e, "RATE_LIMITED")) {
         setError(null);
@@ -161,7 +143,7 @@ export default function LockScreen() {
 
   return (
     <m.div
-      className="emp-stage emp-vault-stage"
+      className="emp-stage emp-lock-stage"
       onScroll={(e) => e.currentTarget.scrollLeft && (e.currentTarget.scrollLeft = 0)}
       initial={{ opacity: 0 }}
       // motion: vaultUnlock
@@ -170,79 +152,54 @@ export default function LockScreen() {
       exit={{ opacity: 0, transition: reduced ? { duration: REDUCED_FADE_MS / 1000 } : { duration: 0.24, delay: 0.2, ease: ease.out } }}
       style={{ pointerEvents: present ? undefined : "none" }}
     >
-      <span className="emp-stage-light" aria-hidden />
       <div className="emp-stage-drag drag-region" data-tauri-drag-region />
       <WindowControls className="absolute right-0 top-0" />
-      <m.div
-        className="emp-vault-card emp-lock-card"
-        data-wide={mode === "recovery" ? "" : undefined}
-        layout={!reduced}
-        transition={spring.gentle}
-        initial={{ opacity: 0, scale: reduced ? 1 : 0.98, y: reduced ? 0 : 8 }}
-        // motion: vaultUnlock
-        animate={{ opacity: 1, scale: 1, y: 0, transition: { ...spring.settle, opacity: { duration: 0.2, ease: ease.out } } }}
-        // motion: vaultUnlock (the card fades and grows 2% from 120 to 360ms; no blur)
-        exit={reduced ? { opacity: 0, transition: { duration: REDUCED_FADE_MS / 1000 } } : { opacity: 0, scale: 1.02, transition: { duration: 0.24, delay: 0.12, ease: ease.out } }}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="lock-title"
-      >
-        <m.div animate={controls}>
-          <AnimatePresence mode="wait" initial={false}>
-            {mode === "password" ? (
+      <div className="emp-lock-card" data-wide={mode === "recovery" ? "" : undefined} role="dialog" aria-modal="true" aria-labelledby="lock-title">
+        <AnimatePresence mode="wait" initial={false}>
+          {mode === "password" ? (
+            <m.div
+              key="pw"
+              initial={{ opacity: 0 }}
+              // motion: vaultUnlock (back from the recovery panel)
+              animate={{ opacity: 1, transition: { duration: 0.2, ease: ease.out } }}
+              exit={{ opacity: 0, transition: { duration: 0.12, ease: ease.in } }}
+            >
+              <header className="emp-lock-head">
+                <AppMark size={48} stage={present ? "rest" : "open"} />
+                <h1 id="lock-title" className="emp-lock-name">
+                  {name}
+                </h1>
+                <p className="emp-lock-why">{captionFor(reason, status?.autoLock.idleMinutes ?? 15)}</p>
+              </header>
               <m.form
-                key="pw"
+                className="emp-lock-form"
                 aria-busy={unlocking || undefined}
-                className="flex flex-col items-center"
-                variants={{
-                  hidden: { opacity: 0, x: 0 },
-                  // motion: vaultUnlock (the rows rise together once the mark has dropped)
-                  show: { opacity: 1, x: 0, transition: { duration: 0.2, ease: ease.out, delayChildren: reduced || markStage !== "drop" ? 0 : 0.24 } },
-                  leave: { opacity: 0, x: reduced ? 0 : -12, transition: { duration: 0.12, ease: ease.in } },
-                }}
-                initial="hidden"
-                animate="show"
-                exit="leave"
+                animate={controls}
                 onSubmit={(e) => {
                   e.preventDefault();
                   void submit();
                 }}
               >
-                <div className="emp-lock-hero">
-                  <AppMark size={76} stage={stage} stageKey={markKey} />
-                  <m.span className="emp-lock-badge" aria-hidden variants={rise(reduced, 0.9)}>
-                    <Lock size={11} strokeWidth={2.5} />
-                  </m.span>
-                </div>
-                <m.h1 id="lock-title" className="emp-lock-title" variants={rise(reduced)}>
-                  {name}
-                </m.h1>
-                <m.p className="mt-1 text-body-sm text-tertiary" variants={rise(reduced)}>
-                  Enter your password to unlock
-                </m.p>
-                <m.div className="mt-6 w-full" variants={rise(reduced)}>
-                  <PasswordField
-                    inputRef={inputRef}
-                    value={password}
-                    onChange={(v) => {
-                      setPassword(v);
-                      if (error) setError(null);
-                    }}
-                    placeholder="Password"
-                    aria-label="Password"
-                    autoFocus
-                    disabled={wait > 0}
-                    error={error}
-                    helper={!error && attempts >= 3 && wait === 0 ? `${attempts} wrong tries so far. After 5, each wait gets a little longer.` : undefined}
-                  />
-                </m.div>
-                <m.div className="w-full" variants={rise(reduced)}>
+                <PasswordField
+                  inputRef={inputRef}
+                  value={password}
+                  onChange={(v) => {
+                    setPassword(v);
+                    if (error) setError(null);
+                  }}
+                  placeholder="Password"
+                  aria-label="Password"
+                  autoFocus
+                  disabled={wait > 0}
+                  error={error}
+                  helper={!error && attempts >= 3 && wait === 0 ? `${attempts} wrong tries so far. After 5, each wait gets a little longer.` : undefined}
+                />
                 <Button
                   type="submit"
                   variant="primary"
                   size="xl"
                   block
-                  className="relative mt-3 overflow-hidden"
+                  className="relative overflow-hidden"
                   disabled={wait > 0 || !password}
                   onClick={(e) => {
                     if (unlocking) e.preventDefault();
@@ -251,33 +208,27 @@ export default function LockScreen() {
                   {wait > 0 ? <span className="tabular">Try again in {fmtWait(wait)}</span> : unlocking ? "Unlocking…" : "Unlock"}
                   {unlocking ? <span className="emp-kdf-shimmer" aria-hidden /> : null}
                 </Button>
-                </m.div>
-                <m.div variants={rise(reduced)}>
-                  <Button variant="ghost" size="md" className="mt-2" icon={KeyRound} onClick={() => setMode("recovery")}>
-                    Use recovery key
-                  </Button>
-                </m.div>
-                <m.p className="emp-lock-caption" variants={rise(reduced)}>
-                  {captionFor(reason, status?.autoLock.idleMinutes ?? 15)}
-                </m.p>
-              </m.form>
-            ) : (
-              <m.div
-                key="rec"
-                initial={{ opacity: 0, x: reduced ? 0 : 12 }}
-                // motion: vaultUnlock (the recovery panel)
-                animate={{ opacity: 1, x: 0, transition: { duration: 0.22, ease: ease.out } }}
-                exit={{ opacity: 0, x: reduced ? 0 : 12, transition: { duration: 0.12, ease: ease.in } }}
-              >
-                <Button variant="ghost" size="sm" icon={ArrowLeft} className="-ml-2 mb-3" onClick={() => setMode("password")}>
-                  Back
+                <Button variant="link" className="emp-lock-other" onClick={() => setMode("recovery")}>
+                  Use recovery key
                 </Button>
-                <RecoveryUnlock lockoutUntil={lockoutUntil} onLockout={(ms) => setLockoutUntil(Date.now() + ms)} />
-              </m.div>
-            )}
-          </AnimatePresence>
-        </m.div>
-      </m.div>
+              </m.form>
+            </m.div>
+          ) : (
+            <m.div
+              key="rec"
+              initial={{ opacity: 0 }}
+              // motion: vaultUnlock (the recovery panel)
+              animate={{ opacity: 1, transition: { duration: 0.2, ease: ease.out } }}
+              exit={{ opacity: 0, transition: { duration: 0.12, ease: ease.in } }}
+            >
+              <Button variant="ghost" icon={ArrowLeft} className="-ml-3 mb-4" onClick={() => setMode("password")}>
+                Back
+              </Button>
+              <RecoveryUnlock lockoutUntil={lockoutUntil} onLockout={(ms) => setLockoutUntil(Date.now() + ms)} />
+            </m.div>
+          )}
+        </AnimatePresence>
+      </div>
     </m.div>
   );
 }

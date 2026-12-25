@@ -1,0 +1,1701 @@
+/*
+ * Ultranote for iPhone (docs/design/LOOK.md for looks, IPHONE.md §3 for behaviour). Loaded only by src/mobile (env.ts):
+ * every rule starts with [data-phone] or .ph-, so the desktop app neither loads nor matches any of it.
+ *
+ *   --sat --sab     safe areas (never env() anywhere else)
+ *   --kb            how much of the screen the keyboard covers
+ *   --type-scale    Dynamic Type; every size below is calc(Npx * var(--type-scale))
+ *   --ph-margin     20px page margin
+ * The page is the sheet, with round bottom corners over the darker chassis that holds the tab bar. What you type into is
+ * cut in, what you press stands proud, what is done goes back down. One accent: the capture key, or a sheet's main button.
+ */
+
+[data-phone] {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --kb: 0px;
+  --type-scale: 1;
+  --ph-margin: 20px;
+  --ph-nav: 44px;
+  --ph-bar: calc(50px + var(--sab));
+  /* the chassis showing round the sheet's bottom corners, and the light on that edge */
+  --ph-lip: 0 0.5px 0 0 var(--line-strong), 0 16px 0 0 var(--bg-window);
+  /* a raised key that is the chosen one of several, in a sheet */
+  --ph-chosen: inset 0 0 0 1.5px var(--accent-solid);
+  font-size: calc(14px * var(--type-scale));
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+}
+[data-phone],
+[data-phone] body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+[data-phone] body {
+  background: var(--bg-canvas);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  letter-spacing: -0.01em;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+[data-phone] :is(input, textarea, select, [contenteditable="true"], .ph-selectable) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+[data-phone] #root,
+[data-phone] .emp-app-root {
+  height: 100%;
+}
+/* Scrolling is the finger's: no bars drawn over the content except the system's own. */
+[data-phone] ::-webkit-scrollbar {
+  display: none;
+}
+[data-phone] .emp-toaster {
+  bottom: calc(max(var(--ph-bar), var(--kb)) + 12px);
+  width: calc(100vw - 32px);
+  max-width: 420px;
+}
+[data-phone]:not(:has(.ph-sheet[data-open])):has(.ph-tab[data-active] > .ph-layer[data-state="top"][data-over]) .emp-toaster {
+  bottom: calc(max(var(--sab), var(--kb)) + 64px);
+}
+/* The shared toast on one line, with a word a thumb can hit and without the line that counts down. */
+[data-phone] .emp-toast {
+  align-items: center;
+  min-height: 52px;
+  padding: 4px 6px 4px 16px;
+}
+[data-phone] .emp-toast-body {
+  padding: 8px 0;
+}
+[data-phone] .emp-toast-title {
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(20 / 15);
+}
+[data-phone] .emp-toast-desc {
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(18 / 14);
+}
+[data-phone] .emp-toast-actions {
+  gap: 0;
+  margin: 0;
+}
+[data-phone] .emp-toast-actions button {
+  min-width: 44px;
+  height: 44px;
+  font-size: calc(16px * min(var(--type-scale), 1.2));
+}
+/* The word is enough: no key inside a floating card. */
+[data-phone] .emp-toast-actions button:not([aria-label]) {
+  background: none;
+  box-shadow: none;
+  color: var(--accent-text);
+}
+[data-phone] .emp-toast-track {
+  display: none;
+}
+/* While a sheet is open it stands at the top: never over a field or the main button. */
+[data-phone]:has(.ph-sheet[data-open]) .emp-toaster {
+  bottom: calc(100% - var(--sat) - 64px);
+}
+
+.ph-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ph-primer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  padding: 0;
+  font-size: 16px;
+  opacity: 0;
+  pointer-events: none;
+}
+.ph-type-probe {
+  position: absolute;
+  visibility: hidden;
+  font: -apple-system-body;
+}
+
+/* ─────────────────────────────────────────── stacks ─────────────────────────────────────────── */
+
+.ph-app {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+.ph-tab {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.ph-tab[data-active] {
+  visibility: visible;
+  pointer-events: auto;
+}
+/* A layer that a finger or a transition moves is one texture; at rest only the top one is painted. */
+.ph-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  visibility: hidden;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  contain: layout paint style;
+}
+.ph-layer[data-pushed] {
+  z-index: 2;
+}
+/* Notes, records and spreadsheets slide over the tab bar (z 10). */
+.ph-layer[data-over] {
+  z-index: 20;
+}
+.ph-tab[data-active] > .ph-layer:is([data-state="top"], [data-state="moving"], [data-peek]) {
+  visibility: visible;
+}
+.ph-layer:is([data-state="moving"], [data-peek]) {
+  will-change: transform;
+}
+.ph-layer-body {
+  height: 100%;
+}
+/* The edge of the sheet of paper that is moving. */
+.ph-layer[data-pushed]:is([data-state="moving"], [data-peek])::before,
+.ph-tab:has(> .ph-layer[data-state="moving"]) > .ph-layer[data-pushed][data-state="top"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 3;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+
+/* ─────────────────────────────────────────── screen ─────────────────────────────────────────── */
+
+.ph-screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-top: var(--sat);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+.ph-screen[data-bar] {
+  padding-bottom: max(var(--ph-bar), var(--kb));
+}
+:root[data-kb] .ph-screen {
+  padding-bottom: var(--kb);
+}
+.ph-nav {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  align-items: center;
+  height: var(--ph-nav);
+  padding: 0 8px;
+  background: var(--bg-canvas);
+  touch-action: none;
+}
+.ph-nav::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: var(--line);
+  opacity: 0;
+  transition: opacity var(--dur-menu) var(--ease-out);
+}
+.ph-screen[data-scrolled]:not([data-large]) .ph-nav::after,
+.ph-screen[data-collapsed] .ph-nav::after {
+  opacity: 1;
+}
+.ph-nav-side {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+/* The date, on Today: it is the title, so it stays while the page scrolls. */
+.ph-nav-lead {
+  overflow: hidden;
+  padding-left: calc(var(--ph-margin) - 8px);
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  letter-spacing: -0.003em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-nav[data-lead] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.ph-nav-side[data-end] {
+  justify-content: flex-end;
+}
+.ph-nav-title {
+  max-width: 52vw;
+  overflow: hidden;
+  margin: 0;
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(22 / 16);
+  letter-spacing: -0.012em;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  outline: none;
+  pointer-events: none;
+}
+.ph-screen[data-large] .ph-nav-title {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+  transition:
+    opacity var(--dur-menu) var(--ease-out),
+    transform var(--dur-menu) var(--ease-out);
+}
+.ph-screen[data-large][data-collapsed] .ph-nav-title {
+  opacity: 1;
+  transform: none;
+}
+.ph-back,
+.ph-icon,
+.ph-text-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--icon-strong);
+  touch-action: manipulation;
+}
+.ph-icon {
+  color: var(--icon);
+}
+:is(.ph-back, .ph-text-btn) {
+  color: var(--text-primary);
+}
+.ph-back {
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 44px;
+  padding: 0 8px 0 2px;
+  font-size: calc(16px * min(var(--type-scale), 1.2));
+}
+.ph-back > svg {
+  flex: none;
+}
+.ph-back > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-icon {
+  width: 44px;
+}
+.ph-text-btn {
+  min-width: 44px;
+  padding: 0 12px;
+  font-size: calc(16px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+}
+:is(.ph-back, .ph-icon, .ph-text-btn):active {
+  opacity: 0.5;
+}
+:is(.ph-back, .ph-icon, .ph-text-btn):disabled {
+  color: var(--text-disabled);
+}
+
+/* Sideways movement is ours (swipe back, swipe rows); up and down is the browser's. */
+.ph-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+.ph-content {
+  position: relative;
+  min-height: calc(100% + 1px);
+  padding: 0 var(--ph-margin) 32px;
+}
+.ph-screen:not([data-bar]) .ph-content {
+  padding-bottom: calc(var(--sab) + 32px);
+}
+.ph-edge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+}
+.ph-head {
+  padding: 2px 0 4px;
+}
+.ph-large {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: calc(28px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(34 / 28);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  outline: none;
+}
+.ph-sub {
+  padding: 2px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  text-wrap: pretty;
+}
+.ph-pull {
+  position: absolute;
+  inset: auto 0 100%;
+  height: 44px;
+  color: var(--text-tertiary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: 44px;
+  text-align: center;
+  opacity: 0;
+}
+.ph-pull[data-armed] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.ph-footer {
+  flex: none;
+  padding: 10px var(--ph-margin) calc(var(--sab) + 10px);
+  border-top: 1px solid var(--line);
+  background: var(--bg-canvas);
+}
+.ph-screen[data-bar] .ph-footer,
+:root[data-kb] .ph-footer {
+  padding-bottom: 10px;
+}
+
+/* ─────────────────────────────────────────── tab bar ─────────────────────────────────────────── */
+
+.ph-bar {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr) 72px repeat(2, 1fr);
+  height: var(--ph-bar);
+  padding: 0 6px var(--sab);
+  background: var(--bg-window);
+  touch-action: none;
+}
+/* The page's round bottom corners, drawn on the bar: nothing is clipped, so scrolling and sliding cost no more. */
+.ph-bar::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 100%;
+  z-index: -1;
+  height: 32px;
+  border-radius: 0 0 var(--radius-key) var(--radius-key);
+  box-shadow: var(--ph-lip);
+  pointer-events: none;
+}
+.ph-tabkey {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  height: 49px;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  font-size: calc(11px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+  line-height: calc(14 / 11);
+  letter-spacing: 0;
+}
+.ph-tabkey[aria-current] {
+  color: var(--text-primary);
+}
+.ph-tabicon {
+  color: var(--icon);
+}
+.ph-tabicon[data-on],
+.ph-tabkey:active .ph-tabicon {
+  color: var(--text-primary);
+}
+.ph-tabicon[data-on] .ph-tabicon-body {
+  fill: currentColor;
+}
+.ph-tabicon[data-on] .ph-tabicon-cut {
+  stroke: var(--bg-window);
+}
+.ph-tabkey:active {
+  color: var(--text-primary);
+}
+.ph-capture {
+  position: relative;
+  justify-self: center;
+  width: 72px;
+  height: 56px;
+  margin-top: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ph-capture > span {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 46px;
+  margin: 0 auto;
+  border-radius: var(--radius-key);
+  background: var(--accent-solid);
+  box-shadow: var(--edge-accent);
+  color: var(--accent-contrast);
+  transition: transform var(--dur-press) var(--ease-press);
+}
+.ph-capture:active > span {
+  background: var(--accent-solid-press);
+  box-shadow: var(--edge-accent-press);
+  transform: scale(var(--press-scale));
+}
+
+/* ─────────────────────────────────────────── lists ─────────────────────────────────────────── */
+
+.ph-section {
+  margin-top: 22px;
+}
+.ph-section[data-plain] {
+  margin-top: 14px;
+}
+.ph-section:empty {
+  display: none;
+}
+.ph-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  margin-bottom: 4px;
+}
+.ph-section-head > h2 {
+  margin: 0;
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(22 / 16);
+  letter-spacing: -0.014em;
+}
+.ph-section-head .ph-mark {
+  display: inline-block;
+  margin: 0 8px 0 0;
+}
+.ph-section-note {
+  min-width: 0;
+  overflow: hidden;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  letter-spacing: -0.003em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-section[data-action] .ph-section-note {
+  margin-left: 0;
+}
+.ph-link {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+}
+.ph-link::before {
+  content: "";
+  position: absolute;
+  inset: -12px -20px;
+}
+.ph-link:active {
+  color: var(--text-primary);
+}
+.ph-more {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  font-size: calc(15px * var(--type-scale));
+  text-align: start;
+}
+.ph-section:has(.ph-row[data-lead]) > .ph-more {
+  padding-left: 32px;
+}
+.ph-more:active {
+  color: var(--text-primary);
+}
+
+.ph-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 50px;
+  margin: 0 -10px;
+  padding: 0 10px;
+  border-radius: var(--radius-xl);
+}
+/* Rows that come and go by themselves (Today): a list, so each can leave and glide on its own. */
+.ph-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A hairline between rows, from where the text starts; none after the last one or round the raised one. */
+.ph-row::after,
+.ph-field::after,
+.ph-switch::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.ph-row[data-lead]::after {
+  left: 42px;
+}
+.ph-section > :is(.ph-row, .ph-field, .ph-switch, .ph-fact):last-child::after,
+.ph-section > .ph-swipe:last-child .ph-row::after,
+.ph-row:has(+ .ph-more)::after,
+.ph-swipe:has(+ .ph-more) .ph-row::after,
+.ph-rows > li:last-child .ph-row::after,
+.ph-rows > li:has(+ li .ph-row[data-current]) .ph-row::after,
+.ph-row[data-current]::after,
+.ph-row:has(+ .ph-row[data-current])::after,
+.ph-row:has(+ .ph-swipe .ph-row[data-current])::after,
+.ph-swipe:has(+ .ph-swipe .ph-row[data-current]) .ph-row::after,
+.ph-swipe:has(+ .ph-row[data-current]) .ph-row::after {
+  display: none;
+}
+.ph-row[data-current] {
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+}
+.ph-row[data-current] .ph-row-title {
+  font-weight: 600;
+}
+.ph-row[data-current] .ph-row-detail {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.ph-row[data-two] {
+  min-height: 62px;
+}
+.ph-row:has(> .ph-row-main:is(button):active) {
+  background: var(--state-selected);
+}
+.ph-row-lead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 32px;
+  color: var(--icon);
+}
+.ph-row-main {
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: calc(16px * var(--type-scale));
+  text-align: start;
+}
+.ph-row-text {
+  flex: 1;
+  min-width: 0;
+}
+.ph-row-title {
+  display: block;
+  overflow: hidden;
+  line-height: calc(22 / 16);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-row-meta {
+  display: block;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+  letter-spacing: -0.003em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-row-detail {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.003em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-row-detail[data-tone="now"] {
+  color: var(--late-text);
+}
+.ph-row-chevron {
+  flex: none;
+  margin-inline: -4px -3px;
+  color: var(--icon);
+}
+.ph-row-trail {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-inline-start: 12px;
+}
+.ph-row[data-struck] .ph-row-title {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+[data-phone][data-type="large"] .ph-row-main {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  padding: 10px 0;
+}
+[data-phone][data-type="large"] :is(.ph-row-text, .ph-row-detail) {
+  flex: none;
+  max-width: 100%;
+}
+[data-phone][data-type="large"] :is(.ph-row-title, .ph-row-meta) {
+  white-space: normal;
+}
+/* In a long list every row has one height, so its two lines stay two lines. */
+[data-phone][data-type="large"] .ph-vrow :is(.ph-row-title, .ph-row-meta) {
+  white-space: nowrap;
+}
+[data-phone][data-type="large"] .ph-vrow .ph-row-main {
+  gap: 0;
+  padding: 0;
+}
+[data-phone][data-type="large"] .ph-row-chevron {
+  display: none;
+}
+
+.ph-mark {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-left: 6px;
+  border-radius: 3px;
+  background: var(--c-slate);
+}
+.ph-mark[data-color="blue"] {
+  background: var(--c-blue);
+}
+.ph-mark[data-color="teal"] {
+  background: var(--c-teal);
+}
+.ph-mark[data-color="green"] {
+  background: var(--c-green);
+}
+.ph-mark[data-color="amber"] {
+  background: var(--c-amber);
+}
+.ph-mark[data-color="coral"] {
+  background: var(--c-coral);
+}
+.ph-mark[data-color="rose"] {
+  background: var(--c-rose);
+}
+
+/* Swiping a row aside */
+.ph-swipe {
+  position: relative;
+  margin: 0 calc(var(--ph-margin) * -1);
+  overflow: hidden;
+  touch-action: pan-y;
+}
+.ph-swipe-body {
+  position: relative;
+  background: var(--bg-canvas);
+}
+.ph-swipe .ph-row {
+  margin: 0 10px;
+}
+/* While it moves, the row carries its own ground over the actions; at rest a highlight shows through, edges and all. */
+.ph-swipe:not(:has(> .ph-swipe-acts)) {
+  overflow: visible;
+}
+.ph-swipe:not(:has(> .ph-swipe-acts)) > .ph-swipe-body {
+  background: none;
+}
+.ph-swipe-acts {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+}
+.ph-swipe-acts[data-side="lead"] {
+  inset: 0 auto 0 0;
+}
+.ph-swipe-acts > button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 76px;
+  border: 0;
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-size: calc(13px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+}
+.ph-swipe-acts > button[data-first] {
+  background: var(--accent-solid);
+  color: var(--accent-contrast);
+}
+.ph-swipe-acts > button[data-tone="danger"] {
+  background: var(--btn-destructive);
+  color: var(--btn-destructive-fg);
+}
+/* Past the point where letting go does it: the first action takes the whole space. */
+.ph-swipe:has(> .ph-swipe-acts[data-full] > [data-first]) {
+  background: var(--accent-solid);
+}
+.ph-swipe:has(> .ph-swipe-acts[data-full] > [data-first][data-tone="danger"]) {
+  background: var(--btn-destructive);
+}
+.ph-swipe-acts[data-full] > button:not([data-first]) {
+  visibility: hidden;
+}
+
+.ph-vlist {
+  position: relative;
+  contain: layout style;
+}
+.ph-vrow {
+  position: absolute;
+  inset: 0 0 auto;
+}
+.ph-vrow > :is(.ph-row, .ph-swipe),
+.ph-vrow .ph-swipe-body,
+.ph-vrow .ph-swipe .ph-row {
+  height: 100%;
+  min-height: 0;
+}
+.ph-vrow:last-child .ph-row::after {
+  display: none;
+}
+.ph-vblank {
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: var(--line);
+}
+
+/* ─────────────────────────────────────────── ticking ─────────────────────────────────────────── */
+
+.ph-check {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--accent-contrast);
+}
+.ph-check::before {
+  content: "";
+  position: absolute;
+  inset: -14px -5px -14px -10px;
+}
+.ph-check > span {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  box-shadow: var(--ph-ring);
+  --ph-ring: inset 0 0 0 1.5px var(--border-strong);
+  transition: transform var(--dur-press) var(--ease-press);
+}
+.ph-check:active > span {
+  transform: scale(0.92);
+}
+.ph-check[aria-checked="true"] > span {
+  background: var(--accent-solid);
+  box-shadow: none;
+}
+.ph-check path {
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.ph-check[aria-checked="true"] path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset var(--dur-tick) var(--ease-out);
+}
+
+/* Habit keys: five to a line, from margin to margin; six share the line when there are exactly six. */
+.ph-habits {
+  display: grid;
+  grid-template-columns: repeat(5, 56px);
+  justify-content: space-between;
+  row-gap: 12px;
+}
+.ph-habits[data-six] {
+  grid-template-columns: repeat(6, min(50px, calc((100% - 30px) / 6)));
+}
+.ph-habit {
+  --hc: var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--icon-strong);
+}
+.ph-habit > span {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 56px;
+  border-radius: var(--radius-key);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  transition: transform var(--dur-press) var(--ease-press);
+}
+/* The whole name, on up to two lines; it may be a little wider than its key. */
+.ph-habit > em {
+  display: -webkit-box;
+  width: calc(100% + 10px);
+  margin: 0 -5px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: calc(12px * min(var(--type-scale), 1.2));
+  font-style: normal;
+  line-height: calc(15 / 12);
+  letter-spacing: 0;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.ph-habits[data-six] .ph-habit > span {
+  height: 52px;
+}
+.ph-habits[data-six] .ph-habit > em {
+  width: calc(100% + 7px);
+  margin: 0 -3.5px;
+}
+/* "3 more", or a habit without an icon. */
+.ph-habit > span > b {
+  font-size: calc(16px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+}
+.ph-habit:active > span {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+  transform: scale(var(--press-scale));
+}
+/* Done: the key stays down, its icon filled in the habit's own colour. */
+.ph-habit[aria-pressed="true"] > span {
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+  color: var(--hc);
+}
+.ph-habit[aria-pressed="true"] svg {
+  fill: color-mix(in srgb, currentColor 30%, transparent);
+}
+.ph-habit[aria-pressed="mixed"] > span {
+  color: var(--hc);
+}
+/* A begun habit: its name on one line, how far it is under it. */
+.ph-habit > em[data-part] {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ph-habit small {
+  display: block;
+  color: var(--text-tertiary);
+  font-size: inherit;
+}
+.ph-habit[aria-pressed="true"] > em {
+  color: var(--text-tertiary);
+}
+.ph-habit[data-compact] {
+  position: relative;
+  flex: none;
+  width: 44px;
+  padding: 0;
+}
+.ph-habit[data-compact] > span {
+  height: 44px;
+  border-radius: var(--radius-xl);
+}
+.ph-habit[data-compact]::before {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+.ph-habit[data-color="blue"] {
+  --hc: var(--c-blue-text);
+}
+.ph-habit[data-color="teal"] {
+  --hc: var(--c-teal-text);
+}
+.ph-habit[data-color="green"] {
+  --hc: var(--c-green-text);
+}
+.ph-habit[data-color="amber"] {
+  --hc: var(--c-amber-text);
+}
+.ph-habit[data-color="coral"] {
+  --hc: var(--c-coral-text);
+}
+.ph-habit[data-color="rose"] {
+  --hc: var(--c-rose-text);
+}
+.ph-habit[data-color="slate"] {
+  --hc: var(--c-slate-text);
+}
+
+/* ─────────────────────────────────────────── fields ─────────────────────────────────────────── */
+
+.ph-field,
+.ph-switch {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  min-height: 50px;
+  margin: 0 -10px;
+  padding: 0 10px;
+  font-size: calc(16px * var(--type-scale));
+}
+.ph-field > label {
+  flex: none;
+  max-width: 45%;
+  color: var(--text-secondary);
+}
+.ph-field-control {
+  flex: 1;
+  min-width: 0;
+}
+.ph-field-note {
+  flex: 1 0 100%;
+  margin: -4px 0 12px;
+  color: var(--text-secondary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(18 / 14);
+}
+[data-error] > .ph-field-note {
+  color: var(--loss-text);
+}
+.ph-input {
+  width: 100%;
+  height: 50px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: max(16px, calc(16px * var(--type-scale)));
+  text-align: end;
+  appearance: none;
+}
+.ph-input::placeholder {
+  color: var(--text-tertiary);
+}
+.ph-input:is([type="date"], [type="time"])::-webkit-date-and-time-value {
+  text-align: end;
+}
+.ph-input:is([type="date"], [type="time"])::-webkit-datetime-edit {
+  display: flex;
+  justify-content: flex-end;
+}
+.ph-input[data-empty] {
+  color: var(--text-tertiary);
+}
+.ph-field:has(> .ph-field-control :is(input, select, textarea):focus)::after {
+  display: block;
+  height: 1.5px;
+  background: var(--accent-solid);
+}
+/* What the value opens stands right under it. */
+.ph-field:has([aria-expanded="true"])::after {
+  display: none;
+}
+.ph-field[data-error]::after {
+  display: block;
+  background: var(--loss);
+}
+.ph-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+}
+.ph-select > select {
+  text-align-last: right;
+  text-overflow: ellipsis;
+}
+.ph-amount {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1px;
+}
+.ph-amount > .ph-input {
+  field-sizing: content;
+  width: auto;
+  min-width: 1ch;
+  max-width: 100%;
+}
+.ph-amount:has(> input:placeholder-shown) > span {
+  color: var(--text-tertiary);
+}
+.ph-amount-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 0;
+}
+.ph-amount-hero .ph-amount {
+  justify-content: center;
+  font-size: calc(40px * var(--type-scale));
+  font-weight: 600;
+  letter-spacing: -0.026em;
+}
+.ph-amount-hero .ph-input {
+  height: 56px;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+}
+.ph-amount-hero > .ph-field-note {
+  flex: none;
+  margin: 4px 0 0;
+}
+[data-phone][data-type="large"] .ph-field > label {
+  flex: 1 0 100%;
+  max-width: none;
+  padding-top: 10px;
+}
+[data-phone][data-type="large"] .ph-field .ph-input {
+  text-align: start;
+  text-align-last: auto;
+}
+[data-phone][data-type="large"] .ph-field .ph-input:is([type="date"], [type="time"])::-webkit-date-and-time-value {
+  text-align: start;
+}
+[data-phone][data-type="large"] .ph-field .ph-input:is([type="date"], [type="time"])::-webkit-datetime-edit,
+[data-phone][data-type="large"] .ph-field .ph-amount {
+  justify-content: flex-start;
+}
+
+.ph-switch > .ph-row-text {
+  padding: 8px 0;
+}
+.ph-switch > .ph-row-text > .ph-row-meta {
+  white-space: normal;
+}
+/* With large text the words wrap beside the switch; it never drops under them. */
+[data-phone][data-type="large"] .ph-switch > .ph-row-text {
+  flex: 1 1 0;
+}
+.ph-switch > input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+}
+.ph-switch > i {
+  position: relative;
+  flex: none;
+  width: 50px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--switch-off);
+  transition: background-color var(--dur-tab) var(--ease-out);
+}
+.ph-switch > i::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--thumb);
+  box-shadow: var(--thumb-shadow);
+  transition: transform var(--dur-tab) var(--ease-out);
+}
+.ph-switch > input:checked + i {
+  background: var(--accent-solid);
+}
+.ph-switch > input:checked + i::after {
+  transform: translate3d(20px, 0, 0);
+}
+.ph-switch > input:focus-visible + i {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+.ph-switch[data-disabled] {
+  opacity: 0.5;
+}
+
+/* A few places side by side: a groove with one raised key. */
+.ph-segs {
+  display: flex;
+  margin: 12px 0 6px;
+  padding: 3px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+}
+.ph-segs > button {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--text-tertiary);
+  font-size: calc(14px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+}
+.ph-segs > button::before {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+.ph-segs > button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-segs > button > b {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.ph-segs > button > svg {
+  flex: none;
+}
+.ph-segs > button[aria-checked="true"] {
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+}
+.ph-panel .ph-segs > button[aria-checked="true"] {
+  background: var(--bg-raised-hover);
+}
+
+.ph-chips {
+  display: flex;
+  gap: 2px;
+  margin: 0 calc(var(--ph-margin) * -1);
+  padding: 8px calc(var(--ph-margin) - 10px);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding: 0 var(--ph-margin);
+  touch-action: pan-x pan-y;
+}
+.ph-chip {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-tertiary);
+  font-size: calc(15px * var(--type-scale));
+  font-weight: 500;
+}
+.ph-chip::before {
+  content: "";
+  position: absolute;
+  inset: -4px -1px;
+}
+.ph-chip > b {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.ph-chip[aria-checked="true"] {
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+}
+
+/* Facts of a record, and the words that add one */
+.ph-fact {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+}
+.ph-fact::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: var(--line);
+}
+.ph-fact > :is(button, div) {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 13px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+.ph-fact > button:active {
+  background: var(--state-hover);
+}
+.ph-fact-label {
+  flex: 0 0 112px;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(18 / 14);
+}
+.ph-fact-value {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  overflow-wrap: anywhere;
+}
+[data-phone][data-type="large"] .ph-fact > :is(button, div) {
+  flex-direction: column;
+  gap: 2px;
+}
+[data-phone][data-type="large"] .ph-fact-label {
+  flex: none;
+}
+.ph-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 7px;
+  margin: 4px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(16px * var(--type-scale));
+}
+.ph-add > button {
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+}
+.ph-add > button:active {
+  color: var(--text-primary);
+}
+
+/* ─────────────────────────────────────────── buttons ─────────────────────────────────────────── */
+
+.ph-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 50px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 500;
+  line-height: calc(22 / 16);
+  touch-action: manipulation;
+  transition: transform var(--dur-press) var(--ease-press);
+}
+.ph-btn[data-wide] {
+  display: flex;
+  width: 100%;
+}
+.ph-btn[data-variant="ink"] {
+  background: var(--accent-solid);
+  box-shadow: var(--edge-accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+.ph-btn[data-variant="danger"] {
+  color: var(--loss-text);
+}
+.ph-btn[data-variant="text"] {
+  background: none;
+  box-shadow: none;
+  color: var(--text-secondary);
+}
+.ph-btn:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+  transform: scale(var(--press-scale));
+}
+.ph-btn[data-variant="ink"]:active {
+  background: var(--accent-solid-press);
+  box-shadow: var(--edge-accent-press);
+}
+.ph-btn[data-variant="text"]:active {
+  background: var(--state-active);
+  box-shadow: none;
+}
+.ph-btn:disabled {
+  background: var(--state-selected);
+  box-shadow: none;
+  color: var(--text-disabled);
+  transform: none;
+}
+.ph-btn[aria-busy] > span {
+  opacity: 0.55;
+}
+
+/* ─────────────────────────────────────────── sheets ─────────────────────────────────────────── */
+
+.ph-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+}
+.ph-sheet[data-action] {
+  z-index: 70;
+}
+.ph-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  touch-action: none;
+}
+.ph-panel {
+  position: absolute;
+  inset: auto 0 var(--kb);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - var(--kb) - var(--sat) - 10px);
+  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  outline: none;
+  background: var(--bg-overlay);
+  box-shadow: var(--edge-float);
+  color: var(--text-primary);
+  will-change: transform;
+}
+.ph-panel[data-size="large"] {
+  height: calc(100% - var(--kb) - var(--sat) - 10px);
+}
+.ph-panel[data-size="medium"] {
+  height: 55vh;
+}
+/* The paper goes on below: behind the rounded corners of the keyboard, and when a finger lifts the sheet past its top. */
+.ph-panel::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: max(60px, var(--kb));
+  background: inherit;
+}
+.ph-grab {
+  position: relative;
+  flex: none;
+  height: 20px;
+  touch-action: none;
+}
+.ph-grab::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  width: 36px;
+  height: 5px;
+  margin-left: -18px;
+  border-radius: 999px;
+  background: var(--text-disabled);
+}
+.ph-sheet-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 8px 4px var(--ph-margin);
+  touch-action: none;
+}
+.ph-sheet-title > i {
+  margin: 0 10px 0 0;
+  vertical-align: 0.1em;
+}
+.ph-sheet-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: calc(20px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(28 / 20);
+  letter-spacing: -0.014em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-sheet-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.ph-sheet-inner {
+  padding: 0 var(--ph-margin) 16px;
+}
+.ph-sheet-body::after {
+  content: "";
+  display: block;
+  height: var(--ph-hidden, 0px);
+}
+.ph-panel:not(:has(> .ph-sheet-foot)) > .ph-sheet-body {
+  padding-bottom: var(--sab);
+}
+:root[data-kb] .ph-panel:not(:has(> .ph-sheet-foot)) > .ph-sheet-body {
+  padding-bottom: 0;
+}
+.ph-sheet-foot {
+  position: relative;
+  flex: none;
+  padding: 8px var(--ph-margin) calc(var(--sab) + 12px);
+  background: var(--bg-overlay);
+}
+:root[data-kb] .ph-sheet-foot {
+  padding-bottom: 12px;
+}
+/* On a float, a moving row takes its colour, and a raised key is one step lighter so it still stands proud. */
+.ph-panel .ph-swipe-body {
+  background: var(--bg-overlay);
+}
+.ph-panel :is(.ph-btn[data-variant="quiet"], .ph-btn[data-variant="danger"], .ph-chip[aria-checked="true"], .ph-row[data-current]) {
+  background: var(--bg-raised-hover);
+}
+
+.ph-ask {
+  padding: 18px var(--ph-margin) 8px;
+}
+.ph-panel > .ph-choices:first-child {
+  padding-top: 8px;
+}
+.ph-ask > p {
+  margin: 0;
+}
+.ph-ask-title {
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(22 / 16);
+  letter-spacing: -0.014em;
+}
+.ph-ask-title + .ph-ask-body {
+  margin-top: 4px;
+}
+.ph-ask-body {
+  color: var(--text-secondary);
+  font-size: calc(15px * var(--type-scale));
+  line-height: calc(21 / 15);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.ph-choices {
+  overflow-y: auto;
+}
+.ph-ask-note {
+  flex: none;
+  margin: 0;
+  padding: 12px var(--ph-margin) 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(18 / 14);
+}
+.ph-choice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 var(--ph-margin);
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font-size: calc(16px * var(--type-scale));
+  text-align: start;
+}
+.ph-choice > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+.ph-choice[data-cancel] > span {
+  flex: none;
+}
+.ph-choice-detail {
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  font-variant-numeric: tabular-nums;
+}
+.ph-choice[aria-pressed="true"] {
+  font-weight: 600;
+}
+.ph-choice[aria-pressed="true"] > svg:last-child {
+  color: var(--accent-text);
+}
+.ph-choice > svg {
+  flex: none;
+  color: var(--icon);
+}
+/* A choice without an icon among others with one: its words stand with theirs. */
+.ph-choice > i {
+  flex: none;
+  width: 20px;
+}
+.ph-choice[data-danger],
+.ph-choice[data-danger] > svg {
+  color: var(--loss-text);
+}
+.ph-choice[data-cancel] {
+  flex: none;
+  justify-content: center;
+  min-height: calc(56px + var(--sab));
+  margin-top: 4px;
+  padding-bottom: var(--sab);
+  border-top: 1px solid var(--line);
+  font-weight: 600;
+}
+.ph-choice:active {
+  background: var(--state-active);
+}
+
+/* ─────────────────────────────────────────── empty, loading ─────────────────────────────────────────── */
+
+.ph-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 28px 0;
+}
+.ph-empty > p {
+  margin: 0;
+}
+.ph-empty-title {
+  font-size: calc(16px * var(--type-scale));
+  font-weight: 600;
+  line-height: calc(22 / 16);
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+.ph-empty-body {
+  max-width: 34em;
+  color: var(--text-secondary);
+  font-size: calc(16px * var(--type-scale));
+  line-height: calc(22 / 16);
+  text-wrap: pretty;
+}
+.ph-empty > .ph-btn {
+  margin-top: 14px;
+}
+.ph-loading > span {
+  display: block;
+  height: 50px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The simulated keyboard of the browser preview (`&kb=336`). */
+.ph-kb-preview {
+  display: none;
+}
+:root[data-kb-preview][data-kb] .ph-kb-preview {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 200;
+  display: block;
+  height: var(--kb);
+  background: var(--bg-surface-3);
+  pointer-events: none;
+}
+
+/* Reduced motion: nothing presses in. */
+[data-phone][data-motion="reduced"] :is(.ph-btn, .ph-check > span, .ph-habit > span, .ph-capture > span) {
+  transform: none;
+}

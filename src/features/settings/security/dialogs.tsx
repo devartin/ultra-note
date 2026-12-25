@@ -3,12 +3,13 @@
  * ceremony), turn it off (the password and one checkbox, progress), change password, view / regenerate the recovery key,
  * and strengthen key derivation. Every flow asks for re-auth where §9.10 requires it.
  */
-import { AlertTriangle, KeyRound, Lock, LockOpen, ShieldCheck, Sparkles } from "lucide-react";
+import { AlertTriangle, KeyRound, Lock, LockOpen, ShieldCheck } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, hasCode } from "@/backend";
-import type { PasswordStrength } from "@/backend/types";
-import { PasswordField, passwordAcceptable } from "@/features/vault/PasswordField";
+import { useNewPassword } from "@/features/vault/newPassword";
+import { NewPasswordFields } from "@/features/vault/NewPasswordFields";
+import { PasswordField } from "@/features/vault/PasswordField";
 import { RecoveryCeremony } from "@/features/vault/RecoveryCeremony";
 import { shortcutLabel } from "@/lib/platform";
 import { notify } from "@/stores/toasts";
@@ -28,57 +29,22 @@ const step = {
   exit: { opacity: 0, x: -16, transition: { duration: 0.16, ease: ease.in } },
 };
 
-function NewPassword({ pw, setPw, confirm, setConfirm, onStrength, onEnter, labels = ["New password", "Confirm password"] }: { pw: string; setPw: (v: string) => void; confirm: string; setConfirm: (v: string) => void; onStrength: (s: PasswordStrength | null) => void; onEnter?: () => void; labels?: [string, string] }) {
-  const mismatch = confirm.length > 0 && confirm !== pw;
+function NewPassword({ pw, setPw, confirm, setConfirm, chosen, onEnter, autoFocus }: { pw: string; setPw: (v: string) => void; confirm: string; setConfirm: (v: string) => void; chosen: ReturnType<typeof useNewPassword>; onEnter?: () => void; autoFocus?: boolean }) {
   return (
     <div className="flex flex-col gap-4">
-      <PasswordField value={pw} onChange={setPw} label={labels[0]} size="lg" purpose="new" strength onStrength={onStrength} autoFocus />
-      <PasswordField value={confirm} onChange={setConfirm} label={labels[1]} size="lg" purpose="new" error={mismatch ? "Passwords don’t match" : undefined} onEnter={onEnter} />
-      <GeneratePassphrase
-        onGenerate={(p) => {
-          setPw(p);
-          setConfirm(p);
+      <NewPasswordFields
+        password={pw}
+        confirm={confirm}
+        onChange={(v) => {
+          if (v.password !== undefined) setPw(v.password);
+          if (v.confirm !== undefined) setConfirm(v.confirm);
         }}
+        chosen={chosen}
+        onEnter={onEnter}
+        autoFocus={autoFocus}
+        label="New password"
+        size="lg"
       />
-    </div>
-  );
-}
-
-function GeneratePassphrase({ onGenerate }: { onGenerate: (p: string) => void }) {
-  const [busy, setBusy] = useState(false);
-  const [last, setLast] = useState<{ p: string; bits: number } | null>(null);
-  return (
-    <div className="st-passphrase">
-      <Button
-        size="sm"
-        variant="soft"
-        icon={Sparkles}
-        loading={busy}
-        onClick={async () => {
-          setBusy(true);
-          try {
-            const r = await api.password.generate();
-            setLast({ p: r.passphrase, bits: r.bits });
-            onGenerate(r.passphrase);
-          } catch (e) {
-            notify.fromError(e, "Couldn’t generate a passphrase");
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        Suggest one
-      </Button>
-      {last ? (
-        <span className="st-passphrase-out">
-          <code className="st-mono" data-sensitive="">
-            {last.p}
-          </code>{" "}
-          Write it down or keep it in a password manager before you continue.
-        </span>
-      ) : (
-        <span className="st-hint">Five random words are easy to remember and very hard to guess.</span>
-      )}
     </div>
   );
 }
@@ -89,7 +55,7 @@ export function EnableEncryptionDialog({ open, onOpenChange }: { open: boolean; 
   const [phase, setPhase] = useState<"password" | "running" | "recovery" | "done">("password");
   const [pw, setPw] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [strength, setStrength] = useState<PasswordStrength | null>(null);
+  const chosen = useNewPassword(pw, confirm);
   const [words, setWords] = useState<string[]>([]);
   const job = useJob<{ recoveryWords: string[] }>();
   const doneRef = useRef<HTMLDivElement>(null);
@@ -105,9 +71,8 @@ export function EnableEncryptionDialog({ open, onOpenChange }: { open: boolean; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const ok = passwordAcceptable(pw, strength) && pw === confirm;
   const start = async () => {
-    if (!ok) return;
+    if (phase !== "password" || !pw || !(await chosen.check())) return;
     setPhase("running");
     try {
       const res = await job.start((onEvent) => api.vault.enableEncryption({ password: pw, onEvent }));
@@ -146,7 +111,7 @@ export function EnableEncryptionDialog({ open, onOpenChange }: { open: boolean; 
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button variant="primary" icon={Lock} disabled={!ok} onClick={() => void start()}>
+            <Button variant="primary" icon={Lock} disabled={!pw} onClick={() => void start()}>
               Encrypt workspace
             </Button>
           </>
@@ -160,8 +125,8 @@ export function EnableEncryptionDialog({ open, onOpenChange }: { open: boolean; 
       <AnimatePresence mode="wait" initial={false}>
         {phase === "password" ? (
           <m.div key="pw" {...step} className="flex flex-col gap-4">
-            <NewPassword pw={pw} setPw={setPw} confirm={confirm} setConfirm={setConfirm} onStrength={setStrength} onEnter={() => void start()} />
-            <p className="st-hint">At least 10 characters, rated Fair or better. Ultranote can’t recover a forgotten password — your recovery key is the only other way in.</p>
+            <NewPassword pw={pw} setPw={setPw} confirm={confirm} setConfirm={setConfirm} chosen={chosen} onEnter={() => void start()} autoFocus />
+            <p className="st-hint">Ultranote can’t recover a forgotten password. Next you’ll get a recovery key, the only other way in.</p>
           </m.div>
         ) : null}
         {phase === "running" ? (
@@ -308,7 +273,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
   const [old, setOld] = useState("");
   const [pw, setPw] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [strength, setStrength] = useState<PasswordStrength | null>(null);
+  const chosen = useNewPassword(pw, confirm, old);
   const [error, setError] = useState<{ field: string; msg: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -321,9 +286,8 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
     }
   }, [open]);
 
-  const ok = old.length > 0 && passwordAcceptable(pw, strength) && pw === confirm && pw !== old;
   const submit = async () => {
-    if (!ok || busy) return;
+    if (busy || !old || !pw || !(await chosen.check())) return;
     setBusy(true);
     setError(null);
     try {
@@ -356,7 +320,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!ok} loading={busy} onClick={() => void submit()}>
+          <Button variant="primary" disabled={!old || !pw} loading={busy} onClick={() => void submit()}>
             Change password
           </Button>
         </>
@@ -364,7 +328,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
     >
       <div className="flex flex-col gap-4">
         <PasswordField value={old} onChange={setOld} label="Current password" size="lg" purpose="current" error={error?.field === "old" || error?.field === "oldPassword" ? error.msg : undefined} autoFocus />
-        <NewPassword pw={pw} setPw={setPw} confirm={confirm} setConfirm={setConfirm} onStrength={setStrength} onEnter={() => void submit()} />
+        <NewPassword pw={pw} setPw={setPw} confirm={confirm} setConfirm={setConfirm} chosen={chosen} onEnter={() => void submit()} />
         {error && error.field !== "old" && error.field !== "oldPassword" ? (
           <Banner tone="danger" inline>
             {error.msg}

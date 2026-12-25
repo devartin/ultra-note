@@ -3,12 +3,15 @@
  * ⌘⇧↑/↓, ⌘D, ⌘⌥0–9, ⌘⌥T, ⌘A, ⌘⇧E, ⌘K (link), ⌘⌥H (last colour), ↑/↓ across atom blocks, tables and code.
  */
 import { Extension, getMarkRange, type Editor } from '@tiptap/core';
-import { NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
 import { api } from '@/backend';
 import { navigate } from '@/app/router';
 import { ATOM_TYPES, isTextContent, isToggleLike, TURN_INTO } from '../lib/blockTypes';
 import {
   blockFromResolved,
+  caretBelow,
   currentBlock,
   deleteBlocks,
   duplicateBlocks,
@@ -18,7 +21,6 @@ import {
   mergeBackward,
   mergeForward,
   moveBlocks,
-  nextSibling,
   nextVisual,
   outdent,
   prevVisual,
@@ -29,8 +31,9 @@ import {
   turnIntoNeedsConfirm,
   type BlockInfo,
 } from '../lib/blocks';
+import { cellAt, clearAcrossCells, columnCount, selectCell } from '../lib/tables';
 import { editorContext } from '../lib/context';
-import { parseInternalHref } from '../lib/links';
+import { parseInternalHref, parseRowHref } from '../lib/links';
 import { applyLastColor } from '../lib/lastColor';
 import { setToggleCollapsed } from '../nodeviews/dom';
 import { openOverlay } from '../menus/overlay';
@@ -68,6 +71,8 @@ export function openHref(href: string): void {
     navigate(internal.blockId ? { t: 'page', id: internal.pageId, blockId: internal.blockId } : { t: 'page', id: internal.pageId });
     return;
   }
+  const row = parseRowHref(href);
+  if (row) return navigate({ t: 'row', id: row });
   void api.open.external({ url: href }).catch(async (e) => {
     const { notify } = await import('@/stores/toasts');
     notify.fromError(e, "Couldn’t open that link");
@@ -95,26 +100,25 @@ function turnIntoShortcut(editor: Editor, digit: number): boolean {
   return true;
 }
 
-function exitCode(editor: Editor): boolean {
+/** Leave a block downwards: the caret goes to the empty paragraph below it (a new one when there is none). */
+function exitBelow(editor: Editor): boolean {
   const info = currentBlock(editor.state);
   if (!info) return false;
-  const { schema } = editor.state;
-  const tr = editor.state.tr;
-  let next = nextSibling(editor.state.doc, info);
-  if (!next || next.content.type.name !== 'paragraph' || next.content.content.size) {
-    tr.insert(info.end, emptyParagraphBlock(schema));
-    next = infoAt(tr.doc, info.end);
-  }
-  if (!next) return false;
-  tr.setSelection(TextSelection.create(tr.doc, next.contentPos + 1));
-  editor.view.dispatch(tr.scrollIntoView());
+  editor.view.dispatch(caretBelow(editor.state.tr, info).scrollIntoView());
   return true;
+}
+
+/** Text selected across table cells is cleared cell by cell; true when that is what was selected. */
+function clearCells(editor: Editor): boolean {
+  const tr = clearAcrossCells(editor.state);
+  if (tr) editor.view.dispatch(tr.scrollIntoView());
+  return !!tr;
 }
 
 function modEnter(editor: Editor): boolean {
   const { state } = editor;
   const sel = state.selection;
-  if (inCode(editor)) return exitCode(editor);
+  if (inCode(editor) || cellDepth(editor) != null) return exitBelow(editor);
   if (sel instanceof NodeSelection) {
     const n = sel.node;
     if ((n.type.name === 'pageRef' || n.type.name === 'pageLink') && n.attrs.pageId) {
@@ -181,10 +185,22 @@ function arrowAcross(editor: Editor, dir: 'up' | 'down'): boolean {
     focusInfo(editor, target, dir === 'up');
     return true;
   }
-  if (!(sel instanceof TextSelection) || !sel.empty || cellDepth(editor) != null) return false;
-  if (!editor.view.endOfTextblock(dir)) return false;
+  if (!(sel instanceof TextSelection) || !sel.empty || !editor.view.endOfTextblock(dir)) return false;
   const info = currentBlock(state);
   if (!info) return false;
+  const cell = cellAt(sel.$from);
+  if (cell) {
+    // The browser moves along the row; a table is read down the column.
+    const row = cell.row + (dir === 'up' ? -1 : 1);
+    if (row >= 0 && row < cell.table.childCount) {
+      editor.view.dispatch(selectCell(state.tr, cell.tablePos, row, cell.col, dir === 'up').scrollIntoView());
+      return true;
+    }
+    const out = dir === 'up' ? prevVisual(state.doc, info) : nextVisual(state.doc, info);
+    if (out) focusInfo(editor, out, dir === 'up');
+    else if (dir === 'down') exitBelow(editor);
+    return true;
+  }
   const target = dir === 'up' ? prevVisual(state.doc, info) : nextVisual(state.doc, info);
   if (target && ATOM_TYPES.has(target.content.type.name)) {
     editor.view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, target.contentPos)).scrollIntoView());
@@ -211,8 +227,7 @@ function tableTab(editor: Editor, back: boolean): boolean {
   }
   if (back) return true;
   // Tab in the last cell adds a row.
-  const table = $f.node(tableDepth);
-  const cols = table.lastChild?.childCount ?? 1;
+  const cols = columnCount($f.node(tableDepth));
   const { schema } = state;
   const row = schema.nodes.tableRow.create(null, Array.from({ length: cols }, () => schema.nodes.tableCell.create()));
   const at = tableEnd - 1;
@@ -223,28 +238,18 @@ function tableTab(editor: Editor, back: boolean): boolean {
 }
 
 function tableEnter(editor: Editor): boolean {
-  const d = cellDepth(editor);
-  if (d == null) return false;
   const { state } = editor;
-  const $f = state.selection.$from;
-  const col = $f.index(d - 1);
-  const rowIdx = $f.index(d - 2);
-  const table = $f.node(d - 2);
-  const tableStart = $f.start(d - 2);
-  if (rowIdx < table.childCount - 1) {
-    let pos = tableStart;
-    for (let r = 0; r <= rowIdx; r++) pos += table.child(r).nodeSize;
-    const row = table.child(rowIdx + 1);
-    pos += 1;
-    for (let c = 0; c < Math.min(col, row.childCount - 1); c++) pos += row.child(c).nodeSize;
-    editor.view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, pos + 1)).scrollIntoView());
+  const cell = cellAt(state.selection.$from);
+  if (!cell) return false;
+  if (cell.row < cell.table.childCount - 1) {
+    editor.view.dispatch(selectCell(state.tr, cell.tablePos, cell.row + 1, cell.col, false).scrollIntoView());
     return true;
   }
   const info = currentBlock(state);
   if (!info) return true;
   const next = nextVisual(state.doc, info);
   if (next) focusInfo(editor, next, false);
-  else exitCode(editor);
+  else exitBelow(editor);
   return true;
 }
 
@@ -261,8 +266,9 @@ function codeShiftTab(editor: Editor): boolean {
 }
 
 function inlineEquation(editor: Editor): boolean {
-  const { state } = editor;
   if (inCode(editor)) return false;
+  clearCells(editor);
+  const { state } = editor;
   const { from, to, empty } = state.selection;
   const latex = empty ? '' : state.doc.textBetween(from, to, ' ');
   const node = state.schema.nodes.mathInline.create({ latex });
@@ -321,10 +327,64 @@ export function openLinkPopover(editor: Editor): boolean {
   return true;
 }
 
+/**
+ * Make room for what is about to be typed, where typing would otherwise take something with it:
+ * - a selected block (an equation just made, a picture, a divider): the text goes to a line below it;
+ * - a selected equation, mention or emoji in a line: the text goes after it;
+ * - text selected across table cells: the cells are emptied and stay.
+ * Backspace and Delete are how a selected block is removed.
+ */
+export function roomForTyping(state: EditorState): Transaction | null {
+  const sel = state.selection;
+  if (!(sel instanceof NodeSelection)) return clearAcrossCells(state);
+  if (sel.node.isInline) return state.tr.setSelection(TextSelection.create(state.doc, sel.to));
+  if (!ATOM_TYPES.has(sel.node.type.name)) return null;
+  const info = blockFromResolved(sel.$from);
+  return info ? caretBelow(state.tr, info) : null;
+}
+
+function makeRoom(view: EditorView): void {
+  if (!view.editable) return;
+  const tr = roomForTyping(view.state);
+  if (tr) view.dispatch(tr);
+}
+
+/** Undo or redo until the text has changed: a step whose text is gone (a used "/table") would be a dead key press. */
+export function seen(e: { state: EditorState }, step: () => boolean): boolean {
+  const before = e.state.doc;
+  while (step()) if (!e.state.doc.eq(before)) return true;
+  return false;
+}
+
+/**
+ * Undo in steps a person would expect: a new one starts after a sentence or a clause, and every few words of
+ * text without a stop. (UndoRedo itself only starts one after half a second without typing.)
+ */
+const CHARS_PER_STEP = 20;
+let typedSince = 0;
+function stepForUndo(view: EditorView, from: number, text: string): void {
+  typedSince += text.length;
+  if (text !== ' ') return;
+  const before = view.state.doc.resolve(from).nodeBefore;
+  if (typedSince < CHARS_PER_STEP && !/[.!?,;:]$/.test(before?.text ?? '')) return;
+  typedSince = 0;
+  view.dispatch(closeHistory(view.state.tr));
+}
+
 /** Printable keys typed in the editor never reach app-level single-key shortcuts (e.g. `?` → cheat sheet). */
 const containTyping = (editor: Editor) => new Plugin({
   key: new PluginKey('empContainTyping'),
   props: {
+    handleTextInput(view, from, _to, text) {
+      const tr = roomForTyping(view.state);
+      if (!tr) {
+        stepForUndo(view, from, text);
+        return false;
+      }
+      view.dispatch(tr);
+      view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+      return true;
+    },
     /**
      * ⌘/Ctrl-click follows a link (a plain click does in read-only pages). A plain click in an editable page places the
      * caret as usual and shows the link card (address, Open, Edit, Remove), so a link is never a dead end (ED-08).
@@ -349,8 +409,14 @@ const containTyping = (editor: Editor) => new Plugin({
       return true;
     },
     handleDOMEvents: {
-      keydown(_view, e) {
+      keydown(view, e) {
         if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation();
+        // Accents and input methods write into the page themselves, without handleTextInput.
+        if (!e.isComposing && (e.key === 'Dead' || e.keyCode === 229)) makeRoom(view);
+        return false;
+      },
+      compositionstart(view) {
+        makeRoom(view);
         return false;
       },
       /**
@@ -395,7 +461,11 @@ export const BlockKeymap = Extension.create({
       },
       'Shift-Enter': () => {
         if (inCode(e)) return e.commands.insertContent('\n');
-        return e.commands.setHardBreak();
+        clearCells(e);
+        if (cellDepth(e) == null) return e.commands.setHardBreak();
+        // TipTap's command refuses isolating nodes, and a cell is one.
+        e.view.dispatch(e.state.tr.replaceSelectionWith(e.state.schema.nodes.hardBreak.create()).scrollIntoView());
+        return true;
       },
       Backspace: () => {
         if (e.commands.undoInputRule()) return true;
@@ -411,6 +481,7 @@ export const BlockKeymap = Extension.create({
           }
           return true;
         }
+        if (clearCells(e)) return true;
         if (cellDepth(e) != null && sel.empty && sel.$from.parentOffset === 0) return true;
         return mergeBackward(e.state, dispatchOf(e));
       },
@@ -422,6 +493,7 @@ export const BlockKeymap = Extension.create({
           deleteBlocks(e.state, dispatchOf(e), [info]);
           return true;
         }
+        if (clearCells(e)) return true;
         if (cellDepth(e) != null && sel.empty && sel.$from.parentOffset === sel.$from.parent.content.size) return true;
         return mergeForward(e.state, dispatchOf(e));
       },
@@ -438,8 +510,8 @@ export const BlockKeymap = Extension.create({
         return outdent(e.state, dispatchOf(e)) || true;
       },
       'Mod-Enter': () => modEnter(e),
-      'Mod-Shift-ArrowUp': () => moveBlocks(e.state, dispatchOf(e), -1),
-      'Mod-Shift-ArrowDown': () => moveBlocks(e.state, dispatchOf(e), 1),
+      'Mod-Shift-ArrowUp': () => moveBlocks(e.state, (tr) => e.view.dispatch(closeHistory(tr)), -1),
+      'Mod-Shift-ArrowDown': () => moveBlocks(e.state, (tr) => e.view.dispatch(closeHistory(tr)), 1),
       'Mod-d': () => {
         duplicateBlocks(e.state, dispatchOf(e));
         return true;
@@ -454,9 +526,9 @@ export const BlockKeymap = Extension.create({
       'Mod-Shift-e': () => inlineEquation(e),
       'Mod-k': () => openLinkPopover(e),
       'Mod-Alt-h': () => applyLastColor(e),
-      'Mod-z': () => e.commands.undoInputRule() || e.commands.undo(),
-      'Mod-Shift-z': () => e.commands.redo(),
-      'Mod-y': () => e.commands.redo(),
+      'Mod-z': () => e.commands.undoInputRule() || seen(e, () => e.commands.undo()),
+      'Mod-Shift-z': () => seen(e, () => e.commands.redo()),
+      'Mod-y': () => seen(e, () => e.commands.redo()),
       'Mod-f': () => {
         const h = editorContext(e).hooks.find;
         if (!h) return false;

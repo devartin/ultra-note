@@ -122,6 +122,8 @@ export interface FileGrant {
   grantId: Id;
   displayName: string;
   size: number;
+  /** A folder (chosen in the folder dialog, or dropped). */
+  folder?: true;
 }
 
 /** 'AAPL:XNAS', 'VOD:XLON', 'BTC:CRYPTO', 'EURUSD:FX' */
@@ -168,7 +170,7 @@ export interface FileFilter {
 
 // ───────────────────────────────────────────────────────────────────────────── App, windows, network
 
-export type Platform = 'macos' | 'windows' | 'linux';
+export type Platform = 'macos' | 'windows' | 'linux' | 'ios';
 export type AppFeature = 'reduced-transparency' | 'vibrancy' | 'mica' | 'keychain' | 'biometrics' | 'eyedropper';
 
 export interface AppInfo {
@@ -224,7 +226,11 @@ export interface KdfInfo {
 }
 
 export interface VaultStatus {
-  state: 'uninitialized' | 'locked' | 'unlocked';
+  /** `unavailable`: a workspace is on this computer but did not open; `openError` says why. */
+  state: 'uninitialized' | 'locked' | 'unlocked' | 'unavailable';
+  openError?: string;
+  /** The lost device key was replaced at start: saved API keys and sign-ins have to be added again. */
+  keyReplaced?: boolean;
   encrypted: boolean;
   vaultId?: string;
   kdf?: KdfInfo;
@@ -237,6 +243,11 @@ export interface VaultStatus {
   keychainAvailable: boolean;
   integrity: 'ok' | 'warning' | 'unchecked';
   reauthValidUntil?: Ts;
+}
+
+export interface VaultOpenOptions {
+  snapshots: SnapshotInfo[];
+  vaults: VaultDirInfo[];
 }
 
 export type VaultProfile = 'standard' | 'high';
@@ -305,7 +316,7 @@ export type ThemeSetting = 'system' | 'light' | 'dark' | 'midnight';
 export type ResolvedTheme = 'light' | 'dark' | 'midnight';
 export type Accent = 'iris' | 'ocean' | 'jade' | 'amber' | 'ruby' | 'orchid' | 'graphite';
 export type Density = 'comfortable' | 'compact';
-export type TextSize = 's' | 'm' | 'l';
+export type TextSize = 's' | 'm' | 'l' | 'xl';
 export type MotionSetting = 'system' | 'reduced' | 'full';
 export type EffectsSetting = 'auto' | 'full' | 'reduced';
 export type NumberColors = 'standard' | 'cvd' | 'eastasian' | 'mono';
@@ -417,7 +428,7 @@ export interface SnapshotStatus {
 }
 
 export type ImportKind =
-  | 'markdown' | 'markdown_folder' | 'notion_zip' | 'csv' | 'xlsx' | 'ofx' | 'qfx' | 'qif' | 'ics' | 'empbackup' | 'unknown';
+  | 'markdown' | 'document' | 'markdown_folder' | 'notion_zip' | 'csv' | 'xlsx' | 'ofx' | 'qfx' | 'qif' | 'ics' | 'empbackup' | 'unknown';
 
 export interface ImportDetectResult {
   kind: ImportKind;
@@ -449,6 +460,8 @@ export interface Workspace {
   icon?: Icon;
   favorites: Id[];
   defaults: WorkspaceDefaults;
+  /** The person's own template a new daily note starts from (the built-in layout without one). */
+  dailyTemplateId?: Id;
 }
 
 export interface WorkspaceOpenResult {
@@ -489,6 +502,10 @@ export interface Backlink {
   sourceIcon?: Icon;
   blockId?: string;
   snippet: string;
+  /** `row`: the link is in the note of a database row (`sourceId` is the row). */
+  sourceKind?: "row";
+  /** Rows: the database and the pages above it, root first. */
+  sourcePath?: string[];
 }
 
 export interface OutlineItem {
@@ -497,6 +514,21 @@ export interface OutlineItem {
   text: string;
 }
 
+/** One line of Trash that stands for rows of a database: one row with the parts that went inside it, or many deleted in one go. */
+export interface TrashedRows {
+  /** Every row it brings back, in the order they stood in. */
+  ids: Id[];
+  /** How many rows went (parts of a split and sub-tasks are not counted). */
+  count: number;
+  /** The row's title; the database's when the line stands for many rows. */
+  title: string;
+  icon?: Icon;
+  databaseId: Id;
+  databaseTitle: string;
+  databaseIcon?: Icon;
+  appInstanceId?: Id;
+  deletedAt: number;
+}
 export interface TemplateInfo {
   id: string;
   title: string;
@@ -734,6 +766,8 @@ export interface DbRowGetResult {
   databaseId: Id;
   prevId?: Id;
   nextId?: Id;
+  /** When it was deleted: the row is in Trash (`db_rows_restore` brings it back). */
+  deletedAt?: Ts;
 }
 
 export interface FormulaCheckResult {
@@ -749,10 +783,13 @@ export interface DbImportPreview {
   delimiter: string;
   encoding: string;
   sheets?: string[];
+  /** With `match`: property → rows of the file that are there already (properties without any are left out). */
+  matches?: Record<Id, number>;
 }
 
 export type DbImportTarget =
-  | { databaseId: Id; mapping: Record<string, Id | 'new' | 'skip'> }
+  /** `matchBy`: rows that show the same value in this property are updated instead of added. */
+  | { databaseId: Id; mapping: Record<string, Id | 'new' | 'skip'>; matchBy?: Id }
   | { workspaceId: Id; parentId: Id | null; title: string };
 
 // ───────────────────────────────────────────────────────────────────────────── Sheets
@@ -800,6 +837,40 @@ export type CondFormatRule = {
   colors?: string[];
 };
 
+/** A dropdown list on a block of cells: `values`, or the cells in `range` ("Lists!$A$2:$A$9"). */
+export interface SheetList {
+  rect: Rect;
+  values?: string[];
+  range?: string;
+  /** Nothing else may be typed. */
+  strict: boolean;
+}
+
+/** A table and its columns. `body`: its rows without heading and totals; `room`: empty rows below that belong to it. */
+export interface SheetTableInfo {
+  body: Rect;
+  room: number;
+  columns: { name: string; kind: 'number' | 'date' | 'text' | 'empty'; numFmt?: string; distinct: number }[];
+}
+
+/** One sheet of a version of a spreadsheet, as it was shown. */
+export interface SheetVersionPreview {
+  sheets: string[];
+  sheet: number;
+  cells: PackedCells;
+  styles: Record<number, CellStyle>;
+  rows: number;
+  cols: number;
+}
+
+/** What a new sheet starts with. */
+export interface SheetContent {
+  cells: { row: number; col: number; input: string; style?: CellStyle }[];
+  colWidths?: [number, number][];
+  /** Frozen rows and columns. */
+  frozen?: [number, number];
+}
+
 export interface WorkbookInfo {
   sheets: SheetMeta[];
   styles: Record<number, CellStyle>;
@@ -816,6 +887,8 @@ export interface SheetRange {
   cf: { r: number; c: number; styleId: number; bar?: number }[];
   /** The sheet's conditional-format rules (Rust `RangeResult.rules`; the browser backend sends the same). */
   rules?: CondFormatRule[];
+  /** The sheet's dropdown lists (left out when there are none). */
+  lists?: SheetList[];
 }
 
 export interface SheetCellInfo {
@@ -895,6 +968,8 @@ export interface SearchHit {
   updatedAt: Ts;
   /** Events (1.0): when it, or a series' next instance, starts (`YYYY-MM-DD` for all-day events, else RFC 3339). */
   start?: string;
+  /** The words of the query it does not hold. Such near matches come last, and only when few items hold them all. */
+  missing?: string[];
 }
 
 export interface SearchFilters {
@@ -1173,7 +1248,8 @@ export interface FinanceImportPreviewRow {
   rawPayee: string;
   amount: string;
   categoryId?: Id;
-  confidence: 'rule' | 'learned' | 'none';
+  /** `suggested`: from the built-in list of shops and words, to be confirmed. */
+  confidence: 'rule' | 'learned' | 'suggested' | 'none';
   ruleId?: Id;
   duplicateOf?: Id;
   possibleDuplicate?: Id;
@@ -1231,7 +1307,7 @@ export interface Rule {
   timesApplied: number;
 }
 
-export type RecurringCadence = 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';
+export type RecurringCadence = 'weekly' | 'biweekly' | 'semimonthly' | 'monthly' | 'quarterly' | 'yearly';
 
 export interface RecurringCandidate {
   payee: string;
@@ -1241,6 +1317,8 @@ export interface RecurringCandidate {
   confidence: number;
   rowIds: Id[];
   priceChange?: { from: string; to: string };
+  /** The two days of a `semimonthly` series, 31 for the last day of the month. */
+  monthDays?: number[];
 }
 
 export type DebtStrategy = 'avalanche' | 'snowball' | 'hybrid' | 'custom';
@@ -1289,6 +1367,8 @@ export interface Holding {
   dayPct?: number;
   stale: boolean;
   assetClass: string;
+  /** The day of the price when the person set it by hand (no market price was found). */
+  ownPriceOn?: string;
 }
 
 export interface AllocationRow {
@@ -1579,8 +1659,18 @@ export interface CalendarEvent {
   description?: string;
   color: string;
   recurring: boolean;
+  /** 1.0: a repeating event of your own: its rule and its first time (every occurrence carries them; the later ones have
+   *  the id `<row>@<day>`). */
+  series?: { rrule: string; start: string };
+  /** 1.0: a finished task (only with `include: ['done']`). */
+  done?: true;
+  /** 1.0: what a bill costs, always positive (only with `include: ['bills']`). */
+  amount?: Money;
   link?: Route;
 }
+/** 1.0: what `calendar_events` leaves out unless asked: finished tasks, the later days of tasks that repeat, and the
+ *  due days of Money's bills (its income and transfers have the calendar id `<database>#income`). */
+export type CalendarInclude = 'done' | 'repeats' | 'bills';
 
 /** 1.0: a calendar imported from an .ics file (`ics_calendar_list`); its events carry `calendarId: id`. */
 export interface LocalCalendar {
@@ -1630,6 +1720,13 @@ export interface Reminder {
   anchor?: string;
   /** Block reminders: the block. */
   blockId?: string;
+  /** 1.0: the rule of a reminder made to repeat by hand (`recurring` is true too). A life app's ritual has none. */
+  repeat?: ReminderRepeat;
+}
+/** When a repeating reminder fires: an RFC 5545 rule and its first time, a local `YYYY-MM-DDTHH:MM`. */
+export interface ReminderRepeat {
+  rrule: string;
+  dtstart: string;
 }
 
 export interface JobInfo {
@@ -1666,6 +1763,14 @@ export interface EventMap {
   'update:available': { version: string };
   'integrity:warning': { damaged: number; msetMismatch: boolean };
   'clipboard:cleared': Record<string, never>;
+  /** An item of the Mac's menu bar was chosen: run this palette command. */
+  'menu:command': { id: string };
+  /** macOS is ending the app: send the last saves, then `api.app.flushed({})`. */
+  'app:will-quit': Record<string, never>;
+  /** Phone only (SPEC §11.5): a backup opened from AirDrop or Files; the grant is for `backup_restore`. */
+  'phone:open-backup': FileGrant;
+  /** Phone only: how much of the app the keyboard is about to cover, in points; 0 when it goes away. */
+  'phone:keyboard': { height: number };
 }
 
 export type EventName = keyof EventMap;
@@ -1785,7 +1890,7 @@ export interface FinanceLedger {
   totals?: { monthlyOut: string; monthlyIn: string; subscriptionsYear: string; goalsTarget: string; goalsSaved: string; /** What the dated goals still ahead need a month, together (3c perf P2-13). */ goalsMonthly?: string };
 }
 
-export type FinanceTxnFilter = 'all' | 'review' | 'uncategorized' | 'transfers' | 'income';
+export type FinanceTxnFilter = 'all' | 'review' | 'uncategorized' | 'transfers' | 'income' | 'receipt';
 
 export interface FinanceTxnPage {
   rows: LedgerTxn[];
@@ -1813,8 +1918,58 @@ export interface PortfolioBook {
   warnings: string[];
 }
 
-/** `deposit` / `withdraw` move cash into or out of the account (stored as transfers without a security). */
-export type PortfolioTradeType = 'buy' | 'sell' | 'dividend' | 'interest' | 'reinvest' | 'fee' | 'deposit' | 'withdraw';
+/** `deposit` / `withdraw` move cash into or out of the account (stored as transfers without a security); `opening` is a
+ * holding owned before it was recorded here (stored as a transfer in, with its cost: it takes no cash). */
+export type PortfolioTradeType = 'buy' | 'sell' | 'dividend' | 'interest' | 'reinvest' | 'fee' | 'deposit' | 'withdraw' | 'opening' | 'split' | 'price';
+
+/** Where the rows of one account named in a broker's file go (`portfolio_import_*`): no `accountId` makes a new account. */
+export interface PortfolioImportAccount {
+  /** The account's name in the file, empty when the file names none. */
+  name: string;
+  accountId?: Id;
+  newName?: string;
+  newType?: string;
+}
+
+export type PortfolioImportKind = 'buy' | 'sell' | 'dividend' | 'interest' | 'reinvest' | 'fee' | 'deposit' | 'withdraw' | 'split' | 'opening';
+
+export interface PortfolioImportRow {
+  idx: number;
+  date: string | null;
+  type: PortfolioImportKind | null;
+  /** The file's own words. */
+  action: string;
+  symbol: string | null;
+  name: string;
+  /** Shares; for a split, new shares per old one. */
+  qty: string | null;
+  price: string | null;
+  amount: string | null;
+  fees: string;
+  account: string;
+  status: 'new' | 'duplicate' | 'problem';
+  /** Why a row cannot be added. */
+  note?: string;
+}
+
+export interface PortfolioImportPreview {
+  importId: Id;
+  fileName: string;
+  broker: 'fidelity' | 'schwab' | 'vanguard' | 'robinhood' | 'trading212' | 'interactive_brokers' | 'other';
+  currency: string;
+  accounts: { name: string; accountId: Id | null; rows: number }[];
+  rows: PortfolioImportRow[];
+  newCount: number;
+  duplicates: number;
+  problems: number;
+}
+
+/** What an import added; `portfolio_import_undo` takes it back. */
+export interface PortfolioImportResult {
+  ids: Id[];
+  securityIds: Id[];
+  accountIds: Id[];
+}
 
 export type TaxDocStatus = 'expected' | 'received' | 'reviewed' | 'sent_to_preparer' | 'n_a';
 
@@ -1880,6 +2035,7 @@ export interface LifeOsTodo {
 export interface LifeOsToday {
   tasksDatabaseId: Id | null;
   open: number;
+  /** Due or planned for today (or planned for a day that passed), not counting overdue ones. */
   dueToday: number;
   overdue: number;
   inbox: number;
@@ -1926,8 +2082,10 @@ export interface HabitView {
   target: number | null;
   unit: string;
   cue: string;
-  /** Due today (weekly targets are always due). */
+  /** Due today: scheduled, not skipped, and for a weekly target checked in today or not met yet this week. */
   due: boolean;
+  /** Days checked in this week (Monday to today), fully or in part. */
+  weekDone: number;
   today: { rowId: Id; status: HabitLogStatus; value: number | null } | null;
   /** The habit's streak columns' definition (Rust `habits::streak`). */
   streak: number;
@@ -1941,13 +2099,15 @@ export interface HabitView {
 export interface HabitsView {
   habitsDatabaseId: Id | null;
   logDatabaseId: Id | null;
-  /** Active habits due today and how many are checked in. */
+  /** Active habits due today and how many of them are done (partly done is not done). */
   due: number;
   done: number;
-  /** This week's check-ins (Monday to today) ÷ expected, 0–1. */
-  week: number;
+  /** This week's check-ins (Monday to today) ÷ what could be expected by now, 0–1; null while nothing could have been missed. */
+  week: number | null;
+  /** How strict streaks are (the setup answer). */
+  grace: 'strict' | 'never_miss_twice' | 'skip_days';
   monthCheckins: number;
-  /** Weekly completion (%) over the last 12 weeks; empty when `heatDays` is 0. */
+  /** Completion (%) of the last 12 calendar weeks (`week`: its Monday), counted as `week` is; empty when `heatDays` is 0. */
   weekly: { week: string; pct: number }[];
   habits: HabitView[];
 }
@@ -1959,6 +2119,8 @@ export interface FinanceGlance {
   month: string;
   /** Assigned minus spent in this month's spending envelopes (negative: over budget); absent without a budget. */
   left?: string;
+  /** What went out against that budget this month (`left + spent` is the budget itself); without a budget the month's spending, absent when nothing went out. */
+  spent?: string;
   toReview: number;
   /** `review`: rows not marked Reviewed; `categorise`: rows without a category (no Reviewed column). */
   reviewKind: 'review' | 'categorise';
@@ -2096,6 +2258,60 @@ export interface FinanceImportPreviewRow {
   splits?: FinanceImportSplit[];
 }
 
+export interface ImportMapping {
+  /** A column of words that says which way the money went ("debit"/"credit", "DR"/"CR", "Af"/"Bij"). */
+  kind?: number;
+  /** The column that names each row's account, in a file that holds several. */
+  account?: number;
+}
+
+export interface FinanceImportStart {
+  /** Notes about reading the file. */
+  warnings?: string[];
+  /** The two readings of the dates when the file fits both: the person says which. */
+  dateAmbiguity?: string[];
+  /** The accounts the file itself names, when it names several. */
+  fileAccounts?: string[];
+}
+
+/** One account a file names; its rows are in the preview once `accountId` is known. */
+export interface FinanceFileAccount {
+  name: string;
+  rows: number;
+  accountId?: Id;
+  leftOut?: boolean;
+}
+
+export interface FinanceImportPreviewRow {
+  /** The account the row goes into, in a file that holds several. A `transferPair` "#12" is row 12 of the same file. */
+  accountId?: Id;
+}
+
+export interface FinanceImportPreview {
+  /** Rows whose category is a suggestion of the built-in list. */
+  suggested?: number;
+  fileAccounts?: FinanceFileAccount[];
+  /** Category names of the file that the budget does not have. */
+  unknownCategories?: string[];
+  /** Lines that are no transactions (a total line). */
+  unread?: { count: number; lines: string[] };
+}
+
+/** `finance_category_history`: amounts are decimal strings, oldest month first. */
+export interface FinanceCategoryHistory {
+  currency: string;
+  months: string[];
+  rows: { categoryId?: Id; name: string; group: string; amounts: string[]; total: string; average: string }[];
+  totals: string[];
+  /** The finished months the averages are taken over. */
+  averageOver: number;
+}
+
+export interface LedgerTxn {
+  /** Receipts kept with it. */
+  receipts?: { assetId: Id; name: string }[];
+}
+
 export interface FinanceImportPreview {
   /** Rows whose split lines do not add up to the row: they import as one row (MO-16). */
   unsplit?: number;
@@ -2161,7 +2377,70 @@ export interface PageChangedByApp {
 export interface DbImportCsvResult {
   databaseId: Id;
   inserted: number;
+  /** With `matchBy`: rows that were there and got new values, and those that already said the same. */
+  updated?: number;
+  unchanged?: number;
   /** For `import_undo`. */
   importId?: Id;
   warnings?: string[];
+}
+
+// ---- money 1.0 (append-only): corrections in place ----
+export type RecurringItemKind = 'bill' | 'subscription' | 'income' | 'transfer';
+export interface FinanceOverview {
+  /** This month's outflow without a category in on-budget accounts (transfers left out, ≥ 0). It is spent money, so every
+   *  "left" figure counts it: `leftSpent` includes it, and `spendingBudget` takes it off `remaining`. */
+  uncategorizedOut?: Money;
+  /** Investments' currency when an installed Investments is not in `netWorth` because Money uses another currency. */
+  investmentsLeftOut?: string;
+}
+export interface BudgetMonth {
+  /** As {@link FinanceOverview.uncategorizedOut}, for this month; `leftSpent` includes it. */
+  uncategorizedOut?: string;
+}
+export interface FinanceGlance {
+  /** As {@link FinanceOverview.uncategorizedOut}: already taken off `left`; absent when zero. */
+  uncategorizedOut?: string;
+}
+export interface LedgerRecurring {
+  /** Where a transfer goes (`rec.to_account`); absent when the database has no such column or none is chosen. */
+  toAccountId?: Id | null;
+}
+
+// ---- invest 1.0 (append-only): contribution limits, itemised floors, the first flow, positions already owned ----
+/** Yearly limits of the accounts whose deposits lower AGI (decimal strings; `[from, to]` income ranges per filing status). */
+export interface TaxContributionLimits {
+  /** IRA limit under age 50, and what is added from 50. */
+  ira: string;
+  iraCatchUp: string;
+  /** Income over which a traditional IRA stops being deductible for someone with a retirement plan at work. */
+  iraCoveredPhaseout: Record<string, [string, string]>;
+  hsaSelf: string;
+  hsaFamily: string;
+  /** Added to the HSA limit from age 55. */
+  hsaCatchUp: string;
+}
+export interface TaxPackInfo {
+  limits?: TaxContributionLimits;
+  /** Itemised kinds that count only above a share of AGI, with that share as a fraction (`medical` "0.075"). */
+  itemizedFloors?: Record<string, string>;
+}
+/** What both engines also answer beside the figures above (decimal strings); the quarterly plan reads them back. */
+export interface TaxEstimate {
+  addlMedicare?: string;
+  /** The part of `credits` paid out beyond the tax: it lowers `balance`, not `totalTax`. */
+  refundableCredits?: string;
+  withheld?: string;
+  estimatedPaid?: string;
+  filingStatus?: string;
+  packId?: string;
+}
+export interface PortfolioSummary {
+  /** Day of the first money put in ("YYYY-MM-DD"); absent before the first one. A return is worded by how long this is. */
+  since?: string;
+}
+/** What `export_everything` wrote: the size, and how much of each kind is in it. */
+export interface ExportEverythingResult {
+  bytes: number;
+  counts: { pages: number; databases: number; rows: number; spreadsheets: number; files: number; events: number };
 }

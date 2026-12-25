@@ -127,10 +127,10 @@ export default async function run({ shots }) {
   };
   const setReduce = async (value) => {
     await s.exec('location.hash="#/settings/appearance"');
-    await u.waitText('Reduce motion', 15000);
-    // The Reduce motion row's segmented control: Match system / On / Off.
+    await u.waitText('Accent color', 15000);
+    // The Motion row's segmented control: Match system / Reduced / Full.
     await s.exec(
-      `const g=document.querySelector('[aria-label="Reduce motion"]');const b=g&&[...g.querySelectorAll('button,[role=radio]')].find(x=>x.textContent.trim()===arguments[0]);if(b)b.click();`,
+      `const g=document.querySelector('[role=radiogroup][aria-label="Motion"], [aria-label="Motion"]');const b=g&&[...g.querySelectorAll('button,[role=radio]')].find(x=>x.textContent.trim()===arguments[0]);if(b)b.click();`,
       [value],
     );
     await sleep(500);
@@ -336,14 +336,14 @@ export default async function run({ shots }) {
 
     // Theme and accent switches are instant everywhere: no transition starts on any element (register themeSwitch C0).
     await s.exec('location.hash="#/settings/appearance"');
-    await u.waitText('Reduce motion', 15000);
+    await u.waitText('Accent color', 15000);
     await sleep(700);
     for (const want of ['Dark', 'Light']) {
       const started = await recordAnims(() => s.exec(`const g=document.querySelector('[aria-label="Theme"]');const b=g&&[...g.querySelectorAll('button,[role=radio],label')].find(x=>x.textContent.trim()===arguments[0]);if(b)b.click();`, [want]));
       if (started.length) problems.push(`${mode}: switching to ${want} started ${started.length} transitions (${started.slice(0, 6).join(', ')})`);
     }
     const accent = await recordAnims(() =>
-      s.exec(`const g=document.querySelector('[aria-label="Accent colour"]');const bs=g?[...g.querySelectorAll('button,[role=radio]')]:[];const cur=bs.findIndex(x=>x.getAttribute('aria-checked')==='true'||x.getAttribute('data-state')==='on'||x.getAttribute('data-state')==='checked');if(bs.length)bs[(cur+1)%bs.length].click();`),
+      s.exec(`const g=document.querySelector('[aria-label="Accent color"]');const bs=g?[...g.querySelectorAll('button,[role=radio]')]:[];const cur=bs.findIndex(x=>x.getAttribute('aria-checked')==='true'||x.getAttribute('data-state')==='on'||x.getAttribute('data-state')==='checked');if(bs.length)bs[(cur+1)%bs.length].click();`),
     );
     if (accent.length) problems.push(`${mode}: switching the accent started ${accent.length} transitions (${accent.slice(0, 6).join(', ')})`);
     // The confirmation check (Settings → Appearance → More options → Preview): 180ms in, hold, 180ms out (80ms each
@@ -420,7 +420,7 @@ export default async function run({ shots }) {
     await s.exec(`const b=document.querySelector('.hm-todo-title');if(b)b.click();`);
     await sleep(1500);
     if (await s.exec(`return !!document.querySelector('.edb-rowprops')`)) {
-      await s.exec(`const b=[...document.querySelectorAll('.edb-rowprops-foot button')].find(b=>b.textContent.trim()==='Hide empty properties');if(b)b.click();`);
+      // A task folds its empty properties by itself; the rest wait behind "N more properties".
       await sleep(800);
       const toggle = `const b=[...document.querySelectorAll('.edb-rowprops-foot button')].find(b=>b.getAttribute('aria-expanded')!==null);if(b)b.click();`;
       const rp = await sampleFrames(`const c=document.querySelector('.edb-rowprops-empties');return [c?Math.round(c.getBoundingClientRect().height):-1]`, () => s.exec(toggle), 500);
@@ -551,10 +551,10 @@ export default async function run({ shots }) {
       motionDb = { id: db.page.id, boardId: board.id };
     }
     await pass(false);
-    const rm = await setReduce('On');
+    const rm = await setReduce('Reduced');
     if (rm !== 'reduced') problems.push(`Reduce motion did not apply (data-motion=${rm})`);
     else await pass(true);
-    await setReduce('Off');
+    await setReduce('Full');
 
     // Idle: nothing scheduled on Home (MOT-01: the sidebar no longer polls).
     await installIdleProbe(s);

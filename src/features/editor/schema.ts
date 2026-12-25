@@ -517,6 +517,12 @@ export const Mention = Node.create({
       pageId: strAttr('page-id', null),
       date: jsonAttr('date', null),
       reminderId: strAttr('reminder-id', null),
+      // kind 'row': a row of a database; `label` is its title when it was mentioned (exports and search read it).
+      rowId: strAttr('row-id', null),
+      label: strAttr('label', null),
+      // kind 'page': a heading of that page, and its words when it was linked.
+      blockId: strAttr('block-id', null),
+      heading: strAttr('heading', null),
     };
   },
   parseHTML() {
@@ -527,7 +533,7 @@ export const Mention = Node.create({
   },
   renderText({ node }) {
     if (node.attrs.kind === 'date') return String((node.attrs.date as { start?: string } | null)?.start ?? '');
-    return '@page';
+    return node.attrs.label ? String(node.attrs.label) : '@page';
   },
   addNodeView() {
     return mentionView;
@@ -640,11 +646,12 @@ export const SafeLink = Link.extend({
   autolink: true,
   linkOnPaste: false,
   defaultProtocol: 'https',
-  isAllowedUri: (url) => isAllowedHref(url),
+  // "www.example.org" typed on its own is an address too (the link itself gets https://); "notes.md" is not.
+  isAllowedUri: (url) => isAllowedHref(/^www\./i.test(url) ? `https://${url}` : url),
   shouldAutoLink: (url) => isAllowedHref(/^(https?:|mailto:)/i.test(url) ? url : `https://${url}`),
 });
 
-/** Strike with the spec's `~x~` rule instead of `~~x~~` (input rules live in extensions/inputRules.ts). */
+/** Strike without its own rules: `~x~` and `~~x~~` live in extensions/inputRules.ts. */
 export const StrikeMark = Strike.extend({
   addInputRules() {
     return [];
@@ -706,7 +713,7 @@ export function schemaManifest(): { version: number; nodes: Record<string, { con
     watchlist: { group: 'blockContent', attrs: ['watchlistId'] },
     text: { group: 'inline', attrs: [] },
     hardBreak: { group: 'inline', attrs: [] },
-    mention: { group: 'inline', attrs: ['kind', 'pageId', 'date', 'reminderId'] },
+    mention: { group: 'inline', attrs: ['kind', 'pageId', 'date', 'reminderId', 'rowId', 'label', 'blockId', 'heading'] },
     emoji: { group: 'inline', attrs: ['native', 'shortcode'] },
     mathInline: { group: 'inline', attrs: ['latex'] },
   };

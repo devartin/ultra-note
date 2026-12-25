@@ -54,7 +54,7 @@ function buildLane(id: Lane["id"], title: string, plan: DebtPlan, debts: DebtIn[
 }
 
 export function DebtRace({ plans, debts, minimumLabel }: { plans: Record<string, DebtPlan>; debts: DebtIn[]; minimumLabel?: string }) {
-  const lanes = useMemo<Lane[]>(() => [buildLane("avalanche", "Avalanche", plans.avalanche, debts), buildLane("snowball", "Snowball", plans.snowball, debts)], [plans, debts]);
+  const lanes = useMemo<Lane[]>(() => [buildLane("avalanche", "Highest rate", plans.avalanche, debts), buildLane("snowball", "Smallest balance", plans.snowball, debts)], [plans, debts]);
   const maxMonths = Math.max(1, ...lanes.map((l) => l.months));
   // Earned motion (PROGRAMME-v3 K3: no arrival choreography, no count-up on view): the race starts finished, so the
   // DOM, copy and accessibility text hold the plan's totals from frame 1; it runs only when the user asks (Replay).

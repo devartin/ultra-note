@@ -10,8 +10,11 @@
 }
 
 .emp-shell {
-  --sb-w: 248px;
-  --topbar-h: 44px;
+  --sb-w: var(--sidebar-width);
+  --topbar-h: var(--top-bar);
+  --sb-gutter: 10px; /* the rows' distance from the sidebar's edges */
+  --sb-on: var(--bg-current); /* the current row: raised in dark, pressed into the grey in light */
+  --sb-on-edge: var(--edge-current);
   position: relative;
   display: flex;
   height: 100vh;
@@ -21,8 +24,7 @@
 }
 
 /* ─── Sidebar ─── */
-/* The sidebar is a flat sheet of window paper (--bg-window in every theme, DESIGN v3 §2.1: #f7f6f4 / #1f1f1e) flush to
-   the window edge, with a hairline on its right edge. */
+/* Part of the chassis (LOOK.md §1): no surface and no edge of its own; the raised sheet beside it draws the line. */
 .emp-sidebar {
   position: absolute;
   inset: 0 auto 0 0;
@@ -36,11 +38,11 @@
   contain: layout style;
 }
 .emp-sidebar[data-floating] {
-  inset: calc(var(--topbar-h) + 4px) auto 8px 8px;
+  inset: calc(var(--sheet-inset) + var(--topbar-h) + 4px) auto 16px 16px;
   z-index: var(--z-peek);
-  border-radius: 12px;
+  border-radius: var(--radius-xl);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-3);
+  box-shadow: var(--edge-float);
   overflow: hidden;
 }
 /* Hide / show (brief §2.1, §4): the resting position is this state, never the end of an animation. The transition
@@ -78,63 +80,105 @@
 }
 .emp-sb-frame {
   position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding-top: 4px;
 }
-.emp-sb-frame[data-traffic-lights] {
-  padding-top: 40px;
+/* The strip at the top: it drags the window. On a Mac the traffic lights stand in it, elsewhere the app's name; the
+   button that hides the sidebar ends it. */
+.emp-sb-head-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 46px;
+  padding: 2px 8px 0 18px;
 }
-.emp-sb-traffic {
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 40px;
+.emp-sb-wordmark {
+  font-size: calc(13rem / 14);
+  line-height: calc(20 / 13);
+  font-weight: 600;
+  letter-spacing: -0.006em;
+  color: var(--text-tertiary);
 }
-.emp-sidebar-sep {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--border);
-  pointer-events: none;
+.emp-sb-head-strip > [data-sidebar-toggle] {
+  margin-left: auto;
 }
-.emp-sidebar[data-floating] .emp-sidebar-sep {
-  display: none;
-}
-.emp-sidebar-scroll {
+.emp-sb-scrollwrap {
+  position: relative;
   flex: 1;
   min-height: 0;
+}
+.emp-sidebar-scroll {
+  height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  /* Right padding is small because the stable scrollbar gutter supplies the rest; the fixed primary nav reserves the
-     same gutter (.emp-sb-primary), so rows — and the selection slab travelling between them — are the same width. */
-  padding: 4px 2px 12px 8px;
-  scrollbar-width: thin;
-  scrollbar-gutter: stable;
+  padding: 0 var(--sb-gutter) 14px;
+  /* no width is kept for a scrollbar: .emp-sb-thumb stands in for it, in the gutter */
+  scrollbar-width: none;
+}
+.emp-sidebar-scroll::-webkit-scrollbar {
+  display: none;
+}
+.emp-sb-scrollwrap::before,
+.emp-sb-scrollwrap::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+}
+.emp-sb-scrollwrap::before {
+  top: 0;
+  height: 1px;
+  background: var(--line);
+}
+.emp-sb-scrollwrap::after {
+  bottom: 0;
+  height: 1px;
+  background: var(--line);
+}
+.emp-sb-scrollwrap[data-scrolled]::before,
+.emp-sb-scrollwrap[data-more]::after {
+  opacity: 1;
+}
+/* ScrollThumb.tsx: a scrollbar that takes no width */
+.emp-thumb {
+  width: 9px;
+  touch-action: none;
+}
+.emp-sb-thumb {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.emp-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 3px 2px 3px 3px;
+  border-radius: 9999px;
+  background: var(--text-primary);
+  opacity: 0.22;
+}
+.emp-thumb:hover::before,
+.emp-thumb:active::before {
+  opacity: 0.4;
+}
+.emp-sidebar:hover .emp-sb-thumb {
+  opacity: 1;
 }
 .emp-sb-primary {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 1px;
   flex: none;
-  padding: 0 2px 6px 8px;
-  overflow: hidden;
-  scrollbar-width: thin;
-  scrollbar-gutter: stable;
-}
-.emp-sidebar-scroll::-webkit-scrollbar {
-  width: 8px;
-}
-.emp-sidebar-scroll {
-  position: relative;
-  border-top: 1px solid transparent;
-}
-.emp-sidebar-scroll[data-scrolled] {
-  border-top-color: var(--border-subtle);
+  padding: 0 var(--sb-gutter);
 }
 .emp-sb-body {
   position: relative;
@@ -146,109 +190,77 @@
   z-index: 16;
 }
 
-/* Workspace row (44px) */
-.emp-ws-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  height: 44px;
-  padding: 0 8px 0 8px;
-  flex: none;
-}
-.emp-ws-button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-  height: 32px;
-  padding: 0 6px;
-  border-radius: 6px;
-  color: var(--text-primary);
-}
-.emp-ws-button:hover,
-.emp-ws-button[data-state="open"] {
-  background: var(--state-hover);
-}
-.emp-ws-button:active {
-  background: var(--state-active);
-}
-/* The workspace mark: the initial set in paper on an ink square (Notion's workspace letter). */
-.emp-ws-glyph {
-  position: relative;
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  font-weight: 600;
-  color: var(--bg-canvas);
-  background: var(--text-primary);
-}
-.emp-ws-glyph[data-emoji] {
-  color: inherit;
-  background: var(--bg-surface-2);
-}
-/* The name has the whole row but the Hide button: a default "Alexandra's workspace" shows in full at 248px. */
-.emp-ws-button .name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(13rem / 14);
-  font-weight: 600;
-}
-.emp-ws-button .chev {
-  width: 12px;
-  height: 12px;
-  margin-left: -4px;
-}
-
-/* The rows above the sections: "+ New ▾", then Search / Home / Calendar. Favorites' drop zone lays over them while a
-   row is dragged and there are no favourites yet. */
+/* Search and New, side by side: a well you type into and a key you press. Favorites' drop zone lays over them and the rows
+   below while a row is dragged and there are no favourites yet. */
 .emp-sb-top {
   position: relative;
   flex: none;
 }
-.emp-sb-newrow {
-  padding: 0 2px 1px 8px;
-  overflow: hidden;
-  scrollbar-gutter: stable;
+.emp-sb-find {
+  display: flex;
+  gap: 8px;
+  padding: 0 var(--sb-gutter) 10px;
 }
-/* "+ New ▾": a row like the ones under it, with a caret that turns while its menu is open. */
-.emp-sb-row.emp-sb-new .label {
-  flex: none;
-}
-.emp-sb-new .caret {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  margin-left: -2px;
+.emp-sb-search {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  height: var(--control-md);
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  background: var(--bg-window-well);
+  box-shadow: var(--edge-well);
   color: var(--text-tertiary);
-  transition: transform var(--dur-caret) var(--ease-out);
+  text-align: left;
+  transition: color var(--dur-hover-out) var(--ease-out);
 }
-.emp-sb-new[data-state="open"] {
-  background: var(--state-hover);
+.emp-sb-search:hover {
   color: var(--text-primary);
+  transition-duration: 0ms;
 }
-.emp-sb-new[data-state="open"] .caret {
-  transform: rotate(180deg);
+.emp-sb-search:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.emp-sb-search svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--icon);
+}
+.emp-sb-search .label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emp-sb-search .keys {
+  flex: none;
+  font-size: calc(12rem / 14);
+}
+.emp-sb-find .emp-sb-new {
+  flex: none;
+}
+.emp-sb-find .emp-sb-new:only-child {
+  flex: 1;
 }
 .emp-sb-favdrop {
   position: absolute;
-  inset: 0 2px 6px 8px;
+  inset: 0 var(--sb-gutter) 4px;
   z-index: 2;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--bg-window);
-  outline: 1px solid var(--border);
+  outline: 1px solid var(--line-strong);
   outline-offset: -1px;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: calc(13rem / 14);
-  font-weight: 500;
   animation: emp-fade-in var(--dur-menu) var(--ease-out) both; /* motion: favoritesDropZone */
 }
 .emp-sb-favdrop svg {
@@ -256,42 +268,35 @@
   height: 15px;
 }
 .emp-sb-favdrop[data-active] {
-  background: var(--state-selected);
-  outline-color: var(--text-tertiary);
+  background: var(--accent-soft);
+  outline: 1.5px solid var(--accent-solid);
   color: var(--text-primary);
 }
 
-/* Rows (28px, compact 24) */
+/* Rows (28px, compact 24): rounded, 10px inside the sidebar's edges. Hover appears at once and leaves in 160ms. */
 .emp-sb-row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   height: var(--row-sidebar);
-  padding: 0 4px 0 8px;
-  border-radius: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  font-size: calc(13rem / 14);
-  line-height: calc(18 / 13);
-  font-weight: 500;
   -webkit-user-select: none;
   user-select: none;
   outline: none;
   width: 100%;
   text-align: left;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
-/* Hover fades in over 100ms (brief §4); everything else — leaving hover, selection, the current page, keyboard
-   focus moving down the list — changes at once (keyboard navigation in lists is instant). */
 .emp-sb-row:hover {
   background: var(--state-hover);
   color: var(--text-primary);
-  transition:
-    background-color var(--dur-hover) var(--ease-out),
-    color var(--dur-hover) var(--ease-out);
+  transition-duration: 0ms;
 }
 .emp-sb-row:active {
   background: var(--state-active);
-  transition: none;
 }
 /* A row that just appeared (a new page, an expanded parent's children): 160ms fade + 4px (register: rowInsert). */
 .emp-sb-row[data-fresh] {
@@ -317,19 +322,20 @@
   height: 18px;
 }
 .emp-sb-row:focus-visible {
-  outline: 1.5px solid var(--ring);
-  outline-offset: -1px;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
-/* the current row: a flat selected wash (DESIGN §2.1 --state-selected), never raised */
+/* The current place: a raised row with its glyph filled in, in full ink. */
 .emp-sb-row[aria-current="page"],
 .emp-sb-row[aria-selected="true"] {
-  background: var(--state-selected);
+  background: var(--sb-on);
+  box-shadow: var(--sb-on-edge);
   color: var(--text-primary);
+  font-weight: 500;
   transition: none;
 }
-.emp-sb-row[aria-current="page"]:hover,
-.emp-sb-row[aria-selected="true"]:hover {
-  background: var(--state-active);
+.emp-sb-row:is([aria-current="page"], [aria-selected="true"]) .ico {
+  color: var(--text-primary);
 }
 :root[data-contrast="more"] .emp-sb-row[aria-current="page"] {
   outline: 1.5px solid var(--text-secondary);
@@ -337,13 +343,11 @@
 }
 .emp-sb-row[data-drop="inside"],
 .emp-sb-drop {
-  background: var(--state-selected);
-  outline: 1px solid var(--text-tertiary);
-  outline-offset: -1px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  outline: 1.5px solid var(--accent-solid);
+  outline-offset: -1.5px;
   color: var(--text-primary);
-}
-.emp-sb-drop {
-  border-radius: 6px;
 }
 .emp-sb-row[data-dragging] {
   opacity: 0.4;
@@ -362,13 +366,26 @@
   justify-content: center;
   width: 18px;
   height: 18px;
-  color: var(--text-tertiary);
+  color: var(--icon);
 }
 .emp-sb-row .ico svg {
   width: 16px;
   height: 16px;
 }
-.emp-sb-row[aria-current="page"] .ico {
+.emp-sb-row:hover .ico {
+  color: var(--icon-strong);
+}
+/* What an app needs from you ("2 late"): quiet, right-aligned. */
+.emp-sb-value {
+  flex: none;
+  font-size: calc(12rem / 14);
+  line-height: calc(16 / 12);
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.emp-sb-row:is(:hover, [aria-current="page"]) .emp-sb-value {
   color: var(--text-secondary);
 }
 .emp-sb-row .trail {
@@ -378,11 +395,20 @@
   margin-left: auto;
   flex: none;
 }
-/* Hover actions overlay the right end of the row (they reserve no width at rest), and the label fades out under them. */
+/* the pages' own glyphs are as quiet as the apps' */
+.emp-sb-row .ico .emp-page-icon:not([data-hue]) > svg {
+  color: inherit;
+}
+/* a project's glyph is in the project's colour, here and everywhere else (PageIcon.tsx) */
+.emp-page-icon[data-hue] > svg {
+  color: var(--hue);
+}
+/* Hover actions overlay the right end of the row (they reserve no width at rest); the label fades out under them, and
+   the value gives way. */
 .emp-sb-row .hover-only {
   position: absolute;
   top: 0;
-  right: 4px;
+  right: 5px;
   bottom: 0;
   opacity: 0;
   pointer-events: none;
@@ -397,8 +423,11 @@
   pointer-events: auto;
 }
 .emp-sb-row:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open]):has(> .hover-only) > .label {
-  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - var(--trail-w) - 18px), transparent calc(100% - var(--trail-w) - 2px));
-  mask-image: linear-gradient(90deg, #000 calc(100% - var(--trail-w) - 18px), transparent calc(100% - var(--trail-w) - 2px));
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - var(--trail-w) - 14px), transparent calc(100% - var(--trail-w) + 2px));
+  mask-image: linear-gradient(90deg, #000 calc(100% - var(--trail-w) - 14px), transparent calc(100% - var(--trail-w) + 2px));
+}
+.emp-sb-row:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open]):has(> .hover-only) > .emp-sb-value {
+  display: none;
 }
 .emp-sb-row:hover .hover-only,
 .emp-sb-row:focus-visible .hover-only,
@@ -412,13 +441,18 @@
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-tertiary);
   flex: none;
 }
-.emp-sb-mini:hover {
+.emp-sb-mini:hover,
+.emp-sb-mini[data-state="open"] {
   background: var(--state-active);
   color: var(--text-primary);
+}
+.emp-sb-mini:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
 }
 .emp-sb-mini svg {
   width: 14px;
@@ -431,7 +465,7 @@
   justify-content: center;
   width: 18px;
   height: 18px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-tertiary);
   opacity: 0;
 }
@@ -446,8 +480,6 @@
 .emp-sb-chevron svg {
   width: 14px;
   height: 14px;
-}
-.emp-sb-chevron svg {
   transition: transform var(--dur-caret) var(--ease-out);
 }
 .emp-sb-chevron[data-open] svg {
@@ -463,7 +495,7 @@
   height: 22px;
   margin: 0 -4px;
   padding: 0 4px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-field-hover);
   outline: 2px solid var(--ring);
   outline-offset: 1px;
@@ -472,24 +504,16 @@
   font: inherit;
 }
 
-/* Section headers (28px; 12/500 tertiary, the menu group-label recipe) */
+/* Section heads: quieter than the rows under them; the menu and "+" wait for the pointer or the keyboard. */
 .emp-sb-section {
-  margin-top: 14px;
-}
-.emp-sb-section:first-child {
-  margin-top: 4px;
+  padding-top: 14px;
 }
 .emp-sb-head {
   display: flex;
   align-items: center;
   gap: 2px;
   height: 28px;
-  padding: 0 4px 0 8px;
-  border-radius: 6px;
-  color: var(--text-tertiary);
-  font-size: calc(12rem / 14);
-  line-height: calc(16 / 12);
-  font-weight: 500;
+  padding: 0 5px 0 4px;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -499,54 +523,54 @@
   gap: 4px;
   height: 22px;
   padding: 0 4px;
-  margin-left: -4px;
-  border-radius: 4px;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+  border-radius: var(--radius-xs);
+  font-size: calc(12rem / 14);
+  line-height: calc(16 / 12);
+  font-weight: 500;
+  color: var(--text-tertiary);
+  transition: color var(--dur-hover-out) var(--ease-out);
 }
 .emp-sb-head > button:first-child:hover {
-  color: var(--text-secondary);
-  background: var(--state-hover);
+  color: var(--text-primary);
+  transition-duration: 0ms;
 }
 .emp-sb-head > button:first-child:focus-visible {
-  outline: 1.5px solid var(--ring);
+  outline: 2px solid var(--ring);
   outline-offset: -1px;
 }
-/* The caret points down when open and right when collapsed (120ms turn). It shows on hover, and always while the
-   section is collapsed so a closed section reads as closed. */
+/* The caret points down when open and right when collapsed (120ms turn), and stays while the section is closed, so a
+   closed section reads as closed. */
 .emp-sb-head .caret {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
+  color: var(--icon);
   opacity: 0;
   transform: rotate(90deg);
   transition:
     transform var(--dur-caret) var(--ease-out),
     opacity var(--dur-fast) var(--ease-out);
 }
-.emp-sb-head:hover .caret,
-.emp-sb-head:focus-within .caret,
-.emp-sb-head[data-collapsed] .caret {
+.emp-sb-head:is(:hover, :focus-within, [data-collapsed]) .caret {
   opacity: 1;
 }
 .emp-sb-head[data-collapsed] .caret {
   transform: rotate(0deg);
 }
-/* "+" is always there (quiet), brighter on hover. */
 .emp-sb-head .actions {
   margin-left: auto;
   display: flex;
   gap: 2px;
+  opacity: 0;
 }
-.emp-sb-head .actions .emp-sb-mini {
-  color: var(--text-disabled);
+.emp-sb-head:is(:hover, :focus-within, [data-menu-open]) .actions {
+  opacity: 1;
 }
-.emp-sb-head:hover .actions .emp-sb-mini,
-.emp-sb-head .actions .emp-sb-mini:focus-visible {
-  color: var(--text-tertiary);
-}
-.emp-sb-head .actions .emp-sb-mini:hover {
-  color: var(--text-primary);
+/* No pointer to hover with: they are simply there. */
+@media (hover: none) {
+  .emp-sb-head .actions,
+  .emp-sb-head .caret {
+    opacity: 1;
+  }
 }
 /* Expand / collapse: 160ms height (grid rows) + opacity (register: sectionExpand). Collapsed bodies unmount after. */
 .emp-sb-sec-body {
@@ -568,7 +592,6 @@
 .emp-sb-sec-inner {
   display: flex;
   flex-direction: column;
-  gap: 1px;
   min-height: 0;
   overflow: hidden;
 }
@@ -581,75 +604,119 @@
   padding-top: 5px;
   padding-bottom: 5px;
   color: var(--text-tertiary);
-  font-weight: 400;
 }
 .emp-sb-empty .label {
   white-space: normal;
   overflow: visible;
 }
-.emp-sb-empty .ico {
-  color: var(--text-disabled);
-}
-.emp-sb-empty:hover .ico {
-  color: var(--text-secondary);
+/* "8 more": words on the rows' text edge. */
+.emp-sb-more {
+  padding-left: 34px;
+  color: var(--text-tertiary);
 }
 
-/* Footer: Trash and Settings, then the status line with the lock. */
+/* Footer: whose workspace this is and where it lives (its menu), the lock, Trash and Settings. */
 .emp-sb-footer {
+  position: relative;
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 2px;
-  padding: 6px 10px 8px 8px;
-  border-top: 1px solid var(--border-subtle);
+  height: 44px;
   flex: none;
+  padding: 0 8px 4px 10px;
 }
-.emp-sb-foot-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.emp-sb-foot-row > .emp-sb-row {
-  width: auto;
-  flex: 1 1 0;
-  min-width: 0;
-}
-.emp-sb-status {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  padding-left: 2px;
-}
-.emp-sb-status-btn {
+.emp-ws-button {
   display: flex;
   min-width: 0;
-  flex: 1;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 8px;
-  padding: 2px 6px;
-  border-radius: 6px;
+  gap: 7px;
+  height: 28px;
+  margin-right: auto;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
   text-align: left;
   font-size: calc(12rem / 14);
+  line-height: calc(16 / 12);
   color: var(--text-tertiary);
-  transition: color var(--dur-fast) var(--ease-out);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
-.emp-sb-status-btn:hover {
-  color: var(--text-secondary);
+/* "Personal, on this Mac" on one line, or the name alone (then with an ellipsis) when both do not fit. */
+.emp-ws-button .names {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: calc(16rem / 14);
+  overflow: hidden;
 }
-.emp-sb-status-btn:focus-visible {
-  outline: 1.5px solid var(--ring);
-  outline-offset: -1px;
+.emp-ws-button .name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.emp-status-dot {
-  position: relative;
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background: var(--gain);
+.emp-ws-button .where {
+  white-space: pre;
+}
+.emp-ws-initial {
+  display: grid;
   flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--state-active);
+  font-size: calc(10.5rem / 14);
+  line-height: 1;
+  font-weight: 600;
+  color: var(--text-primary);
 }
-.emp-status-dot[data-tone="off"] {
-  background: var(--text-disabled);
+.emp-menu-icon .emp-ws-initial {
+  width: 16px;
+  height: 16px;
+  font-size: calc(9rem / 14);
+}
+.emp-ws-button .state {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--icon);
+}
+/* A request to the internet is running: the sign shows in full ink while it does. */
+.emp-ws-button .state[data-pulse] {
+  color: var(--text-primary);
+}
+.emp-sb-foot-link {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--icon);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.emp-sb-foot-link svg {
+  width: 16px;
+  height: 16px;
+}
+:is(.emp-ws-button, .emp-sb-foot-link):is(:hover, [data-state="open"]) {
+  background: var(--state-hover);
+  color: var(--text-primary);
+  transition-duration: 0ms;
+}
+:is(.emp-ws-button, .emp-sb-foot-link):active {
+  background: var(--state-active);
+}
+.emp-sb-foot-link[aria-current="page"] {
+  background: var(--sb-on);
+  box-shadow: var(--sb-on-edge);
+  color: var(--text-primary);
+}
+:is(.emp-ws-button, .emp-sb-foot-link):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
 }
 
 /* Tree drop indicator: a 2px ink line with a 6px ring cap; no glow */
@@ -683,20 +750,20 @@
   height: 28px;
   max-width: 240px;
   padding: 0 10px 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--edge-float);
   color: var(--text-primary);
   font-size: calc(13rem / 14);
-  font-weight: 500;
   white-space: nowrap;
 }
-/* a favourite being dragged floats (E2) */
-.emp-sb-row[data-fav-dragging] {
+/* a favourite being dragged floats, with the pages open under it (E2) */
+[data-fav-dragging] {
+  position: relative;
   z-index: 3;
   color: var(--text-primary);
-  background: var(--bg-overlay) !important;
-  box-shadow: var(--elev-2);
+  background: var(--bg-overlay);
+  box-shadow: var(--edge-float);
 }
 
 /* ─── Main column ─── */
@@ -708,7 +775,7 @@
   z-index: 1000;
   height: 32px;
   padding: 0 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: calc(13rem / 14);
   font-weight: 600;
   color: var(--text-primary);
@@ -720,17 +787,32 @@
 .emp-skip-link:focus-visible {
   opacity: 1;
   pointer-events: auto;
-  box-shadow: var(--elev-2);
+  box-shadow: var(--edge-float);
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
+/* The sheet: the page, 8px inside the chassis, lit from above. Its edge is drawn over the content (nothing on the page can
+   cover the light on its rim), under menus and dialogs. */
 .emp-main {
   position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  margin: var(--sheet-inset) var(--sheet-inset) var(--sheet-inset) 0;
+  border-radius: var(--radius-lg);
   background: var(--canvas-bg);
+  box-shadow: var(--edge-sheet);
+  overflow: hidden;
+}
+.emp-main::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-topbar) + 1);
+  border-radius: inherit;
+  box-shadow: var(--edge-sheet);
+  pointer-events: none;
 }
 .emp-content {
   position: relative;
@@ -739,12 +821,32 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
-/* Pages in the centred reading column (Home, documents) always keep the scrollbar's width, so the column never shifts
-   sideways when the page grows past the window and Home and a document share one left edge (VIS-04, VIS-13).
-   WebKitGTK computes scrollbar-gutter: stable but reserves nothing, so the bar is always there instead: its track is
-   transparent (theme.css) and a short page shows no thumb. Trash and the app gallery use the same column. Full-width
-   pages (databases, spreadsheets, Calendar) scroll inside themselves and are left alone. */
-.emp-content:has(.hm-page, .emp-page, .la-gallery, .emp-route[data-route="trash"], .edb-rowpage:not(.is-peek)) { overflow-y: scroll; scrollbar-gutter: stable; }
+/* No width is kept for a scrollbar: the thumb (ScrollThumb.tsx) lies over the page's own margin. So a page keeps its left and
+   right edge when it grows past the window, and every screen, short or long, ends at the same line (VIS-04, VIS-13). */
+.emp-content {
+  scrollbar-width: none;
+}
+.emp-content::-webkit-scrollbar {
+  display: none;
+}
+.emp-content-row {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.emp-content-thumb {
+  position: relative;
+  z-index: calc(var(--z-topbar) - 1);
+  flex: none;
+  align-self: flex-start;
+  margin: 0 2px 0 -11px;
+  opacity: 0;
+  transition: opacity var(--dur-moderate) var(--ease-out); /* motion: scrollbarFade */
+}
+/* there while the page moves, and when the pointer comes to the edge */
+.emp-content-thumb:is([data-live], :hover, :active) {
+  opacity: 1;
+}
 /* "Open in side peek" on the document the main view already shows: the main view lights up with a ring that holds,
    then fades (SidePeek.tsx, r4-sh-focus e). Drawn by the main column itself (which does not scroll) over its content
    and the top bar, below menus and overlays. Reduced motion: the ring shows and goes without fading. */
@@ -754,6 +856,7 @@
   inset: 0;
   z-index: var(--z-topbar);
   pointer-events: none;
+  border-radius: inherit;
   border: 2px solid var(--accent-ring);
   animation: emp-fade-out var(--dur-slow) var(--ease-out) var(--dur-cinematic) both; /* motion: blockFlash */
 }
@@ -778,10 +881,15 @@
   align-items: center;
   gap: 2px;
   height: var(--topbar-h);
-  padding: 0 8px 0 8px;
+  padding: 0 12px;
   flex: none;
   background: transparent;
   contain: layout style;
+}
+/* The Mac's traffic lights stand over the sheet's corner while the sidebar is hidden: room for them, on their line. */
+.emp-topbar[data-traffic-lights] {
+  padding-left: calc(74px / var(--app-zoom, 1));
+  padding-bottom: 12px;
 }
 /* Once content scrolls, the bar becomes opaque paper with a hairline bottom edge (instant, no fade). */
 .emp-topbar::before {
@@ -792,7 +900,7 @@
   pointer-events: none;
   opacity: 0;
   background: var(--bg-canvas);
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--line);
 }
 .emp-topbar[data-scrolled]::before {
   opacity: 1;
@@ -813,7 +921,10 @@
   padding: 0 6px;
 }
 
-/* Breadcrumbs (§5.11): 28px ghost-sm items, "/" separators */
+/* Breadcrumbs: 28px quiet items. A trail that only repeats the title waits (Breadcrumbs.tsx `data-repeats`). */
+.emp-crumbs[data-repeats] {
+  visibility: hidden;
+}
 .emp-crumbs {
   display: flex;
   align-items: center;
@@ -835,10 +946,9 @@
   max-width: 220px;
   height: 28px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: calc(13rem / 14);
-  font-weight: 500;
   white-space: nowrap;
 }
 .emp-crumb:hover,
@@ -870,6 +980,84 @@
   flex: none;
 }
 
+/* The next event today, as a line of text. */
+.emp-next {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 300px;
+  height: 28px;
+  margin-right: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: calc(13rem / 14);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.emp-next .what {
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.emp-next:hover {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-next:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+@media (max-width: 999px) {
+  .emp-next {
+    display: none;
+  }
+}
+
+/* ─── Side peek ─── */
+/* The route fills the sheet under its header: a database page positions itself against it, a spreadsheet takes its
+   whole height. */
+.emp-peek-body {
+  position: relative;
+}
+.emp-peek {
+  background: var(--bg-canvas);
+}
+.emp-peek-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 48px 0 16px;
+  border-bottom: 1px solid transparent;
+}
+.emp-peek > .emp-dialog-close {
+  top: 8px;
+}
+.emp-peek[data-scrolled] .emp-peek-head {
+  border-bottom-color: var(--line);
+}
+.emp-peek-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.emp-peek:not([data-scrolled]) .emp-peek-title[data-repeats] {
+  visibility: hidden;
+}
+.emp-peek-route {
+  position: relative;
+  min-height: 100%;
+}
+.emp-peek-route:has(> .emp-sheet-host, > .edb-page) {
+  height: 100%;
+}
+.emp-peek-route > .emp-sheet-host {
+  height: 100%;
+}
+
 /* Lock indicator ring countdown (last 60 s) */
 .emp-lock-ring {
   position: relative;
@@ -886,6 +1074,17 @@
 }
 
 /* ─── Right panel ─── */
+.emp-rpanel-slot {
+  flex: none;
+  height: 100%;
+}
+.emp-rpanel-slot[data-over] {
+  position: absolute;
+  inset: var(--topbar-h) 0 0 auto;
+  z-index: var(--z-peek);
+  height: auto;
+  box-shadow: var(--edge-float);
+}
 .emp-rpanel {
   position: relative;
   height: 100%;
@@ -895,12 +1094,55 @@
   border-left: 1px solid var(--border);
   contain: layout paint style;
 }
+/* A checklist item: a mark, its words, and a caret because it opens the screen where it is done. */
+.emp-guide-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--row-list);
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  text-align: left;
+  color: var(--text-primary);
+}
+.emp-guide-item:hover:enabled {
+  background: var(--state-hover);
+}
+.emp-guide-item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.emp-guide-item .mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  box-shadow: var(--edge-ring);
+  border-radius: 9999px;
+}
+.emp-guide-item[data-done] {
+  color: var(--text-tertiary);
+}
+.emp-guide-item[data-done] .mark {
+  box-shadow: none;
+  background: var(--accent-solid);
+  color: var(--accent-contrast);
+}
+.emp-guide-item .go {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-tertiary);
+}
 .emp-outline-item {
   display: block;
   width: 100%;
   text-align: left;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: calc(13rem / 14);
   line-height: calc(18 / 13);
@@ -929,53 +1171,60 @@
   margin: 0;
 }
 
-/* ─── Trash: ruled, not boxed. A 12/500 group label, 36px rows with a hairline between, bare glyphs. ─── */
-.emp-trash-group {
-  margin: 20px 0 0;
-  padding: 0 0 6px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: calc(12rem / 14);
-  line-height: calc(16 / 12);
-  font-weight: 500;
-  color: var(--text-tertiary);
+/* ─── Trash: one 40px line per page, then Restore and "…" ─── */
+.emp-trash {
+  max-width: calc(var(--page-wide) + 2 * var(--page-gutter));
+  padding: 16px var(--page-gutter) 80px;
 }
 .emp-trash-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: var(--row-list);
-  padding: 0 4px;
-  border-bottom: 1px solid var(--border-subtle);
+  margin-inline: calc(var(--row-bleed) * -1);
+  padding: 0 6px 0 var(--row-bleed);
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.emp-trash-row:is(:hover, :focus-within, :has([data-state="open"])) {
+  background: var(--state-hover);
+  transition-duration: 0ms;
+}
+.emp-trash-open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  align-self: stretch;
   outline: none;
 }
-.emp-trash-row:hover,
-.emp-trash-row:focus-within {
-  background: var(--state-hover);
+.emp-trash-open:focus-visible {
+  border-radius: var(--radius-xs);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
-.emp-trash-row:focus-visible {
-  outline: 1.5px solid var(--ring);
-  outline-offset: -1.5px;
-}
-/* the actions take the meta's place on hover or focus (an instant swap) */
-.emp-trash-meta {
-  flex: none;
-  max-width: 50%;
+.emp-trash-open .title {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: calc(12rem / 14);
+}
+.emp-trash-open .where {
+  flex: 1 1 40%;
+  min-width: 0;
+  padding-left: 16px;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(13rem / 14);
   color: var(--text-tertiary);
 }
-.emp-trash-row .actions {
-  display: none;
-  flex: none;
-  gap: 2px;
-}
-.emp-trash-row:is(:hover, :focus-within) .actions {
+.emp-trash-row .keys {
   display: flex;
-}
-.emp-trash-row:is(:hover, :focus-within) .emp-trash-meta {
-  display: none;
+  flex: none;
 }
 .emp-trash-glyph {
   display: flex;
@@ -984,6 +1233,11 @@
   justify-content: center;
   width: 16px;
   height: 16px;
+  margin-right: 12px;
+  color: var(--icon);
+}
+.emp-trash-only {
+  margin-bottom: 12px;
   color: var(--text-secondary);
 }
 /* Route skeletons fade in (120ms, register skeletonSwap) only if loading outlasts 120ms, so fast routes never flash a
@@ -1006,21 +1260,37 @@
   scrollbar-width: thin;
 }
 .emp-keys-group + .emp-keys-group {
-  margin-top: 18px;
+  margin-top: 20px;
 }
 .emp-keys-head {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 2px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 1rem;
-  line-height: calc(20 / 14);
+  margin-bottom: 4px;
+  font-size: calc(15rem / 14);
+  line-height: calc(20 / 15);
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
+.emp-keys-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  color: inherit;
+}
+.emp-keys-toggle .emp-caret {
+  align-self: center;
+  color: var(--icon);
+}
+.emp-keys-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 .emp-keys-where {
+  font-family: var(--font-ui);
   font-size: calc(12rem / 14);
   font-weight: 400;
   color: var(--text-tertiary);
@@ -1054,26 +1324,29 @@
   }
 }
 
-/* Templates: a ruled list, 36px rows, bare 16px glyphs, an instant ink wash on hover */
+/* Templates: even rows; the wash reaches past the text */
 .emp-tpl-list {
-  border-top: 1px solid var(--border-subtle);
+  margin-inline: calc(var(--row-bleed) * -1);
+  padding-inline: 2px;
 }
 .emp-tpl-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
   min-height: var(--row-list);
-  padding: 0 6px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 0 10px;
+  border-radius: var(--radius-md);
   text-align: left;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
 }
 button.emp-tpl-row:hover {
   background: var(--state-hover);
+  transition-duration: 0ms;
 }
 button.emp-tpl-row:focus-visible {
-  outline: 1.5px solid var(--ring);
-  outline-offset: -1.5px;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .emp-tpl-row .tile {
   display: flex;
@@ -1081,25 +1354,23 @@ button.emp-tpl-row:focus-visible {
   align-items: center;
   width: 16px;
   height: 16px;
-  color: var(--text-secondary);
+  color: var(--icon);
 }
 
 /* Compact breakpoint: content padding tightens; peek-only sidebar handled in JS. */
 @media (max-width: 899px) {
   .emp-topbar {
-    padding-left: 4px;
+    padding-inline: 8px;
   }
 }
 
 /* Reduced motion (brief §4): the shell's micro-motion is instant. The sidebar's own transitions only exist behind the
    motion gate, which is closed under reduced motion. */
 :root[data-motion="reduced"] .emp-sb-row,
-:root[data-motion="reduced"] .emp-sb-new,
-:root[data-motion="reduced"] .emp-sb-head > button:first-child,
 :root[data-motion="reduced"] .emp-sb-head .caret,
 :root[data-motion="reduced"] .emp-sb-chevron svg,
 :root[data-motion="reduced"] .emp-sb-sec-body,
-:root[data-motion="reduced"] .emp-sb-status-btn {
+:root[data-motion="reduced"] .emp-thumb {
   transition: none;
 }
 :root[data-motion="reduced"] .emp-sb-row[data-leaving] {
@@ -1109,9 +1380,186 @@ button.emp-tpl-row:focus-visible {
 :root[data-motion="reduced"] .emp-sb-show[data-motion] {
   animation: none;
 }
-:root[data-motion="reduced"] .emp-sb-new .caret {
-  transition: none;
-}
 :root[data-motion="reduced"] .emp-sb-favdrop {
   animation: none;
+}
+
+/* Several files at once: a plain list, what each becomes at the end of its row. */
+.emp-import-files {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 4px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+}
+.emp-import-files li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  font-size: calc(13rem / 14);
+}
+.emp-import-files svg {
+  flex: none;
+  color: var(--icon);
+}
+.emp-import-files .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.emp-import-files .what {
+  flex: none;
+  color: var(--text-secondary);
+}
+.emp-import-files li[data-off] .name {
+  color: var(--text-tertiary);
+}
+.emp-import-places {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+/* Page info: what links here, and where the title is only said. */
+.emp-linked-row {
+  position: relative;
+}
+.emp-linked-row > button:first-child {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  text-align: left;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.emp-linked-row > button:first-child:hover {
+  background: var(--state-hover);
+  transition-duration: 0ms;
+}
+.emp-linked-row .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(13rem / 14);
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.emp-linked-row .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emp-linked-row .where {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+.emp-linked-row .said {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: calc(12rem / 14);
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.emp-linked-more {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-sm);
+  font-size: calc(13rem / 14);
+  color: var(--text-secondary);
+}
+.emp-linked-more:hover {
+  color: var(--text-primary);
+}
+.emp-linked-more[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+/* The key that makes the link: there on hover and focus, always there to a finger. */
+.emp-linked-key {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  font-size: calc(12rem / 14);
+  font-weight: 500;
+  color: var(--text-primary);
+  opacity: 0;
+}
+.emp-linked-row:is(:hover, :focus-within) .emp-linked-key {
+  opacity: 1;
+}
+@media (hover: none) {
+  .emp-linked-key {
+    opacity: 1;
+  }
+}
+
+/* Trash: "Restore all" stands beside a day once you are at it. */
+.emp-trash-head {
+  padding-top: 20px;
+}
+.emp-trash-list > :first-child .emp-trash-head {
+  padding-top: 0;
+}
+.emp-trash-head .emp-btn {
+  opacity: 0;
+}
+.emp-trash-list > :is(:hover, :focus-within) .emp-trash-head .emp-btn {
+  opacity: 1;
+}
+@media (hover: none) {
+  .emp-trash-head .emp-btn {
+    opacity: 1;
+  }
+}
+.emp-trash-list[data-windowed] {
+  position: relative;
+  height: var(--h);
+}
+.emp-trash-line {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  transform: translateY(var(--y));
+}
+.emp-trash-row:has([data-row-selected]) {
+  background: var(--state-selected);
+}
+/* What was picked, and what can be done with it. */
+.emp-pick-bar {
+  position: sticky;
+  bottom: 20px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  margin: 16px auto 0;
+  padding: 5px 5px 5px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-overlay);
+  box-shadow: var(--edge-float);
+  font-size: calc(13rem / 14);
+  font-weight: 500;
 }

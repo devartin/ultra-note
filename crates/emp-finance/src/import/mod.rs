@@ -149,6 +149,9 @@ pub struct StatementTxn {
     pub category: Option<String>,
     /// Cleared flag text from the file (QIF `C`).
     pub cleared: Option<String>,
+    /// Account name from the file's own column ([`ImportMapping::account`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// Split lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub splits: Vec<StatementSplit>,
@@ -169,6 +172,7 @@ impl StatementTxn {
             balance: None,
             category: None,
             cleared: None,
+            account: None,
             splits: Vec::new(),
         }
     }
@@ -235,6 +239,21 @@ pub struct ParsedStatement {
     pub warnings: Vec<String>,
     /// Date formats that fit equally well (non-empty means "ask the user once").
     pub date_ambiguity: Vec<DateFormat>,
+    /// CSV lines that were left out (a total line, a line without a date), so the review can say so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<UnreadRow>,
+}
+
+/// A line of a CSV file that is no transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadRow {
+    /// 0-based data row.
+    pub row: usize,
+    /// The line's cells as text.
+    pub text: String,
+    /// Why ("invalid date …").
+    pub reason: String,
 }
 
 impl ParsedStatement {
@@ -407,6 +426,13 @@ pub struct ImportMapping {
     /// [`StatementTxn::category`] like a QIF `L` field (fix round 2C, MO-N06; additive to the SPEC shape).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<usize>,
+    /// A column of words that says which way the money went ("debit"/"credit", "DR"/"CR", "Af"/"Bij"), for files whose
+    /// amounts carry no sign. Where a word is not known the amount stays as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<usize>,
+    /// The column that names each row's account, in a file that holds several (YNAB, Monarch, Mint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<usize>,
     /// Date format token (see [`DateFormat`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_format: Option<DateFormat>,
@@ -443,6 +469,8 @@ pub struct ImportStart {
     pub date_ambiguity: Vec<DateFormat>,
     /// Account info from the file (OFX/QIF), for `accountGuess`.
     pub account: Option<StatementAccount>,
+    /// The accounts a CSV file names in its own column, in file order (empty when it holds one account).
+    pub file_accounts: Vec<String>,
     /// Warnings.
     pub warnings: Vec<String>,
 }
@@ -463,6 +491,13 @@ pub fn start(
             let table = csv::read_table(&text, None, opts)?;
             let (mapping, ambiguity) = csv::guess_mapping(&table);
             let columns = table.column_names();
+            let file_accounts = mapping.account.map_or_else(Vec::new, |c| {
+                table
+                    .distinct(c, csv::MAX_FILE_ACCOUNTS)
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect()
+            });
             let sample = table.rows.iter().take(SAMPLE_ROWS).cloned().collect();
             Ok(ImportStart {
                 format,
@@ -474,6 +509,7 @@ pub fn start(
                 row_count: table.rows.len(),
                 date_ambiguity: ambiguity,
                 account: None,
+                file_accounts,
                 warnings: table.warnings.clone(),
             })
         }
@@ -505,6 +541,7 @@ pub fn start(
                 row_count: st.row_count(),
                 date_ambiguity: st.date_ambiguity.clone(),
                 account: st.sections.iter().find_map(|s| s.account.clone()),
+                file_accounts: Vec::new(),
                 warnings: st.warnings,
             })
         }
@@ -551,6 +588,15 @@ fn parse_text(
                     .iter()
                     .map(|e| format!("Row {}: {}", e.row + 1, e.message)),
             );
+            let unread = mapped
+                .errors
+                .iter()
+                .map(|e| UnreadRow {
+                    row: e.row,
+                    text: table.row_text(e.row),
+                    reason: e.message.clone(),
+                })
+                .collect();
             Ok(ParsedStatement {
                 format,
                 encoding: encoding.to_string(),
@@ -561,6 +607,7 @@ fn parse_text(
                 }],
                 warnings,
                 date_ambiguity: Vec::new(),
+                unread,
             })
         }
         ImportFormat::Ofx | ImportFormat::Qfx => {

@@ -2,7 +2,8 @@
 import type { Editor } from '@tiptap/core';
 import { Check } from 'lucide-react';
 import { Kbd } from '@/ui/Kbd';
-import { BLOCK_COLOR_NAMES, COLOR_LABEL } from '../lib/blockTypes';
+import { COLOR_CHOICES, sameColor, type BlockColorValue } from '@/ui/ColorPicker';
+import { COLOR_LABEL } from '../lib/blockTypes';
 import { applyColor, getLastColor, type LastColor } from '../lib/lastColor';
 
 export interface ColorMenuProps {
@@ -19,7 +20,8 @@ export function ColorMenu({ editor, blocks, current, onDone }: ColorMenuProps) {
     applyColor(editor, c, { blocks });
     onDone?.();
   };
-  const all = [null, ...BLOCK_COLOR_NAMES] as (string | null)[];
+  const all: (string | null)[] = [null, ...COLOR_CHOICES];
+  const on = (now: string | null | undefined, c: string | null) => sameColor((now ?? null) as BlockColorValue | null, c as BlockColorValue | null);
   const isLast = (kind: 'text' | 'bg', c: string | null) => last?.kind === kind && last.color === c;
   return (
     <div className="emp-color-menu" onMouseDown={(e) => e.preventDefault()}>
@@ -31,13 +33,13 @@ export function ColorMenu({ editor, blocks, current, onDone }: ColorMenuProps) {
             type="button"
             className="emp-color-swatch"
             data-kind="text"
-            data-selected={(current?.text ?? null) === c ? '' : undefined}
+            data-selected={on(current?.text, c) ? '' : undefined}
             title={`${c ? COLOR_LABEL[c] : 'Default'} text${isLast('text', c) ? ' · last used' : ''}`}
             aria-label={`${c ? COLOR_LABEL[c] : 'Default'} text`}
             style={{ color: c ? `var(--block-${c}-text)` : 'var(--text-primary)' }}
             onClick={() => pick({ kind: 'text', color: c })}
           >
-            A{(current?.text ?? null) === c ? <Check className="emp-color-check" aria-hidden /> : null}
+            A{on(current?.text, c) ? <Check className="emp-color-check" aria-hidden /> : null}
           </button>
         ))}
       </div>
@@ -49,13 +51,13 @@ export function ColorMenu({ editor, blocks, current, onDone }: ColorMenuProps) {
             type="button"
             className="emp-color-swatch"
             data-kind="bg"
-            data-selected={(current?.bg ?? null) === c ? '' : undefined}
+            data-selected={on(current?.bg, c) ? '' : undefined}
             title={`${c ? COLOR_LABEL[c] : 'Default'} background${isLast('bg', c) ? ' · last used' : ''}`}
             aria-label={`${c ? COLOR_LABEL[c] : 'Default'} background`}
             style={{ background: c ? `var(--block-${c}-bg)` : 'var(--bg-surface-1)', color: c ? `var(--block-${c}-text)` : 'var(--text-secondary)' }}
             onClick={() => pick({ kind: 'bg', color: c })}
           >
-            {(current?.bg ?? null) === c ? <Check className="emp-color-check" aria-hidden /> : null}
+            {on(current?.bg, c) ? <Check className="emp-color-check" aria-hidden /> : null}
           </button>
         ))}
       </div>

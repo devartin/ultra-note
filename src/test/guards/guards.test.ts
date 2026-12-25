@@ -100,7 +100,7 @@ function report(name: string, r: RatchetResult, files: FileCounts, metrics: Reco
 
 const failMessage = (name: string, r: RatchetResult) =>
   `${name} ratchet: ${r.increases.length} count(s) rose above the committed baseline.\n  ${r.increases.join('\n  ')}\n` +
-  'Fix the new occurrences (see docs/design/KIT.md and the v3 copy rules). If a file was renamed, move its baseline entry by hand.';
+  'Fix the new occurrences (see docs/design/ALMANAC.md and the copy rules). If a file was renamed, move its baseline entry by hand.';
 
 // ───────────────────────────────────────────────────────────────── ratchets
 
@@ -156,7 +156,7 @@ describe('guard matchers', () => {
     const css = `
       /* #ffffff and box-shadow: 0 0 1px red in a comment */
       .a { color: #fff; background: linear-gradient(#000, rgba(0, 0, 0, .5)); box-shadow: 0 1px 2px rgba(0,0,0,.2); }
-      .b { box-shadow: var(--elev-1), var(--ring-halo); color: rgba(var(--text-rgb), 0.5); border-radius: 8px; }
+      .b { box-shadow: var(--elev-1), var(--ring-halo); color: rgba(var(--text-rgb), 0.5); border-radius: 4px; }
       .c { border-radius: 6px 50%; font-weight: 650; text-transform: uppercase; transition: all 120ms; }
       .d:hover { animation: spin 1s linear infinite; backdrop-filter: blur(8px); background: url("data:image/svg+xml;utf8,<svg fill='%23fff'/>"); }
       @keyframes spin { to { transform: rotate(1turn); } }
@@ -233,6 +233,10 @@ describe('guard matchers', () => {
       coming_soon: 1,
       we_voice: 1,
     });
+    // The iPhone app may say "tap"; every other rule still holds there.
+    const phone = `export const X = () => <p title="Tap to add">Let's swipe — go!</p>;`;
+    expect(tsCopyCounts('src/mobile/X.tsx', collectTs('X.tsx', phone), nouns)).toEqual({ we_voice: 1, exclamation: 1, em_dash: 1 });
+    expect(tsCopyCounts('src/features/x/X.tsx', collectTs('X.tsx', phone), nouns).device_verb).toBe(2);
     expect(isTitleCase('Open in Google Sheets', nouns)).toBe(false);
     expect(isTitleCase('Import from Ultranote', nouns)).toBe(false);
     expect(isTitleCase('New page', nouns)).toBe(false);
@@ -241,17 +245,17 @@ describe('guard matchers', () => {
 
   test('radius: off-scale tokens count through var(--radius-*), var() fallbacks and named rounded-* utilities', () => {
     const tokens = new Map([
-      ['--radius-sm', '6px'],
-      ['--radius-md', '8px'],
-      ['--radius-lg', '10px'],
-      ['--radius-xl', '14px'],
+      ['--radius-sm', '4px'],
+      ['--radius-md', '5px'],
+      ['--radius-lg', '6px'],
+      ['--radius-xl', '13px'],
       ['--radius-2xl', '20px'],
       ['--radius-full', '9999px'],
     ]);
     // The live token map resolves too (theme.css / tokens.css).
     expect(radiusTokens().get('--radius-lg')).toBe('10px');
-    expect(cssStyleCounts('src/x.css', '.a{border-radius:var(--r,16px)} .b{border-radius:var(--radius-legacy, 14px)} .c{border-radius:var(--radius-lg)} .d{border-radius:var(--unknown)}')).toEqual({ radius_off_scale: 2 });
-    const tsx = `export const X = () => <div className="rounded-2xl md:rounded-t-xl rounded-lg rounded-full rounded-none rounded-[10px]" />;`;
+    expect(cssStyleCounts('src/x.css', '.a{border-radius:var(--r,16px)} .b{border-radius:var(--radius-legacy, 4px)} .c{border-radius:var(--radius-lg)} .d{border-radius:var(--unknown)}')).toEqual({ radius_off_scale: 2 });
+    const tsx = `export const X = () => <div className="rounded-2xl md:rounded-t-xl rounded-lg rounded-full rounded-none rounded-[8px]" />;`;
     expect(tsStyleCounts('src/features/x/X.tsx', collectTs('X.tsx', tsx), tokens)).toEqual({ radius_off_scale: 2 });
   });
 

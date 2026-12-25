@@ -68,7 +68,10 @@
     ],
     [
      "−5",
-     "bad"
+     {
+      "t": "number",
+      "v": -5.0
+     }
     ],
     [
      "inf",
@@ -239,7 +242,10 @@
     ],
     [
      "₹100",
-     "bad"
+     {
+      "t": "number",
+      "v": 100.0
+     }
     ],
     [
      "  ",
@@ -558,7 +564,11 @@
     ],
     [
      "USD 5",
-     "bad"
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "5"
+     }
     ],
     [
      "€ 1 000,50",
@@ -1394,7 +1404,7 @@
      {
       "t": "date",
       "v": {
-       "start": "0003-01-02",
+       "start": "2003-01-02",
        "time": false
       }
      }
@@ -1415,13 +1425,7 @@
     ],
     [
      "-5-01-01",
-     {
-      "t": "date",
-      "v": {
-       "start": "-0005-01-01",
-       "time": false
-      }
-     }
+     "bad"
     ],
     [
      "+0000000000000000002026-01-01",
@@ -1453,23 +1457,11 @@
     ],
     [
      "99-1-1",
-     {
-      "t": "date",
-      "v": {
-       "start": "0099-01-01",
-       "time": false
-      }
-     }
+     "bad"
     ],
     [
      "0-1-1",
-     {
-      "t": "date",
-      "v": {
-       "start": "0000-01-01",
-       "time": false
-      }
-     }
+     "bad"
     ],
     [
      "someday",
@@ -1629,7 +1621,7 @@
      {
       "t": "date",
       "v": {
-       "start": "2026-03-12T10:00:00Z",
+       "start": "2026-12-03T10:00:00Z",
        "time": true
       }
      }
@@ -2409,6 +2401,589 @@
    "config": {},
    "dayFirst": false,
    "type": "unique_id"
+  },
+  {
+   "cases": [
+    [
+     "1,2,3",
+     "bad"
+    ],
+    [
+     "1 2",
+     "bad"
+    ],
+    [
+     "0,123",
+     "bad"
+    ],
+    [
+     "80,00",
+     "bad"
+    ],
+    [
+     "1.234,50",
+     {
+      "t": "number",
+      "v": 1234.5
+     }
+    ],
+    [
+     "1'234.50",
+     {
+      "t": "number",
+      "v": 1234.5
+     }
+    ],
+    [
+     "1’234",
+     {
+      "t": "number",
+      "v": 1234.0
+     }
+    ],
+    [
+     "12,34,567.5",
+     {
+      "t": "number",
+      "v": 1234567.5
+     }
+    ],
+    [
+     "1,234 567",
+     "bad"
+    ],
+    [
+     "%50",
+     {
+      "t": "number",
+      "v": 0.5
+     }
+    ],
+    [
+     "1$2",
+     "bad"
+    ],
+    [
+     "1.2E+05",
+     {
+      "t": "number",
+      "v": 120000.0
+     }
+    ],
+    [
+     "030 123 456",
+     "bad"
+    ],
+    [
+     "USD 12",
+     {
+      "t": "number",
+      "v": 12.0
+     }
+    ],
+    [
+     "12 EUR",
+     {
+      "t": "number",
+      "v": 12.0
+     }
+    ],
+    [
+     "TOP 10",
+     "bad"
+    ],
+    [
+     "5 USDX",
+     "bad"
+    ],
+    [
+     "R$ 5",
+     {
+      "t": "number",
+      "v": 5.0
+     }
+    ],
+    [
+     "100 kr",
+     {
+      "t": "number",
+      "v": 100.0
+     }
+    ],
+    [
+     "(-5)",
+     "bad"
+    ],
+    [
+     "1234,567",
+     "bad"
+    ]
+   ],
+   "config": {},
+   "dayFirst": false,
+   "type": "number"
+  },
+  {
+   "cases": [
+    [
+     "1.234,5",
+     {
+      "t": "number",
+      "v": 1234.5
+     }
+    ],
+    [
+     "80,00",
+     {
+      "t": "number",
+      "v": 80.0
+     }
+    ],
+    [
+     "80.00",
+     "bad"
+    ],
+    [
+     "1.234",
+     {
+      "t": "number",
+      "v": 1234.0
+     }
+    ],
+    [
+     "1 234,5",
+     {
+      "t": "number",
+      "v": 1234.5
+     }
+    ],
+    [
+     "1 234 567,5",
+     {
+      "t": "number",
+      "v": 1234567.5
+     }
+    ],
+    [
+     "1'234,5",
+     {
+      "t": "number",
+      "v": 1234.5
+     }
+    ],
+    [
+     "12,5 %",
+     {
+      "t": "number",
+      "v": 0.125
+     }
+    ],
+    [
+     "0,123",
+     {
+      "t": "number",
+      "v": 0.123
+     }
+    ],
+    [
+     "0.123",
+     "bad"
+    ],
+    [
+     "1,234.50",
+     {
+      "t": "number",
+      "v": 1234.5
+     }
+    ],
+    [
+     "1.234.567",
+     {
+      "t": "number",
+      "v": 1234567.0
+     }
+    ],
+    [
+     "12.34.567",
+     "bad"
+    ],
+    [
+     "1,2E+05",
+     {
+      "t": "number",
+      "v": 120000.0
+     }
+    ],
+    [
+     "-3,5",
+     {
+      "t": "number",
+      "v": -3.5
+     }
+    ],
+    [
+     "(3,5)",
+     {
+      "t": "number",
+      "v": -3.5
+     }
+    ],
+    [
+     "1,2,3",
+     "bad"
+    ],
+    [
+     "12 €",
+     {
+      "t": "number",
+      "v": 12.0
+     }
+    ]
+   ],
+   "config": {},
+   "dayFirst": false,
+   "decimalComma": true,
+   "type": "number"
+  },
+  {
+   "cases": [
+    [
+     "1.200,50 €",
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1200.50"
+     }
+    ],
+    [
+     "80,00 €",
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "80.00"
+     }
+    ],
+    [
+     "-60,25 €",
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "-60.25"
+     }
+    ],
+    [
+     "€ 1 000,50",
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1000.50"
+     }
+    ],
+    [
+     "12.50",
+     "bad"
+    ],
+    [
+     "1.200,50",
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1200.50"
+     }
+    ],
+    [
+     "1,234.50",
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "1234.50"
+     }
+    ],
+    [
+     "5 %",
+     "bad"
+    ],
+    [
+     "1,123456789",
+     "bad"
+    ]
+   ],
+   "config": {
+    "currency": "EUR"
+   },
+   "dayFirst": false,
+   "decimalComma": true,
+   "type": "money"
+  },
+  {
+   "cases": [
+    [
+     "€5",
+     {
+      "cur": "EUR",
+      "t": "money",
+      "v": "5"
+     }
+    ],
+    [
+     "5 kr",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "5"
+     }
+    ],
+    [
+     "CA$5",
+     {
+      "cur": "CAD",
+      "t": "money",
+      "v": "5"
+     }
+    ],
+    [
+     "$5 AUD",
+     {
+      "cur": "AUD",
+      "t": "money",
+      "v": "5"
+     }
+    ],
+    [
+     "7",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "7"
+     }
+    ],
+    [
+     "¤7",
+     {
+      "cur": "USD",
+      "t": "money",
+      "v": "7"
+     }
+    ]
+   ],
+   "config": {
+    "currency": "USD",
+    "perRowCurrency": true
+   },
+   "dayFirst": false,
+   "type": "money"
+  },
+  {
+   "cases": [
+    [
+     "3/12/26",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-03-12",
+       "time": false
+      }
+     }
+    ],
+    [
+     "3/12/85",
+     {
+      "t": "date",
+      "v": {
+       "start": "1985-03-12",
+       "time": false
+      }
+     }
+    ],
+    [
+     "12/31/69",
+     {
+      "t": "date",
+      "v": {
+       "start": "2069-12-31",
+       "time": false
+      }
+     }
+    ],
+    [
+     "05.11.26",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-11-05",
+       "time": false
+      }
+     }
+    ],
+    [
+     "05-11-26",
+     "bad"
+    ],
+    [
+     "26-11-05 10:00",
+     "bad"
+    ],
+    [
+     "Nov 5, 26",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-11-05",
+       "time": false
+      }
+     }
+    ],
+    [
+     "1/2/345",
+     "bad"
+    ],
+    [
+     "3/12/26 14:30",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-03-12T14:30:00Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "05.11.2026 14:30",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-11-05T14:30:00Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "11/26/2026 15:05:30",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-11-26T15:05:30Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "2/29/28",
+     {
+      "t": "date",
+      "v": {
+       "start": "2028-02-29",
+       "time": false
+      }
+     }
+    ],
+    [
+     "2/29/27",
+     "bad"
+    ],
+    [
+     "2/29/00",
+     {
+      "t": "date",
+      "v": {
+       "start": "2000-02-29",
+       "time": false
+      }
+     }
+    ]
+   ],
+   "config": {},
+   "dayFirst": false,
+   "type": "date"
+  },
+  {
+   "cases": [
+    [
+     "3/12/2026 10:00",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-03T15:00:00Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "12/25/2026 10:00",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-12-25T15:00:00Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "2026-07-01 21:00",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-07-02T01:00:00Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "2026-03-08 02:30",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-03-08T07:30:00Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "2026-11-01 01:30",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-11-01T05:30:00Z",
+       "time": true
+      }
+     }
+    ],
+    [
+     "2026-07-01T21:00:00Z",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-07-01T21:00:00+00:00",
+       "time": true
+      }
+     }
+    ],
+    [
+     "2026-07-01",
+     {
+      "t": "date",
+      "v": {
+       "start": "2026-07-01",
+       "time": false
+      }
+     }
+    ],
+    [
+     "2026-12-01 09:30 → 2026-12-01 10:30",
+     {
+      "t": "date",
+      "v": {
+       "end": "2026-12-01T15:30:00Z",
+       "start": "2026-12-01T14:30:00Z",
+       "time": true
+      }
+     }
+    ]
+   ],
+   "config": {},
+   "dayFirst": true,
+   "type": "date",
+   "tz": "America/New_York"
   }
  ],
  "imports": [
@@ -2478,7 +3053,7 @@
      },
      {
       "name": "Delta",
-      "type": "text"
+      "type": "number"
      }
     ],
     "inserted": 3,
@@ -2487,8 +3062,8 @@
      {
       "#": 0,
       "Delta": {
-       "t": "text",
-       "v": "−5"
+       "t": "number",
+       "v": -5.0
       },
       "Title": {
        "t": "text",
@@ -2498,8 +3073,8 @@
      {
       "#": 1,
       "Delta": {
-       "t": "text",
-       "v": "10"
+       "t": "number",
+       "v": 10.0
       },
       "Title": {
        "t": "text",
@@ -2509,8 +3084,8 @@
      {
       "#": 2,
       "Delta": {
-       "t": "text",
-       "v": "−7.5"
+       "t": "number",
+       "v": -7.5
       },
       "Title": {
        "t": "text",
@@ -2700,8 +3275,10 @@
       "type": "title"
      },
      {
+      "currency": "INR",
       "name": "Price",
-      "type": "text"
+      "perRowCurrency": false,
+      "type": "money"
      }
     ],
     "inserted": 2,
@@ -2710,8 +3287,9 @@
      {
       "#": 0,
       "Price": {
-       "t": "text",
-       "v": "₹100"
+       "cur": "INR",
+       "t": "money",
+       "v": "100"
       },
       "Title": {
        "t": "text",
@@ -2721,8 +3299,9 @@
      {
       "#": 1,
       "Price": {
-       "t": "text",
-       "v": "₹250.50"
+       "cur": "INR",
+       "t": "money",
+       "v": "250.50"
       },
       "Title": {
        "t": "text",
@@ -2744,7 +3323,9 @@
       "type": "title"
      },
      {
+      "currency": "USD",
       "name": "Amount",
+      "perRowCurrency": false,
       "type": "money"
      }
     ],
@@ -2803,7 +3384,9 @@
       "type": "number"
      },
      {
+      "currency": "USD",
       "name": "Price",
+      "perRowCurrency": false,
       "type": "money"
      },
      {
@@ -6152,7 +6735,9 @@
       "type": "number"
      },
      {
+      "currency": "USD",
       "name": "Cash",
+      "perRowCurrency": true,
       "type": "money"
      },
      {
@@ -6165,6 +6750,18 @@
        {
         "color": "blue",
         "name": "Été"
+       },
+       {
+        "color": "orange",
+        "name": "été"
+       },
+       {
+        "color": "yellow",
+        "name": "Poem"
+       },
+       {
+        "color": "green",
+        "name": "Novel﻿"
        }
       ],
       "type": "select"
@@ -6179,6 +6776,14 @@
        {
         "color": "green",
         "name": "Done"
+       },
+       {
+        "color": "orange",
+        "name": "Blocked"
+       },
+       {
+        "color": "yellow",
+        "name": "In progress"
        }
       ],
       "type": "status"
@@ -6193,6 +6798,10 @@
        {
         "color": "blue",
         "name": "Classic"
+       },
+       {
+        "color": "orange",
+        "name": "Unknown"
        }
       ],
       "type": "multi_select"
@@ -6255,16 +6864,25 @@
       "Multi": {
        "t": "multi",
        "v": [
-        "Fiction"
+        "Fiction",
+        "Unknown"
        ]
       },
       "Name": {
        "t": "text",
        "v": "r01"
       },
+      "Num": {
+       "t": "number",
+       "v": -5.0
+      },
       "Phone": {
        "t": "phone",
        "v": "+1 555"
+      },
+      "Pick": {
+       "t": "select",
+       "v": "été"
       },
       "State": {
        "t": "status",
@@ -6286,6 +6904,12 @@
        "t": "check",
        "v": true
       },
+      "Multi": {
+       "t": "multi",
+       "v": [
+        "Unknown"
+       ]
+      },
       "Name": {
        "t": "text",
        "v": "r02"
@@ -6301,6 +6925,10 @@
       "Prog": {
        "t": "progress",
        "v": 0.015
+      },
+      "State": {
+       "t": "status",
+       "v": "Blocked"
       },
       "When": {
        "t": "date",
@@ -6382,6 +7010,10 @@
        "t": "phone",
        "v": "123"
       },
+      "Pick": {
+       "t": "select",
+       "v": "Poem"
+      },
       "Prog": {
        "t": "progress",
        "v": 0.5
@@ -6435,9 +7067,17 @@
        "t": "phone",
        "v": "ph"
       },
+      "Pick": {
+       "t": "select",
+       "v": "été"
+      },
       "Prog": {
        "t": "progress",
        "v": 0.5
+      },
+      "State": {
+       "t": "status",
+       "v": "In progress"
       },
       "Sym": {
        "t": "ticker",
@@ -6533,7 +7173,7 @@
       "When": {
        "t": "date",
        "v": {
-        "start": "0003-01-02",
+        "start": "2003-01-02",
         "time": false
        }
       }
@@ -6994,6 +7634,10 @@
        "t": "phone",
        "v": "﻿12"
       },
+      "Pick": {
+       "t": "select",
+       "v": "Novel﻿"
+      },
       "Prog": {
        "t": "progress",
        "v": 0.25
@@ -7016,7 +7660,7 @@
      }
     ],
     "warnings": [
-     "47 values couldn’t be converted and were left empty."
+     "39 values couldn’t be converted and were left empty."
     ]
    },
    "target": {
@@ -7280,7 +7924,9 @@
       "type": "title"
      },
      {
+      "currency": "USD",
       "name": "Amount",
+      "perRowCurrency": false,
       "type": "money"
      }
     ],
@@ -7383,7 +8029,9 @@
       "type": "title"
      },
      {
+      "currency": "USD",
       "name": "Amount",
+      "perRowCurrency": true,
       "type": "money"
      }
     ],
@@ -7419,7 +8067,7 @@
      {
       "#": 3,
       "Amount": {
-       "cur": "USD",
+       "cur": "GBP",
        "t": "money",
        "v": "1000"
       },
@@ -7438,7 +8086,7 @@
      {
       "#": 5,
       "Amount": {
-       "cur": "USD",
+       "cur": "EUR",
        "t": "money",
        "v": "12"
       },
@@ -7467,6 +8115,843 @@
      ]
     ]
    }
+  },
+  {
+   "csv": "Artikel;Menge;Betrag;Rabatt;Tausend\nA;1.200,50;1.200,50 €;12,5 %;1.234\nB;80,00;80,00 €;5 %;5.678\nC;60,25;-60,25 €;0,5 %;9\n",
+   "name": "German.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "Artikel",
+      "type": "title"
+     },
+     {
+      "name": "Menge",
+      "type": "number"
+     },
+     {
+      "currency": "EUR",
+      "name": "Betrag",
+      "perRowCurrency": false,
+      "type": "money"
+     },
+     {
+      "name": "Rabatt",
+      "type": "number"
+     },
+     {
+      "name": "Tausend",
+      "type": "number"
+     }
+    ],
+    "inserted": 3,
+    "rows": 3,
+    "sample": [
+     {
+      "#": 0,
+      "Artikel": {
+       "t": "text",
+       "v": "A"
+      },
+      "Betrag": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "1200.50"
+      },
+      "Menge": {
+       "t": "number",
+       "v": 1200.5
+      },
+      "Rabatt": {
+       "t": "number",
+       "v": 0.125
+      },
+      "Tausend": {
+       "t": "number",
+       "v": 1234.0
+      }
+     },
+     {
+      "#": 1,
+      "Artikel": {
+       "t": "text",
+       "v": "B"
+      },
+      "Betrag": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "80.00"
+      },
+      "Menge": {
+       "t": "number",
+       "v": 80.0
+      },
+      "Rabatt": {
+       "t": "number",
+       "v": 0.05
+      },
+      "Tausend": {
+       "t": "number",
+       "v": 5678.0
+      }
+     },
+     {
+      "#": 2,
+      "Artikel": {
+       "t": "text",
+       "v": "C"
+      },
+      "Betrag": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "-60.25"
+      },
+      "Menge": {
+       "t": "number",
+       "v": 60.25
+      },
+      "Rabatt": {
+       "t": "number",
+       "v": 0.005
+      },
+      "Tausend": {
+       "t": "number",
+       "v": 9.0
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "baseCurrency": "EUR",
+    "locale": "de-DE"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "Nom;Prix;Date\nA;\"1 200,50 €\";25/12/2026\nB;\"12 000,00 €\";03/12/2026\nC;\"0,99 €\";3/1/27\n",
+   "name": "French.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "Nom",
+      "type": "title"
+     },
+     {
+      "currency": "EUR",
+      "name": "Prix",
+      "perRowCurrency": false,
+      "type": "money"
+     },
+     {
+      "name": "Date",
+      "type": "date"
+     }
+    ],
+    "inserted": 3,
+    "rows": 3,
+    "sample": [
+     {
+      "#": 0,
+      "Date": {
+       "t": "date",
+       "v": {
+        "start": "2026-12-25",
+        "time": false
+       }
+      },
+      "Nom": {
+       "t": "text",
+       "v": "A"
+      },
+      "Prix": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "1200.50"
+      }
+     },
+     {
+      "#": 1,
+      "Date": {
+       "t": "date",
+       "v": {
+        "start": "2026-12-03",
+        "time": false
+       }
+      },
+      "Nom": {
+       "t": "text",
+       "v": "B"
+      },
+      "Prix": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "12000.00"
+      }
+     },
+     {
+      "#": 2,
+      "Date": {
+       "t": "date",
+       "v": {
+        "start": "2027-01-03",
+        "time": false
+       }
+      },
+      "Nom": {
+       "t": "text",
+       "v": "C"
+      },
+      "Prix": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "0.99"
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "baseCurrency": "EUR",
+    "locale": "fr-FR"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "Nome;Valor\nA;R$ 1.200,50\nB;R$ 80,00\nC;-R$ 5,00\n",
+   "name": "Brazil.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "Nome",
+      "type": "title"
+     },
+     {
+      "currency": "BRL",
+      "name": "Valor",
+      "perRowCurrency": false,
+      "type": "money"
+     }
+    ],
+    "inserted": 3,
+    "rows": 3,
+    "sample": [
+     {
+      "#": 0,
+      "Nome": {
+       "t": "text",
+       "v": "A"
+      },
+      "Valor": {
+       "cur": "BRL",
+       "t": "money",
+       "v": "1200.50"
+      }
+     },
+     {
+      "#": 1,
+      "Nome": {
+       "t": "text",
+       "v": "B"
+      },
+      "Valor": {
+       "cur": "BRL",
+       "t": "money",
+       "v": "80.00"
+      }
+     },
+     {
+      "#": 2,
+      "Nome": {
+       "t": "text",
+       "v": "C"
+      },
+      "Valor": {
+       "cur": "BRL",
+       "t": "money",
+       "v": "-5.00"
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "baseCurrency": "BRL",
+    "locale": "pt-BR"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "Name,Price,Units\nA,\"₹1,20,000.50\",\"12,34,567\"\nB,₹80,\"1,200\"\n",
+   "name": "India.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "Name",
+      "type": "title"
+     },
+     {
+      "currency": "INR",
+      "name": "Price",
+      "perRowCurrency": false,
+      "type": "money"
+     },
+     {
+      "name": "Units",
+      "type": "number"
+     }
+    ],
+    "inserted": 2,
+    "rows": 2,
+    "sample": [
+     {
+      "#": 0,
+      "Name": {
+       "t": "text",
+       "v": "A"
+      },
+      "Price": {
+       "cur": "INR",
+       "t": "money",
+       "v": "120000.50"
+      },
+      "Units": {
+       "t": "number",
+       "v": 1234567.0
+      }
+     },
+     {
+      "#": 1,
+      "Name": {
+       "t": "text",
+       "v": "B"
+      },
+      "Price": {
+       "cur": "INR",
+       "t": "money",
+       "v": "80"
+      },
+      "Units": {
+       "t": "number",
+       "v": 1200.0
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "baseCurrency": "INR",
+    "locale": "en-IN"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "N,Euro,Pound,Dollar,Mixed,Yen\nA,\"€1,200.50\",£12.50,$3,€5,¥500\nB,€80.00,£1,$4.50,£6,¥20\nC,,,,€7,\nD,,,,8,\n",
+   "name": "SignsInEurope.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "N",
+      "type": "title"
+     },
+     {
+      "currency": "EUR",
+      "name": "Euro",
+      "perRowCurrency": false,
+      "type": "money"
+     },
+     {
+      "currency": "GBP",
+      "name": "Pound",
+      "perRowCurrency": false,
+      "type": "money"
+     },
+     {
+      "currency": "USD",
+      "name": "Dollar",
+      "perRowCurrency": false,
+      "type": "money"
+     },
+     {
+      "currency": "EUR",
+      "name": "Mixed",
+      "perRowCurrency": true,
+      "type": "money"
+     },
+     {
+      "currency": "JPY",
+      "name": "Yen",
+      "perRowCurrency": false,
+      "type": "money"
+     }
+    ],
+    "inserted": 4,
+    "rows": 4,
+    "sample": [
+     {
+      "#": 0,
+      "Dollar": {
+       "cur": "USD",
+       "t": "money",
+       "v": "3"
+      },
+      "Euro": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "1200.50"
+      },
+      "Mixed": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "5"
+      },
+      "N": {
+       "t": "text",
+       "v": "A"
+      },
+      "Pound": {
+       "cur": "GBP",
+       "t": "money",
+       "v": "12.50"
+      },
+      "Yen": {
+       "cur": "JPY",
+       "t": "money",
+       "v": "500"
+      }
+     },
+     {
+      "#": 1,
+      "Dollar": {
+       "cur": "USD",
+       "t": "money",
+       "v": "4.50"
+      },
+      "Euro": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "80.00"
+      },
+      "Mixed": {
+       "cur": "GBP",
+       "t": "money",
+       "v": "6"
+      },
+      "N": {
+       "t": "text",
+       "v": "B"
+      },
+      "Pound": {
+       "cur": "GBP",
+       "t": "money",
+       "v": "1"
+      },
+      "Yen": {
+       "cur": "JPY",
+       "t": "money",
+       "v": "20"
+      }
+     },
+     {
+      "#": 2,
+      "Mixed": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "7"
+      },
+      "N": {
+       "t": "text",
+       "v": "C"
+      }
+     },
+     {
+      "#": 3,
+      "Mixed": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "8"
+      },
+      "N": {
+       "t": "text",
+       "v": "D"
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "baseCurrency": "EUR"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "N,P\nA,$5\nB,$6\n",
+   "name": "DollarInCanada.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "N",
+      "type": "title"
+     },
+     {
+      "currency": "CAD",
+      "name": "P",
+      "perRowCurrency": false,
+      "type": "money"
+     }
+    ],
+    "inserted": 2,
+    "rows": 2,
+    "sample": [
+     {
+      "#": 0,
+      "N": {
+       "t": "text",
+       "v": "A"
+      },
+      "P": {
+       "cur": "CAD",
+       "t": "money",
+       "v": "5"
+      }
+     },
+     {
+      "#": 1,
+      "N": {
+       "t": "text",
+       "v": "B"
+      },
+      "P": {
+       "cur": "CAD",
+       "t": "money",
+       "v": "6"
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "baseCurrency": "CAD"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "N,V,D\nA,\"1,234\",12/25/2026\nB,5.5,12/03/2026\n",
+   "name": "AmericanFileInGermany.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "N",
+      "type": "title"
+     },
+     {
+      "name": "V",
+      "type": "number"
+     },
+     {
+      "name": "D",
+      "type": "date"
+     }
+    ],
+    "inserted": 2,
+    "rows": 2,
+    "sample": [
+     {
+      "#": 0,
+      "D": {
+       "t": "date",
+       "v": {
+        "start": "2026-12-25",
+        "time": false
+       }
+      },
+      "N": {
+       "t": "text",
+       "v": "A"
+      },
+      "V": {
+       "t": "number",
+       "v": 1234.0
+      }
+     },
+     {
+      "#": 1,
+      "D": {
+       "t": "date",
+       "v": {
+        "start": "2026-12-03",
+        "time": false
+       }
+      },
+      "N": {
+       "t": "text",
+       "v": "B"
+      },
+      "V": {
+       "t": "number",
+       "v": 5.5
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "baseCurrency": "EUR",
+    "locale": "de-DE"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "N,When\nWinter,2026-12-01 09:30\nSummer,2026-07-01 21:00\nExact,2026-12-01T09:30:00Z\n",
+   "name": "TimesInNewYork.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "N",
+      "type": "title"
+     },
+     {
+      "name": "When",
+      "type": "date"
+     }
+    ],
+    "inserted": 3,
+    "rows": 3,
+    "sample": [
+     {
+      "#": 0,
+      "N": {
+       "t": "text",
+       "v": "Winter"
+      },
+      "When": {
+       "t": "date",
+       "v": {
+        "start": "2026-12-01T14:30:00Z",
+        "time": true
+       }
+      }
+     },
+     {
+      "#": 1,
+      "N": {
+       "t": "text",
+       "v": "Summer"
+      },
+      "When": {
+       "t": "date",
+       "v": {
+        "start": "2026-07-02T01:00:00Z",
+        "time": true
+       }
+      }
+     },
+     {
+      "#": 2,
+      "N": {
+       "t": "text",
+       "v": "Exact"
+      },
+      "When": {
+       "t": "date",
+       "v": {
+        "start": "2026-12-01T09:30:00+00:00",
+        "time": true
+       }
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "settings": {
+    "timezone": "America/New_York"
+   },
+   "target": "new"
+  },
+  {
+   "csv": "Name,Tags,Kind,State,Cost\nA,\"classic, Sea\",novel,Lent out,€5\nB,Classic,Essay,Lent out,$6\nC,sea,,,7\n",
+   "name": "NewOptions.csv",
+   "out": {
+    "columns": [
+     {
+      "name": "Name",
+      "type": "title"
+     },
+     {
+      "name": "Tags",
+      "options": [
+       {
+        "color": "gray",
+        "name": "classic"
+       },
+       {
+        "color": "brown",
+        "name": "Sea"
+       }
+      ],
+      "type": "multi_select"
+     },
+     {
+      "name": "Kind",
+      "options": [
+       {
+        "color": "gray",
+        "name": "Novel"
+       },
+       {
+        "color": "brown",
+        "name": "Essay"
+       }
+      ],
+      "type": "select"
+     },
+     {
+      "name": "State",
+      "options": [
+       {
+        "color": "gray",
+        "name": "Not started"
+       },
+       {
+        "color": "blue",
+        "name": "In progress"
+       },
+       {
+        "color": "green",
+        "name": "Done"
+       },
+       {
+        "color": "yellow",
+        "name": "Lent out"
+       }
+      ],
+      "type": "status"
+     },
+     {
+      "currency": "USD",
+      "name": "Cost",
+      "perRowCurrency": true,
+      "type": "money"
+     }
+    ],
+    "inserted": 3,
+    "rows": 3,
+    "sample": [
+     {
+      "#": 0,
+      "Cost": {
+       "cur": "EUR",
+       "t": "money",
+       "v": "5"
+      },
+      "Kind": {
+       "t": "select",
+       "v": "Novel"
+      },
+      "Name": {
+       "t": "text",
+       "v": "A"
+      },
+      "State": {
+       "t": "status",
+       "v": "Lent out"
+      },
+      "Tags": {
+       "t": "multi",
+       "v": [
+        "classic",
+        "Sea"
+       ]
+      }
+     },
+     {
+      "#": 1,
+      "Cost": {
+       "cur": "USD",
+       "t": "money",
+       "v": "6"
+      },
+      "Kind": {
+       "t": "select",
+       "v": "Essay"
+      },
+      "Name": {
+       "t": "text",
+       "v": "B"
+      },
+      "State": {
+       "t": "status",
+       "v": "Lent out"
+      },
+      "Tags": {
+       "t": "multi",
+       "v": [
+        "classic"
+       ]
+      }
+     },
+     {
+      "#": 2,
+      "Cost": {
+       "cur": "USD",
+       "t": "money",
+       "v": "7"
+      },
+      "Name": {
+       "t": "text",
+       "v": "C"
+      },
+      "Tags": {
+       "t": "multi",
+       "v": [
+        "Sea"
+       ]
+      }
+     }
+    ],
+    "warnings": []
+   },
+   "target": {
+    "mapping": {
+     "Cost": "Cost",
+     "Kind": "Kind",
+     "Name": "title",
+     "State": "State",
+     "Tags": "Tags"
+    },
+    "properties": [
+     [
+      "Tags",
+      "multi_select",
+      {
+       "options": []
+      }
+     ],
+     [
+      "Kind",
+      "select",
+      {
+       "options": [
+        {
+         "color": "gray",
+         "name": "Novel"
+        }
+       ]
+      }
+     ],
+     [
+      "State",
+      "status"
+     ],
+     [
+      "Cost",
+      "money",
+      {
+       "currency": "USD"
+      }
+     ]
+    ]
+   }
   }
  ],
  "infer": [
@@ -7479,7 +8964,7 @@
    ]
   },
   {
-   "type": "text",
+   "type": "number",
    "values": [
     "−5",
     "10",
@@ -7510,7 +8995,7 @@
    ]
   },
   {
-   "type": "text",
+   "type": "money",
    "values": [
     "₹100",
     "₹250.50"
@@ -7582,7 +9067,7 @@
    ]
   },
   {
-   "type": "number",
+   "type": "money",
    "values": [
     "5$",
     "6"
@@ -7917,6 +9402,92 @@
     "Yes",
     "No",
     "Yes"
+   ]
+  },
+  {
+   "type": "number",
+   "values": [
+    "1.200,50",
+    "80,00"
+   ]
+  },
+  {
+   "type": "number",
+   "values": [
+    "1.200,50",
+    "80.00"
+   ]
+  },
+  {
+   "type": "text",
+   "values": [
+    "02134",
+    "90210"
+   ]
+  },
+  {
+   "type": "text",
+   "values": [
+    "4111111111111111",
+    "5500000000000004"
+   ]
+  },
+  {
+   "type": "text",
+   "values": [
+    "1,2,3",
+    "4,5"
+   ]
+  },
+  {
+   "type": "text",
+   "values": [
+    "100 kr",
+    "5 kr"
+   ]
+  },
+  {
+   "region": "sv-SE SEK",
+   "type": "money",
+   "values": [
+    "100 kr",
+    "5 kr"
+   ]
+  },
+  {
+   "type": "money",
+   "values": [
+    "12 EUR",
+    "3"
+   ]
+  },
+  {
+   "region": "pt-BR BRL",
+   "type": "money",
+   "values": [
+    "R$ 1.200,50",
+    "R$ 5,00"
+   ]
+  },
+  {
+   "type": "date",
+   "values": [
+    "25/12/26",
+    "3/12/26"
+   ]
+  },
+  {
+   "type": "text",
+   "values": [
+    "05-11-26"
+   ]
+  },
+  {
+   "region": "de-DE EUR",
+   "type": "number",
+   "values": [
+    "12,5 %",
+    "5 %"
    ]
   }
  ],

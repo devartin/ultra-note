@@ -25,6 +25,11 @@ export function intervalFor(r: ChartRange): "1d" | "1wk" | "1mo" {
 const MAX_BATCH = 200;
 
 const infoCache = new Map<SymbolKey, Promise<MarketSearchResult | null>>();
+
+/** Keeps a search result's name and exchange for this session (its page may find no provider for the symbol). */
+export function rememberSymbol(r: MarketSearchResult): void {
+  infoCache.set(r.symbol, Promise.resolve(r));
+}
 /** Lookups asked in the same tick, sent as one `market_symbols` (3d M3: every tile and row asked on its own). */
 let infoQueue: Map<SymbolKey, (r: MarketSearchResult | null) => void> | null = null;
 
@@ -198,6 +203,15 @@ export function useMarketAvailability(symbols: SymbolKey[], offlineMode: boolean
 
 /** Display names for the fictional demo indices; the symbol keys (EMP500, EMPT100) are stable data ids. */
 const INDEX_TICKERS: Record<string, string> = { EMP500: "US 500", EMPT100: "US Tech 100" };
+
+/** What people call the things in the line at the top ("SPY" is the fund that follows the US 500; the page is about the index). */
+const COMMON_NAME: Record<string, string> = { "SPY:ARCX": "US 500", "QQQ:XNAS": "US Tech 100", "EMP500:INDEX": "US 500", "EMPT100:INDEX": "US Tech 100", "BTC:CRYPTO": "Bitcoin", "EURUSD:FX": "Euro" };
+export const commonName = (key: SymbolKey): string => COMMON_NAME[key] ?? ticker(key);
+
+/** An index is points and a currency pair is a rate: neither is an amount of money. */
+export const isMoneyPrice = (key: SymbolKey): boolean => !/:(INDEX|FX)$/.test(key);
+/** A share or a fund trades in its market's hours; a coin does around the clock, an index or a currency has none here. */
+export const hasHours = (key: SymbolKey): boolean => !/:(INDEX|FX|CRYPTO)$/.test(key);
 
 export function ticker(key: SymbolKey): string {
   const [t, mic] = key.split(":");

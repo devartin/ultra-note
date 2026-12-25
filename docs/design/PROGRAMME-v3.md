@@ -1,5 +1,8 @@
 # Council report: making EMP excellent, and crafted rather than AI-made
 
+> **History, not a plan.** This was the plan for version 0.3. It is replaced by [`ULTRANOTE-1.0.md`](ULTRANOTE-1.0.md) (behaviour)
+> and [`LOOK.md`](LOOK.md) (looks). Names here such as vault, Life OS and Money HQ are no longer used in the app.
+
 **Date:** 2026-11-26 · **Mode:** Explore · **Rounds:** 3 of a possible 4 · **Members:** 6 · **Question:** what are the highest-value improvements to EMP's UI, UX, product features and flows, so that it becomes excellent and feels crafted rather than AI-generated, set out as a prioritised programme agents can build?
 
 This report gives final positions only. Where a member changed their mind, the later round wins, and the change is noted in the Graveyard. Numbers marked **[estimate]** are members' own judgement. **[unverified]** marks claims they could not confirm.

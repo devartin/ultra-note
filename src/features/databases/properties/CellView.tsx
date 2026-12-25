@@ -2,7 +2,7 @@
  * Read-only rendering of a cell for every property type (table cells, cards, list rows, the row page).
  * Interactive shortcuts that don't need an editor (checkbox toggle, rating click) are handled here via `onChange`.
  */
-import { AlertCircle, ArrowUpRight, Check, Lock, Paperclip, Repeat, Star, Heart, Image as ImageIcon } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, Check, Lock, Paperclip, Repeat, Image as ImageIcon } from 'lucide-react';
 import { memo, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api } from '@/backend';
 import type { AssetDTO, CellValue, Icon, Property, RichText } from '@/backend/types';
@@ -20,6 +20,7 @@ import { familyOf } from '../engine/schema';
 import { isEmptyCell, optionById, optionsOf, plainText, type SelectOption } from '../engine/values';
 import { relationCache } from '../store';
 import { PageGlyph } from '@/ui/icons/Icon';
+import { OptionMark, StatusCircle } from './Mark';
 
 export type CellVariant = 'table' | 'card' | 'page' | 'list';
 
@@ -54,16 +55,12 @@ function RichSpan({ v }: { v: RichText }) {
   );
 }
 
-const STATUS_GLYPH: Record<string, ReactNode> = {
-  todo: <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden><circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.2 1.6" /></svg>,
-  in_progress: <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden><circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M6 1.5a4.5 4.5 0 0 1 0 9z" fill="currentColor" /></svg>,
-  complete: <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden><circle cx="6" cy="6" r="5.25" fill="currentColor" /><path d="M3.7 6.1 5.2 7.6 8.3 4.4" fill="none" stroke="var(--bg-canvas)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>,
-};
-
+/** An option as a tag, for the places where options are chosen: pickers and filters. */
 export function OptionTag({ opt, status, onRemove }: { opt: SelectOption; status?: boolean; onRemove?: () => void }) {
+  const g = opt.group ?? 'todo';
   return (
     <Tag color={opt.color} onRemove={onRemove} removeOnHover className={cn(status && 'edb-status-tag')}>
-      {status ? <span className="edb-status-glyph">{STATUS_GLYPH[opt.group ?? 'todo']}</span> : null}
+      {status ? <StatusCircle size={12} fill={g === 'todo' ? 0 : g === 'complete' ? 1 : 0.5} color="currentColor" off={g === 'complete' && opt.color === 'red'} /> : null}
       {opt.name}
     </Tag>
   );
@@ -116,9 +113,11 @@ function FileChip({ f }: { f: { assetId: string; name: string } }) {
 
 function RelationChips({ prop, ids, variant }: { prop: Property; ids: string[]; variant: CellVariant }) {
   useSyncExternalStore(relationCache.subscribe, relationCache.getVersion, relationCache.getVersion);
-  useEffect(() => relationCache.ensure(prop), [prop]);
-  if (!ids.length) return null;
   const shown = variant === 'card' ? ids.slice(0, 3) : ids;
+  const wanted = shown.join();
+  // Every render, not only when the ids change: a title dropped by a failed call is asked for again.
+  useEffect(() => relationCache.want(prop, wanted ? wanted.split(',') : []));
+  if (!ids.length) return null;
   return (
     <>
       {shown.map((id) => {
@@ -126,7 +125,7 @@ function RelationChips({ prop, ids, variant }: { prop: Property; ids: string[]; 
         return (
           <span key={id} className="edb-chip edb-rel-chip">
             {t?.icon ? <PageGlyph icon={t.icon} context="inline" size={12} fallback="file" /> : <ArrowUpRight size={12} aria-hidden className="text-tertiary" />}
-            <span className="truncate">{t?.title ?? '…'}</span>
+            <span className={cn('truncate', !t && relationCache.isGone(prop.id, id) && 'text-tertiary')}>{t?.title ?? (relationCache.isGone(prop.id, id) ? 'Deleted row' : '…')}</span>
           </span>
         );
       })}
@@ -151,9 +150,8 @@ function TickerChip({ sym }: { sym: string }) {
   );
 }
 
-export function RatingStars({ value, max, icon, onChange, size = 14 }: { value: number | null; max: number; icon?: string; onChange?: (n: number | null) => void; size?: number }) {
+export function RatingStars({ value, max, icon, onChange }: { value: number | null; max: number; icon?: string; onChange?: (n: number | null) => void }) {
   const [hover, setHover] = useState<number | null>(null);
-  const I = icon === 'heart' ? Heart : Star;
   const shown = hover ?? value ?? 0;
   return (
     <span className="edb-rating" data-icon={icon === 'heart' ? 'heart' : 'star'} onMouseLeave={() => setHover(null)} role={onChange ? 'radiogroup' : undefined} aria-label={`${value ?? 0} of ${max}`}>
@@ -174,7 +172,6 @@ export function RatingStars({ value, max, icon, onChange, size = 14 }: { value: 
               : undefined
           }
         >
-          <I size={size} aria-hidden />
         </span>
       ))}
     </span>
@@ -274,7 +271,7 @@ function ComputedView({ prop, cell, variant }: { prop: Property; cell: Extract<C
  * Radix (its Presence reads computed styles per instance — too slow for thousands of virtualised cells). The ink cap
  * fades in and the tick draws in 160ms (register checkboxTick; CRT-12), from the same always-present path.
  */
-export function MiniCheck({ checked, indeterminate, onChange, disabled, label }: { checked: boolean; indeterminate?: boolean; onChange?: (v: boolean) => void; disabled?: boolean; label: string }) {
+export function MiniCheck({ checked, indeterminate, onChange, disabled, label }: { checked: boolean; indeterminate?: boolean; /** `shift`: the box was clicked with Shift held (a range of rows). */ onChange?: (v: boolean, shift: boolean) => void; disabled?: boolean; label: string }) {
   const state = indeterminate ? 'indeterminate' : checked ? 'checked' : 'unchecked';
   return (
     <span className="emp-check-hit">
@@ -288,7 +285,7 @@ export function MiniCheck({ checked, indeterminate, onChange, disabled, label }:
         disabled={disabled}
         onClick={(e) => {
           e.stopPropagation();
-          onChange?.(!checked);
+          onChange?.(!checked, e.shiftKey);
         }}
       >
         <span className="emp-check-cap" aria-hidden />
@@ -342,15 +339,15 @@ function CellViewImpl({ prop, cell, variant = 'table', wrap, onChange, readOnly 
     case 'select':
     case 'status': {
       const o = optionById(prop, c.v);
-      return o ? <OptionTag opt={o} status={c.t === 'status'} /> : null;
+      return o ? <OptionMark prop={prop} opt={o} /> : null;
     }
     case 'multi': {
       const opts = optionsOf(prop);
       return (
-        <span className={cn('edb-tags', wrap && 'edb-wrap')}>
+        <span className={cn('edb-tags is-marks', wrap && 'edb-wrap')}>
           {c.v.map((id) => {
             const o = opts.find((x) => x.id === id);
-            return o ? <OptionTag key={id} opt={o} /> : null;
+            return o ? <OptionMark key={id} prop={prop} opt={o} /> : null;
           })}
         </span>
       );

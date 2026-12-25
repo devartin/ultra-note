@@ -1,19 +1,50 @@
 /**
- * The empty state of a database view (VIS-07): the kit EmptyState, centred in the full width of the view rather than
- * a left-aligned line inside the table. A view that is empty because of its filter or search says so instead.
- * The "+ New" row above it stays the one way to add a row, so the empty state carries no second button.
+ * A view with nothing in it. A new database says in one line what a row is, with the one key that adds the first and the
+ * way to bring rows in from a file; a view that is empty because of its filter or search says which, and clears it.
  */
-import { Rows3, SearchX } from 'lucide-react';
-import { shortcutLabel } from '@/lib/platform';
-import { EmptyState } from '@/ui/EmptyState';
+import { Plus } from 'lucide-react';
+import { Button } from '@/ui/Button';
+import { useDbView } from '../context';
+import { countConditions } from '../engine/filter';
+import { filterSummary } from '../filter/FilterBuilder';
 
-export function EmptyRows({ filtered, what = 'rows' }: { filtered: boolean; what?: 'rows' | 'cards' }) {
+export function EmptyRows({ filtered, what = 'rows', onAdd }: { filtered: boolean; what?: 'rows' | 'cards'; /** Adds the row in place, with the cursor in its name. */ onAdd?: () => void }) {
+  const { schema, view, search, setSearch, patchView, readOnly, newRow, openImport, inline } = useDbView();
+  if (filtered) {
+    const n = countConditions(view.filter);
+    const why = n === 1 ? ` ${filterSummary(schema, view.filter)}` : n > 1 ? ' these filters' : ` “${search}”`;
+    return (
+      <div className="edb-empty-rows" data-db-empty="filtered">
+        <p className="edb-empty-text">
+          No {what} match{why}.
+        </p>
+        <div className="edb-empty-actions">
+          {n ? (
+            <Button size="sm" variant="secondary" onClick={() => patchView({ filter: undefined })}>
+              Clear the filter
+            </Button>
+          ) : null}
+          {search ? (
+            <Button size="sm" variant="secondary" onClick={() => setSearch('')}>
+              Clear the search
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
   return (
-    <div className="edb-empty-rows" data-db-empty={filtered ? 'filtered' : 'empty'}>
-      {filtered ? (
-        <EmptyState icon={SearchX} title={what === 'cards' ? 'No cards match' : 'No rows match'} body="Change the filter or the search to see more." />
-      ) : (
-        <EmptyState icon={Rows3} title="No rows yet" body={`Add the first one with New, or press ${shortcutLabel('alt+shift+n')}.`} />
+    <div className="edb-empty-rows" data-db-empty="empty">
+      <p className="edb-empty-text">Each row is one thing you keep track of: a client, a book, a task.</p>
+      {readOnly ? null : (
+        <div className="edb-empty-actions">
+          <Button size={inline ? 'sm' : 'md'} variant={inline ? 'secondary' : 'primary'} icon={Plus} className="edb-empty-add" onClick={() => (onAdd ? onAdd() : void newRow(undefined, { open: true }))}>
+            {what === 'cards' ? 'Add the first card' : 'Add the first row'}
+          </Button>
+          <Button size={inline ? 'sm' : 'md'} variant="ghost" onClick={openImport}>
+            Import rows from a file…
+          </Button>
+        </div>
       )}
     </div>
   );

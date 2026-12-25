@@ -1,42 +1,36 @@
 /**
- * Insights (§16.1 advisor), ranked critical > warn > tip > info and rendered as plain ruled lines: the fact, then one
- * verb that does something about it (PROGRAMME-v3: no cards, severity bars, lightbulbs, trailing arrows or extra
- * "show math" controls). Dismiss lives in a menu that appears on hover or focus: snooze a week or never again.
+ * "Worth a look": what an app noticed (§16.1 advisor), ranked critical > warn > tip > info. One line each: the fact at the
+ * left, one verb that does something about it at the right. Two at rest, the others behind "N more"; nothing at all when
+ * there is nothing to say. Snooze a week or never again from the "…" of the line.
  */
 import { BellOff, Clock, Ellipsis } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState } from "react";
 import type { Id, Insight } from "@/backend/types";
-import { navigate } from "@/app/router";
-import { cn } from "@/lib/cn";
-import { useWorkspace } from "@/stores/workspace";
+import { navigate, routesEqual, useRoute } from "@/app/router";
 import { IconButton } from "@/ui/IconButton";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/Menu";
-import { Skeleton } from "@/ui/Skeleton";
+import { Section } from "@/ui/Section";
 import { useInsights } from "./data";
-import { identity } from "./identity";
 
 const WEEK = 7 * 86_400_000;
 
-function InsightLine({ i, showApp, compact, onDismiss }: { i: Insight; showApp: boolean; compact?: boolean; onDismiss: (i: Insight, until: number | null) => void }) {
-  const appId = useWorkspace((s) => s.lifeapps.find((x) => x.id === i.appInstanceId)?.appId ?? "");
-  const action = i.actions[0];
+function InsightLine({ i, onDismiss }: { i: Insight; onDismiss: (i: Insight, until: number | null) => void }) {
+  const here = useRoute();
+  // An action that leads to the screen you are on would do nothing.
+  const action = i.actions.find((a) => !routesEqual(a.route, here));
   return (
-    <li className={cn("la-insight", compact && "is-compact")} data-sev={i.severity}>
-      <div className="min-w-0 flex-1">
-        <div className="la-insight-title">
-          {showApp && appId ? <span className="la-insight-app">{identity(appId).name} · </span> : null}
-          {i.title}
-        </div>
-        {i.body ? <p className="la-insight-body">{i.body}</p> : null}
-        {action ? (
-          <button type="button" className="la-insight-act" onClick={() => navigate(action.route)}>
-            {action.label}
-          </button>
-        ) : null}
-      </div>
+    <li className="la-insight" data-sev={i.severity}>
+      <span className="la-insight-title" title={i.body || undefined}>
+        {i.title}
+      </span>
+      {action ? (
+        <button type="button" className="lo-link" onClick={() => navigate(action.route)}>
+          {action.label}
+        </button>
+      ) : null}
       <Menu>
         <MenuTrigger asChild>
-          <IconButton className="la-insight-x" icon={Ellipsis} label="Dismiss" size="xs" />
+          <IconButton className="lo-more" icon={Ellipsis} label={`Options for “${i.title}”`} size="xs" />
         </MenuTrigger>
         <MenuContent align="end" width={200}>
           <MenuItem icon={Clock} onSelect={() => onDismiss(i, Date.now() + WEEK)}>
@@ -51,22 +45,24 @@ function InsightLine({ i, showApp, compact, onDismiss }: { i: Insight; showApp: 
   );
 }
 
-export function InsightsFeed({ instanceId, limit = 6, showApp, empty, emptyState, compact }: { instanceId?: Id; limit?: number; showApp?: boolean; empty?: string; /** Shown instead of `empty` when there is nothing to note (e.g. a kit EmptyState). */ emptyState?: ReactNode; compact?: boolean }) {
+export function InsightsFeed({ instanceId, limit = 2, title = "Worth a look" }: { instanceId?: Id; limit?: number; title?: string }) {
   const { insights, dismiss } = useInsights(instanceId);
-  if (!insights)
-    return (
-      <div className="flex flex-col gap-2" data-route-busy="">
-        <Skeleton height={20} radius={4} />
-        <Skeleton height={20} radius={4} />
-      </div>
-    );
-  const shown = insights.slice(0, limit);
-  if (!shown.length) return emptyState ? <>{emptyState}</> : <p className="py-2 text-body-sm text-tertiary">{empty ?? "Nothing to note."}</p>;
+  const [all, setAll] = useState(false);
+  if (!insights?.length) return null;
+  const shown = all ? insights : insights.slice(0, limit);
+  const over = insights.length - shown.length;
   return (
-    <ul className="la-insights" aria-live="polite">
-      {shown.map((i) => (
-        <InsightLine key={i.id} i={i} showApp={showApp ?? !instanceId} compact={compact} onDismiss={dismiss} />
-      ))}
-    </ul>
+    <Section title={title}>
+      <ul className="la-insights" aria-live="polite">
+        {shown.map((i) => (
+          <InsightLine key={i.id} i={i} onDismiss={dismiss} />
+        ))}
+      </ul>
+      {over ? (
+        <button type="button" className="lo-link la-insight-over" onClick={() => setAll(true)}>
+          {over} more
+        </button>
+      ) : null}
+    </Section>
   );
 }

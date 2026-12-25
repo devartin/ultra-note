@@ -16,8 +16,8 @@ answers on `--port`, and stops it when done. A full run takes about ten minutes.
 
 ## Requirements
 
-- **Playwright** with Chromium. It is not a project dependency: the script finds it in the project, on `NODE_PATH`,
-  in the global npm root, or in `/opt/node-tools/node_modules`. Don't run `playwright install` in this repo's
+- **Playwright** with Chromium. It is not a project dependency: the script finds it in the project, on `NODE_PATH`
+  or in a global npm root (`scripts/gates/lib.js`). `EMP_CHROMIUM` names a Chromium to use instead of Playwright's own. Don't run `playwright install` in this repo's
   container; on your own machine `npm i -g playwright && npx playwright install chromium` is enough.
 - **ffmpeg** on `PATH` (with libx264). Needed for clips and for optimising stills.
 
@@ -48,6 +48,8 @@ recorded in the light theme (`--clip-theme dark` for dark).
   `Household budget 2026`, life apps by app id), not hard-coded.
 - Every still waits for the app's `emp:route-ready` event (`src/app/routeReady.ts`), web fonts, no loading markers
   (`.emp-skeleton`, `[aria-busy]` and friends) and no running finite animation; the text caret and selection are hidden.
+- A still of a route fails when the screen is an error, a missing page or an app that isn't set up (`deadReason` in
+  `scripts/gates/lib.js`), so a broken screen is never written to the README.
 - Clips slow page time while recording (`--slowmo 3`): `performance.now`, `Date`, rAF timestamps and timer delays are
   scaled in the page and the CSS/WAAPI timeline is slowed over CDP, so 2x frames can be grabbed fast enough. Each
   frame is stamped with page time and ffmpeg rebuilds real-speed video from the stamps. Typing is 40 to 80 ms per key

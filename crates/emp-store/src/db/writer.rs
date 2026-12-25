@@ -128,10 +128,13 @@ impl Writer {
         self.run(move |conn| {
             if durability == Durability::Full {
                 conn.pragma_update(None, "synchronous", "FULL")?;
+                // A password change or a new key must be on the disk itself, not in its cache (macOS).
+                conn.pragma_update(None, "fullfsync", "ON")?;
             }
             let out = run_txn(conn, &tracker, f);
             if durability == Durability::Full {
                 conn.pragma_update(None, "synchronous", "NORMAL")?;
+                conn.pragma_update(None, "fullfsync", "OFF")?;
                 if out.is_ok() {
                     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
                 }

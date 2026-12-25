@@ -12,7 +12,8 @@ use crate::dedupe::{
     DedupeVerdict, Existing, Incoming, classify, hashed_import_id, occurrence_indexes,
     ofx_import_id,
 };
-use crate::payee::{PayeeAliases, normalize};
+use crate::merchants::{Edits, recognise};
+use crate::payee::{PayeeAliases, clean, normalize};
 use crate::rules::{CategoryLearner, RuleSet, RuleTxn};
 use crate::transfers::{TransferCandidate, detect};
 
@@ -24,6 +25,8 @@ pub enum Confidence {
     Rule,
     /// The payee's most used category (or the payee row's default).
     Learned,
+    /// The built-in list of well-known shops and words ([`crate::merchants`]): to be confirmed.
+    Suggested,
     /// Nothing.
     None,
 }
@@ -81,10 +84,12 @@ pub struct Preview {
     pub duplicates: usize,
     /// Rows with a category.
     pub categorized: usize,
+    /// Rows whose category comes from the built-in list.
+    pub suggested: usize,
 }
 
 /// Context for the preview.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PreviewContext<'a> {
     /// Target account id.
     pub account_id: &'a str,
@@ -102,6 +107,12 @@ pub struct PreviewContext<'a> {
     pub other_accounts: &'a [TransferCandidate],
     /// Account ids the user owns.
     pub owned_accounts: &'a HashSet<String>,
+    /// The category with one of these names, first one first, if the budget has it.
+    pub category_named: &'a dyn Fn(&[String]) -> Option<String>,
+    /// The category the file's own text names, if the budget has it: it wins over the built-in list.
+    pub file_category: &'a dyn Fn(&StatementTxn) -> Option<String>,
+    /// What the person changed in the built-in list.
+    pub merchant_edits: &'a Edits,
 }
 
 /// Builds the preview for parsed rows.
@@ -125,9 +136,29 @@ pub fn preview(rows: &[StatementTxn], cx: &PreviewContext<'_>) -> Preview {
             _ => hashed_import_id(cx.account_id, r.date, r.amount, p, *o),
         })
         .collect();
+    // The name each row is shown with, before any rule: an alias, a well-known place, else the cleaned bank text. A name
+    // the bank writes well already ("Netflix.com") is kept only when nothing better is known.
+    let known: Vec<_> = rows
+        .iter()
+        .map(|r| recognise(&r.payee, r.amount > Decimal::ZERO, cx.merchant_edits))
+        .collect();
+    let named: Vec<String> = rows
+        .iter()
+        .zip(&known)
+        .map(|(r, k)| {
+            cx.aliases.resolve(&r.payee).map_or_else(
+                || {
+                    k.as_ref()
+                        .and_then(|k| k.name)
+                        .map_or_else(|| clean(&r.payee), str::to_owned)
+                },
+                |a| a.name.clone(),
+            )
+        })
+        .collect();
     let incoming: Vec<Incoming> = rows
         .iter()
-        .zip(&normalized)
+        .zip(&named)
         .zip(&ids)
         .map(|((r, p), id)| Incoming {
             import_id: id.clone(),
@@ -171,10 +202,11 @@ pub fn preview(rows: &[StatementTxn], cx: &PreviewContext<'_>) -> Preview {
     };
 
     let mut out = Vec::with_capacity(rows.len());
-    let (mut dups, mut cats) = (0, 0);
+    let (mut dups, mut cats, mut suggested) = (0, 0, 0);
     for (i, r) in rows.iter().enumerate() {
         let alias = cx.aliases.resolve(&r.payee);
-        let mut payee = alias.map_or_else(|| normalized[i].clone(), |a| a.name.clone());
+        let mut payee = named[i].clone();
+        let pair = pair_for(i);
         let outcome = cx.rules.apply(&RuleTxn {
             payee: &payee,
             raw: &r.payee,
@@ -197,6 +229,15 @@ pub fn preview(rows: &[StatementTxn], cx: &PreviewContext<'_>) -> Preview {
             .or_else(|| cx.learner.suggest(&payee).map(str::to_string))
         {
             (Some(c), Confidence::Learned, None)
+        } else if let Some(c) = pair.is_none().then(|| (cx.file_category)(r)).flatten() {
+            (Some(c), Confidence::Learned, None)
+        } else if let Some(c) = known[i]
+            .as_ref()
+            .filter(|_| pair.is_none())
+            .and_then(|k| (cx.category_named)(&k.categories))
+        {
+            suggested += 1;
+            (Some(c), Confidence::Suggested, None)
         } else {
             (None, Confidence::None, None)
         };
@@ -222,7 +263,7 @@ pub fn preview(rows: &[StatementTxn], cx: &PreviewContext<'_>) -> Preview {
             rule_id,
             duplicate_of,
             possible_duplicate,
-            transfer_pair: pair_for(i),
+            transfer_pair: pair,
             import_id: ids[i].clone(),
             tags: outcome.tags,
             mark_transfer: outcome.mark_transfer,
@@ -232,6 +273,7 @@ pub fn preview(rows: &[StatementTxn], cx: &PreviewContext<'_>) -> Preview {
         new_count: rows.len() - dups,
         duplicates: dups,
         categorized: cats,
+        suggested,
         rows: out,
     }
 }
@@ -337,6 +379,9 @@ mod tests {
             learner: &learner,
             other_accounts: &others,
             owned_accounts: &owned,
+            category_named: &|names| names.iter().find(|n| *n == "Coffee").cloned(),
+            file_category: &|_| None,
+            merchant_edits: &Edits::new(),
         };
         let p = preview(&rows, &cx);
         assert_eq!(p.duplicates, 1);
@@ -352,7 +397,14 @@ mod tests {
         assert_eq!(p.rows[3].rule_id.as_deref(), Some("r1"));
         assert_eq!(p.rows[3].possible_duplicate.as_deref(), Some("e2"));
         assert_eq!(p.rows[3].import_id, "ofx:chk:F4");
-        assert_eq!(p.categorized, 3);
+        // The list names Starbucks and its category; the learned, aliased and ruled rows are not touched by it.
+        assert_eq!(p.rows[0].payee, "Starbucks");
+        assert_eq!(
+            (p.rows[0].category_id.as_deref(), p.rows[0].confidence),
+            (Some("Coffee"), Confidence::Suggested)
+        );
+        assert_eq!(p.rows[3].payee, "Netflix");
+        assert_eq!((p.categorized, p.suggested), (4, 1));
         let j = serde_json::to_value(&p).unwrap();
         assert_eq!(j["rows"][3]["confidence"], "rule");
         assert_eq!(j["newCount"], 3);

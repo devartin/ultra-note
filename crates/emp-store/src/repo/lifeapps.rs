@@ -32,6 +32,7 @@ use crate::lifeapps::recommend::{self, Recommendation};
 use crate::lifeapps::{self as la, LifeAppSummary, sample};
 use crate::model::sort_key::{key_between, n_keys_between};
 use crate::model::{PageKind, PageMeta, VersionReason, VersionTargetKind, ids::new_id};
+use crate::query::model::CellValue;
 use crate::repo::databases::{db_loc, insert_prop, load_props, load_world_cached};
 use crate::repo::docs::{insert_or_replace_doc, load_doc};
 use crate::repo::pages::{
@@ -438,12 +439,8 @@ pub(crate) fn derive_pack(pack: &Value, answers: &Map<String, Value>) -> Value {
         .cloned()
         .unwrap_or_default()
     {
-        if !matches(
-            group
-                .get("when")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ) {
+        let tags = |k: &str| group.get(k).and_then(Value::as_str).unwrap_or_default();
+        if !matches(tags("when")) || matches(tags("unless")) {
             continue;
         }
         for d in group
@@ -810,6 +807,32 @@ fn as_made_links(
     }
 }
 
+/// The values of a generated row as they are on disk, links the app did not make left out; `None` when `id` is no row of
+/// `b`, or the row is gone.
+pub(crate) fn disk_row_values(
+    tx: &Connection,
+    codec: &Codec,
+    b: &Build,
+    id: &str,
+) -> Result<Option<BTreeMap<String, CellValue>>> {
+    let Some((d, made)) = b
+        .dbs
+        .iter()
+        .find_map(|d| d.rows.iter().find(|r| r.id == id).map(|r| (d, r)))
+    else {
+        return Ok(None);
+    };
+    let Some((row, _, deleted)) = crate::repo::rows::load_row(tx, codec, id)? else {
+        return Ok(None);
+    };
+    if deleted.is_some() {
+        return Ok(None);
+    }
+    let mut values = row.payload.values;
+    as_made_links(d, made, &mut values);
+    Ok(Some(values))
+}
+
 pub(crate) fn disk_fingerprint(
     tx: &Connection,
     codec: &Codec,
@@ -878,19 +901,7 @@ pub(crate) fn disk_fingerprint(
             gv.iter().map(|(a, b)| (a.as_str(), b)).collect();
         return Ok(Some(fp::database(&title, &pr, &vr)));
     }
-    if let Some((d, made)) = b
-        .dbs
-        .iter()
-        .find_map(|d| d.rows.iter().find(|r| r.id == id).map(|r| (d, r)))
-    {
-        let Some((row, _, deleted)) = crate::repo::rows::load_row(tx, codec, id)? else {
-            return Ok(None);
-        };
-        if deleted.is_some() {
-            return Ok(None);
-        }
-        let mut values = row.payload.values;
-        as_made_links(d, made, &mut values);
+    if let Some(values) = disk_row_values(tx, codec, b, id)? {
         return Ok(Some(fp::row(&values)));
     }
     if b.reminders.iter().any(|r| r.id == id) {
@@ -1553,6 +1564,57 @@ fn setting_moves(
     Ok(out)
 }
 
+/// The keys that stay off for `answers`. First run installs apps without their repeating reminders (nobody asked for
+/// them); answering their question differently later asks for one: "Shutdown at 6 PM" turns that reminder on. The ones
+/// whose own answer is as it was stay off.
+fn still_disabled(
+    m: &LifeAppManifest,
+    inst: &InstancePayload,
+    answers: &Map<String, Value>,
+    today: chrono::NaiveDate,
+) -> Result<Vec<String>> {
+    let off = &inst.disabled_keys;
+    let rituals: Vec<_> = m
+        .templates
+        .iter()
+        .filter(|t| t.kind == TemplateKind::Recurring && off.contains(&t.key))
+        .collect();
+    if rituals.is_empty() || *answers == inst.answers {
+        return Ok(off.clone());
+    }
+    let held = la::answers::resolve(m, &inst.answers, inst.mode, today)?.answers;
+    let asked = la::answers::resolve(m, answers, inst.mode, today)?.answers;
+    let on: Vec<&String> = rituals
+        .into_iter()
+        .filter(|t| {
+            let spec = format!("{} {}", t.spec, t.when.as_deref().unwrap_or_default());
+            answer_paths(&spec)
+                .iter()
+                .any(|p| at_path(&held, p) != at_path(&asked, p))
+        })
+        .map(|t| &t.key)
+        .collect();
+    Ok(off.iter().filter(|k| !on.contains(k)).cloned().collect())
+}
+
+/// The answers a template reads: `answers.rituals.daily.time` is `["rituals", "daily", "time"]`.
+fn answer_paths(spec: &str) -> Vec<Vec<&str>> {
+    spec.split("answers.")
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
+                .unwrap_or(rest.len());
+            rest[..end].split('.').filter(|s| !s.is_empty()).collect()
+        })
+        .collect()
+}
+
+fn at_path<'a>(answers: &'a Map<String, Value>, path: &[&str]) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter().try_fold(answers.get(*first)?, |v, k| v.get(k))
+}
+
 /// Database `id` of the build for the answers the app has (`old`), when that is what the app made of it: its schema
 /// is the one the app holds. It is not after a tune-up whose change to the database you turned down (the answers moved
 /// on, the database did not), or a manifest update; the tune-up then knows only that you changed something.
@@ -1562,8 +1624,19 @@ fn made_db<'a>(old: Option<&'a Build>, held: &Fingerprints, id: &str) -> Option<
     (*schema == od.schema_hash()).then_some(od)
 }
 
+/// Deletes the reminders an app made.
+fn drop_reminders(tx: &Connection, p: &InstancePayload) -> Result<()> {
+    for (_, id) in p.key_map.iter().filter(|(k, _)| k.starts_with("reminder:")) {
+        tx.prepare_cached("DELETE FROM reminders WHERE id = ?1")?
+            .execute([id])?;
+    }
+    Ok(())
+}
+
 /// Writes a database's [`setting_moves`]; a money column whose currency moves takes every cell in it along (a cell
-/// keeps its own currency, which is how it reads), unless each row picks its own. Whether rows changed.
+/// keeps its own currency, which is how it reads), unless each row picks its own. So does the `Currency` of every
+/// account still in the old one: an account you edited or added yourself, left behind in it, would drop out of net
+/// worth. Whether rows changed.
 fn apply_setting_moves(
     tx: &Connection,
     codec: &Codec,
@@ -1573,12 +1646,13 @@ fn apply_setting_moves(
 ) -> Result<bool> {
     use crate::query::PropType;
     use crate::query::config::HasConfig;
-    use crate::query::model::CellValue;
     if moves.is_empty() {
         return Ok(false);
     }
     let disk = load_props(tx, codec, db_id, false)?;
     let mut currencies: Vec<(String, String)> = Vec::new();
+    // The currencies the columns were in, and the one they are in now.
+    let mut was: BTreeSet<String> = BTreeSet::new();
     for row in &disk {
         let mine: Vec<&SettingMove> = moves.iter().filter(|m| m.prop == row.id).collect();
         if mine.is_empty() {
@@ -1595,12 +1669,22 @@ fn apply_setting_moves(
             && mine.iter().any(|m| m.key == "config.currency")
             && let Some(c) = money.currency.filter(|c| !c.trim().is_empty())
         {
+            was.extend(
+                row.payload
+                    .money()
+                    .currency
+                    .map(|c| c.trim().to_uppercase()),
+            );
             currencies.push((row.id.clone(), c));
         }
     }
-    if currencies.is_empty() {
+    let Some(new) = currencies.first().map(|(_, c)| c.clone()) else {
         return Ok(false);
-    }
+    };
+    let account = disk
+        .iter()
+        .find(|p| p.payload.role.as_deref() == Some("acct.currency"))
+        .map(|p| p.id.clone());
     let mut changed = false;
     for r in load_rows(tx, codec, db_id)? {
         let mut p = r.payload.clone();
@@ -1613,12 +1697,53 @@ fn apply_setting_moves(
                 hit = true;
             }
         }
+        if let Some(cell) = account.as_ref().and_then(|a| p.values.get_mut(a)) {
+            let code = crate::query::cells::plain_text(cell).trim().to_uppercase();
+            if was.contains(&code) && code != new {
+                *cell = CellValue::text(&new);
+                hit = true;
+            }
+        }
         if hit {
             save_row_payload(tx, codec, &r.id, r.rev, &p, now)?;
             changed = true;
         }
     }
     Ok(changed)
+}
+
+/// Whether the row `id` differs between two builds only in its account's `Currency`, and has the new one on disk.
+fn only_currency_moved(
+    tx: &Connection,
+    codec: &Codec,
+    old: Option<&Build>,
+    new: &Build,
+    id: &str,
+) -> Result<bool> {
+    let row_of = |b: &'_ Build| {
+        b.dbs.iter().find_map(|d| {
+            let r = d.rows.iter().find(|r| r.id == id)?;
+            let prop = d
+                .props
+                .iter()
+                .find(|p| p.payload.role.as_deref() == Some("acct.currency"))?;
+            Some((prop.id.clone(), r.payload.values.clone()))
+        })
+    };
+    let (Some((prop, mut was)), Some((_, now))) = (old.and_then(row_of), row_of(new)) else {
+        return Ok(false);
+    };
+    let Some(currency) = now.get(&prop) else {
+        return Ok(false);
+    };
+    was.insert(prop.clone(), currency.clone());
+    let hash = crate::lifeapps::build::row_values_hash;
+    if hash(&was) != hash(&now) {
+        return Ok(false);
+    }
+    let text = crate::query::cells::plain_text;
+    Ok(crate::repo::rows::load_row(tx, codec, id)?
+        .is_some_and(|(r, _, _)| r.payload.values.get(&prop).map(text) == Some(text(currency))))
 }
 
 /// Compares what is on disk with what the app made (`inst.fingerprints`) and makes now (`b`). `old`, the build the
@@ -2143,7 +2268,7 @@ impl Store {
             m,
             answers,
             inst.payload.mode,
-            &inst.payload.disabled_keys,
+            &still_disabled(m, &inst.payload, answers, cx.today())?,
             cx.today(),
             cx.pack.as_ref(),
         )?;
@@ -2188,7 +2313,7 @@ impl Store {
                     .map(|k| PlanItem {
                         key: k.clone(),
                         kind: "row".into(),
-                        // The row's own title ("Employers furnish Form W-2"), never its key ("w_2").
+                        // The row's own title ("Your wage statement (W-2) from your employer is due"), never its key ("w_2").
                         title: made_row_title(&b, k).unwrap_or_else(|| {
                             k.split(".row:")
                                 .nth(1)
@@ -2310,6 +2435,7 @@ impl Store {
         };
         let now = self.now();
         let accept: BTreeSet<String> = accept_conflicts.iter().cloned().collect();
+        let disabled = still_disabled(m, &inst.payload, answers, cx.today())?;
         let answers = answers.clone();
         let sess = Arc::clone(&s);
         let b2 = b.clone();
@@ -2457,7 +2583,7 @@ impl Store {
                         let cur = load_doc(tx, codec, &p.id)?;
                         let rev = cur.as_ref().map_or(0, |x| x.1);
                         if let Some((doc, _)) = cur {
-                            insert_version(tx, codec, &p.id, VersionTargetKind::PageDoc, VersionReason::PreLifeapp, Some("Before tune-up".into()), &serde_json::to_value(&doc)?, now)?;
+                            insert_version(tx, codec, &p.id, VersionTargetKind::PageDoc, VersionReason::PreLifeapp, Some("Before the setup changed".into()), &serde_json::to_value(&doc)?, now)?;
                         }
                         insert_or_replace_doc(tx, codec, &p.id, "page", &p.doc, rev + 1, now)?;
                     }
@@ -2502,12 +2628,22 @@ impl Store {
                 }
                 changed.push(c.id.clone());
             }
+            // An account you edited yourself follows the app's currency all the same ([`apply_setting_moves`]). When
+            // that was the app's only change to it, it is made: the next tune-up must not list it again.
+            for c in d.changes.iter().filter(|c| c.conflict && !accept.contains(&c.key)) {
+                if only_currency_moved(tx, codec, before.as_ref(), &b2, &c.id)?
+                    && let Some(f) = new_fp.get(&c.id)
+                {
+                    fps.insert(c.id.clone(), f.clone());
+                }
+            }
             for id in changed.iter() {
                 if let Some(f) = new_fp.get(id) {
                     fps.insert(id.clone(), f.clone());
                 }
             }
             let mut p = inst.payload.clone();
+            p.disabled_keys = disabled;
             p.answers = answers;
             for (k, v) in &b2.key_map {
                 p.key_map.insert(k.clone(), v.clone());
@@ -2570,8 +2706,10 @@ impl Store {
             return;
         }
         let mut idx = s.search.write();
+        let mut links = s.links.write();
         for id in ids {
             idx.remove(id);
+            links.remove(id);
         }
     }
 
@@ -2599,7 +2737,8 @@ impl Store {
         Ok(out)
     }
 
-    /// `lifeapp_detach`: generated content becomes ordinary content; metrics, insights and tune-ups stop.
+    /// `lifeapp_detach`: generated content becomes ordinary content; metrics, insights, tune-ups and the app's own
+    /// reminders stop (an app that is gone doesn't tell you to plan your day).
     pub fn lifeapp_detach(&self, instance_id: &str) -> Result<()> {
         let s = self.session()?;
         let inst = self.instance(&s, instance_id)?;
@@ -2617,7 +2756,20 @@ impl Store {
         let metas = self.write(move |tx| {
             let codec = &sess.codec;
             let stripped = Self::strip_app(tx, codec, &inst.payload, &iid, now)?;
+            // Its reminders go with the app, as on uninstall: nothing would explain them any more.
+            for (_, id) in inst
+                .payload
+                .key_map
+                .iter()
+                .filter(|(k, _)| k.starts_with("reminder:"))
+            {
+                tx.prepare_cached("DELETE FROM reminders WHERE id = ?1")?
+                    .execute([id])?;
+            }
             let mut p = inst.payload.clone();
+            drop_reminders(tx, &p)?;
+            p.key_map.retain(|k, _| !k.starts_with("reminder:"));
+            p.schedules.clear();
             p.detached = true;
             save_instance(tx, codec, &inst, &p)?;
             Ok(stripped
@@ -2652,12 +2804,7 @@ impl Store {
             } else {
                 Vec::new()
             };
-            for (k, id) in &p.key_map {
-                if k.starts_with("reminder:") {
-                    tx.prepare_cached("DELETE FROM reminders WHERE id = ?1")?
-                        .execute([id])?;
-                }
-            }
+            drop_reminders(tx, &p)?;
             tx.prepare_cached("DELETE FROM lifeapp_instances WHERE id = ?1")?
                 .execute([&iid])?;
             Ok(stripped
@@ -3186,7 +3333,7 @@ impl Store {
         let now = self.now();
         let sess = Arc::clone(&s);
         if !on {
-            let (n, removed) = self.write(move |tx| {
+            let (n, removed, changed) = self.write(move |tx| {
                 let codec = &sess.codec;
                 let mut n = 0;
                 let mut dbs = BTreeSet::new();
@@ -3217,10 +3364,14 @@ impl Store {
                 let mut p = inst.payload.clone();
                 p.sample_rows.clear();
                 save_instance(tx, codec, &inst, &p)?;
-                Ok((n, removed))
+                Ok((n, removed, dbs))
             })?;
             Self::unindex_rows(&s, &removed);
             self.invalidate_metrics(instance_id);
+            // The open screens hear of it as of any other write.
+            for db in &changed {
+                self.db_changed(db);
+            }
             return Ok(SampleResult { rows: n });
         }
         // Sample rows are already there: adding again would double them (the mock answers the same way). When they
@@ -3251,9 +3402,10 @@ impl Store {
             &sel.resolved.answers,
         );
         let b = build::build_with(m, &sel, &cx, &extra)?;
-        let n = self.write(move |tx| {
+        let (n, changed) = self.write(move |tx| {
             let codec = &sess.codec;
             let mut ids = Vec::new();
+            let mut dbs = Vec::new();
             for d in &b.dbs {
                 let exists = load_page(tx, &d.id)?.is_some_and(|r| r.deleted_at.is_none());
                 if !exists {
@@ -3288,6 +3440,7 @@ impl Store {
                 }
                 if changed {
                     crate::repo::databases::bump(tx, &d.id, false, true)?;
+                    dbs.push(d.id.clone());
                 }
             }
             let mut p = inst.payload.clone();
@@ -3295,10 +3448,13 @@ impl Store {
             p.sample_rows.sort();
             p.sample_rows.dedup();
             save_instance(tx, codec, &inst, &p)?;
-            Ok(ids.len())
+            Ok((ids.len(), dbs))
         })?;
         let _ = self.db_index_rows();
         self.invalidate_metrics(instance_id);
+        for db in &changed {
+            self.db_changed(db);
+        }
         Ok(SampleResult { rows: n })
     }
 
@@ -3307,6 +3463,17 @@ impl Store {
     pub fn lifeapp_rearm_reminders(&self) -> Result<usize> {
         let s = self.session()?;
         let instances = self.read(|c| list_instances(c, &s.codec, None))?;
+        // An app detached before 1.0 kept its reminders: they stop here.
+        let (gone, instances): (Vec<InstanceRow>, Vec<InstanceRow>) =
+            instances.into_iter().partition(|i| i.payload.detached);
+        if gone.iter().any(|i| !i.payload.schedules.is_empty()) {
+            self.write(move |tx| {
+                for i in gone {
+                    drop_reminders(tx, &i.payload)?;
+                }
+                Ok(())
+            })?;
+        }
         let now = self.now();
         let tz: chrono_tz::Tz = self
             .vault_settings()?
@@ -3314,7 +3481,8 @@ impl Store {
             .parse()
             .unwrap_or(chrono_tz::UTC);
         let mut todo: Vec<(String, i64)> = Vec::new();
-        for inst in &instances {
+        // One detached before its reminders went with it: they fire once more at most.
+        for inst in instances.iter().filter(|i| !i.payload.detached) {
             for (id, sch) in &inst.payload.schedules {
                 let fired: Option<Option<i64>> = self.read(|c| {
                     Ok(
@@ -3381,5 +3549,22 @@ mod tests {
         assert_eq!(docs[0]["expectedBy"], json!("2027-01-31"));
         assert_eq!(docs[1]["name"], json!("1098"));
         assert_eq!(d["estimatedPeriods"][0]["id"], json!("Q1"));
+        let pack = json!({ "year": 2026, "documents": [
+            {"when": "income:dividends", "unless": "income:brokerage", "docs": ["1099-DIV"]},
+            {"when": "income:brokerage", "docs": ["Consolidated 1099"]}
+        ]});
+        let names = |income: Value| -> Vec<String> {
+            let a = json!({ "income": income }).as_object().cloned().unwrap();
+            let d = derive_pack(&pack, &a);
+            let docs = d["selectedDocuments"].as_array().unwrap();
+            docs.iter()
+                .map(|x| x["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            names(json!(["dividends", "brokerage"])),
+            ["Consolidated 1099"]
+        );
+        assert_eq!(names(json!(["dividends"])), ["1099-DIV"]);
     }
 }

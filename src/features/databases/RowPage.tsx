@@ -1,10 +1,12 @@
 /**
- * Row page (§8.6): opens in the side peek by default (↑/↓ walk the view that opened it) or as a full page.
- * Icon + title, the properties block, then the row body — a document (`owner_kind='row'`) created on first edit.
+ * Row page (§8.6): opens at the side by default (up and down walk the view that opened it) or as a full page. Its keys
+ * stand in the bar that is there already; then the name, the properties and the row's notes, a document
+ * (`owner_kind='row'`) created on first edit.
  */
 import { AnimatePresence, m } from 'motion/react';
-import { ChevronDown, ChevronUp, Database } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Copy, Database, Eye, EyeOff, Link as LinkIcon, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { api, hasCode, listen } from '@/backend';
 import type { CellValue, DbRowGetResult, Id } from '@/backend/types';
 import { navigate, useRoute } from '@/app/router';
@@ -17,12 +19,15 @@ import { useWorkspace } from '@/stores/workspace';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { IconButton } from '@/ui/IconButton';
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui/Menu';
 import { Skeleton } from '@/ui/Skeleton';
 import { Editor } from '@/features/editor/Editor';
+import { BarSlot } from '@/features/shell/barSlot';
 import '@/styles/editor.css';
-import { plainText, rt } from './engine/values';
+import { plainText, rowTitle, rt } from './engine/values';
+import { copyRowLink } from './rowLink';
 import { RowProperties } from './properties/RowProperties';
-import { peekNeighbours, useSchema } from './store';
+import { peekNeighbours, useSchema, useSchemas } from './store';
 import './databases.css';
 import { PageGlyph } from '@/ui/icons/Icon';
 import { stopTypeAhead, takeTypeAhead, typingAhead } from './typeAhead';
@@ -34,6 +39,7 @@ export interface RowPageProps {
 export default function RowPage({ rowId }: RowPageProps) {
   const [data, setData] = useState<DbRowGetResult | null>(null);
   const [missing, setMissing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const route = useRoute();
   const peek = useUi((s) => s.peek);
   const inPeek = !!peek && peek.t === 'row' && peek.id === rowId && !(route.t === 'row' && route.id === rowId);
@@ -97,6 +103,38 @@ export default function RowPage({ rowId }: RowPageProps) {
     if (!id) return;
     if (inPeek) useUi.getState().openPeek({ t: 'row', id });
     else navigate({ t: 'row', id }, { replace: true });
+  };
+
+  const openRow = (id: Id) => (inPeek ? useUi.getState().openPeek({ t: 'row', id }) : navigate({ t: 'row', id }));
+  const duplicate = async () => {
+    let copy: Id | null = null;
+    try {
+      await undoable(
+        {
+          label: 'Duplicate row',
+          do: async () => {
+            if (copy) await api.db.rowsRestore({ ids: [copy] });
+            else copy = (await api.db.rowsDuplicate({ ids: [rowId] }))[0]?.id ?? null;
+          },
+          undo: () => (copy ? api.db.rowsDelete({ ids: [copy] }) : undefined),
+        },
+        { toast: 'Row duplicated' },
+      );
+      if (copy) openRow(copy);
+    } catch (e) {
+      notify.fromError(e, "Couldn’t duplicate");
+    }
+  };
+  const remove = async () => {
+    if (!data) return;
+    const { databaseId } = data;
+    try {
+      await undoable({ label: 'Delete row', do: () => api.db.rowsDelete({ ids: [rowId] }), undo: () => api.db.rowsRestore({ ids: [rowId] }) }, { toast: 'Row deleted' });
+      if (inPeek) useUi.getState().closePeek();
+      else navigate({ t: 'db', id: databaseId }, { replace: true });
+    } catch (e) {
+      notify.fromError(e, "Couldn’t delete");
+    }
   };
 
   useEffect(() => {
@@ -171,28 +209,89 @@ export default function RowPage({ rowId }: RowPageProps) {
   if (missing) {
     return (
       <div className="flex h-full min-h-[360px] items-center justify-center p-8">
-        <EmptyState icon={Database} title="This row doesn’t exist" body="It may have been deleted. Rows deleted from a database can be restored with Undo." actions={<Button variant="secondary" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'home' }))}>Open Home</Button>} />
+        <EmptyState icon={Database} title="This row doesn’t exist" body="It was deleted for good." actions={<Button variant="secondary" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'home' }))}>Open Home</Button>} />
       </div>
     );
   }
 
+  if (data?.deletedAt) {
+    const name = rowTitle(data.row, schema?.database.primaryPropId ?? '');
+    const bringBack = () => void api.db.rowsRestore({ ids: [rowId] }).then(load).catch((e: unknown) => notify.fromError(e, "Couldn’t restore the row"));
+    return (
+      <div className="flex h-full min-h-[360px] items-center justify-center p-8">
+        <EmptyState icon={Trash2} title={name ? `“${name}” is in Trash` : 'This row is in Trash'} body="It comes back where it was, with its notes and links." actions={<Button variant="secondary" onClick={bringBack}>Restore</Button>} />
+      </div>
+    );
+  }
+
+  const toggleHideEmpty = async () => {
+    if (!schema) return;
+    try {
+      useSchemas.getState().set(await api.db.update({ id: schema.database.id, patch: { hideEmptyProps: !schema.database.hideEmptyProps } }));
+    } catch (e) {
+      notify.fromError(e, 'Couldn’t update');
+    }
+  };
+  const isTask = !!schema?.properties.some((p) => p.role === 'task.status');
   const primary = schema?.database.primaryPropId;
   const titleCell = row && primary ? row.values[primary] : undefined;
   const title = titleCell?.t === 'text' ? plainText(titleCell.v) : '';
 
+  const keys = (
+    <>
+      <IconButton size="sm" icon={ChevronUp} label="Previous row" shortcut={inPeek ? 'k' : undefined} disabled={!nb.prev} onClick={() => go(nb.prev)} />
+      <IconButton size="sm" icon={ChevronDown} label="Next row" shortcut={inPeek ? 'j' : undefined} disabled={!nb.next} onClick={() => go(nb.next)} />
+    </>
+  );
+  const menu = data ? (
+    <Menu>
+      <MenuTrigger asChild>
+        <IconButton size="sm" icon={MoreHorizontal} label="Row options" />
+      </MenuTrigger>
+      <MenuContent align="end" width={230}>
+        <MenuItem icon={Plus} onSelect={() => setTimeout(() => setAdding(true), 0)}>
+          Add a property
+        </MenuItem>
+        {isTask ? null : (
+          <MenuItem icon={schema?.database.hideEmptyProps ? Eye : EyeOff} onSelect={() => void toggleHideEmpty()}>
+            {schema?.database.hideEmptyProps ? 'Show empty properties' : 'Hide empty properties'}
+          </MenuItem>
+        )}
+        <MenuSeparator />
+        <MenuItem icon={LinkIcon} onSelect={() => void copyRowLink(rowId)}>
+          Copy link
+        </MenuItem>
+        <MenuItem icon={Copy} onSelect={() => void duplicate()}>
+          Duplicate
+        </MenuItem>
+        <MenuItem icon={Trash2} destructive onSelect={() => void remove()}>
+          Delete
+        </MenuItem>
+      </MenuContent>
+    </Menu>
+  ) : null;
+  const bar = inPeek ? (
+    <>
+      {keys}
+      {data ? (
+        <button type="button" className="edb-rowpage-db" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'db', id: data.databaseId }))}>
+          {dbMeta?.icon ? <PageGlyph icon={dbMeta.icon} context="row" fallback="none" /> : <Database size={16} aria-hidden />}
+          <span className="truncate">{dbMeta?.title || schema?.database.title || 'Database'}</span>
+        </button>
+      ) : null}
+      <span className="flex-1" />
+      {menu}
+    </>
+  ) : (
+    <>
+      {keys}
+      {menu}
+    </>
+  );
+
   return (
     <div className={cn('edb-rowpage', inPeek && 'is-peek')}>
-      <div className="edb-rowpage-bar">
-        <IconButton size="sm" icon={ChevronUp} label="Previous row" shortcut="k" disabled={!nb.prev} onClick={() => go(nb.prev)} />
-        <IconButton size="sm" icon={ChevronDown} label="Next row" shortcut="j" disabled={!nb.next} onClick={() => go(nb.next)} />
-        {data ? (
-          <button type="button" className="edb-rowpage-db" onClick={() => (useUi.getState().closePeek(), navigate({ t: 'db', id: data.databaseId }))}>
-            {dbMeta?.icon ? <PageGlyph icon={dbMeta.icon} context="row" fallback="none" /> : <Database size={16} strokeWidth={1.25} absoluteStrokeWidth aria-hidden />}
-            <span className="truncate">{dbMeta?.title || schema?.database.title || 'Database'}</span>
-          </button>
-        ) : null}
-        <span className="flex-1" />
-      </div>
+      <RowBar inPeek={inPeek}>{bar}</RowBar>
       <AnimatePresence mode="wait" initial={false}>
         {!data || !schema || !row ? (
           <m.div key="sk" className="edb-rowpage-inner" initial={false} exit={{ opacity: 0, transition: { duration: 0 } }}>
@@ -217,16 +316,32 @@ export default function RowPage({ rowId }: RowPageProps) {
               ) : null}
               <TitleArea key={rowId} ref={titleRef} value={title} onSave={(t) => primary && t !== title && void update({ [primary]: { t: 'text', v: rt(t) } }, 'Rename row')} />
             </div>
-            <RowProperties schema={schema} row={row} values={row.values} onChange={(pid, v) => void update({ [pid]: v })} />
+            <RowProperties schema={schema} row={row} values={row.values} onChange={(pid, v) => void update({ [pid]: v })} adding={adding} onAdding={setAdding} />
             <div className="edb-rowpage-divider" />
             {wsId ? (
               <div className="edb-rowpage-doc">
-                <Editor key={rowId} ownerId={rowId} ownerKind="row" workspaceId={wsId} parentPageId={null} doc={data.doc} docRev={data.docRev} pooled={false} placeholder="Write something, or press / for commands…" />
+                <Editor key={rowId} ownerId={rowId} ownerKind="row" workspaceId={wsId} parentPageId={null} doc={data.doc} docRev={data.docRev} pooled={false} placeholder="Write notes, or press / to insert something" />
               </div>
             ) : null}
           </m.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+/**
+ * The row's keys belong in the bar that is already there: the side panel's own (`data-peek-slot`, SidePeek.tsx), or the
+ * right end of the top bar. Without either they get a bar of their own.
+ */
+function RowBar({ inPeek, children }: { inPeek: boolean; children: ReactNode }) {
+  const top = useContext(BarSlot);
+  const at = useRef<HTMLDivElement>(null);
+  const [slot, setSlot] = useState<HTMLElement | null | undefined>(undefined);
+  useLayoutEffect(() => setSlot(inPeek ? (at.current?.closest('.emp-peek')?.querySelector<HTMLElement>('[data-peek-slot]') ?? null) : top), [inPeek, top]);
+  return (
+    <div ref={at} className={slot === null ? 'edb-rowpage-bar' : undefined}>
+      {slot === undefined ? null : slot ? createPortal(children, slot) : children}
     </div>
   );
 }

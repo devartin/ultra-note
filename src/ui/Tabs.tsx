@@ -2,7 +2,6 @@ import * as RT from "@radix-ui/react-tabs";
 import { type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { renderIcon, type IconComponent } from "./Button";
-import { TabSlider } from "./TabSlider";
 
 export interface TabItem<V extends string = string> {
   value: V;
@@ -20,17 +19,19 @@ export interface TabsProps<V extends string = string> {
   children?: ReactNode;
   className?: string;
   listClassName?: string;
+  /** @deprecated the row draws no line any more; accepted and ignored. */
+  plain?: boolean;
   /** Extra controls at the end of the tab row. */
   trailing?: ReactNode;
   "aria-label"?: string;
 }
 
 /**
- * Tabs (docs/DESIGN.md §5.4; 1.0 brief §4): a hairline baseline with a 2px ink underline that slides to the active tab
- * in 140ms (TabSlider, register tabUnderline, transform only). The panel itself switches at once (register tabSwitch,
- * C0): no panel slide. Counts are tertiary text, never pills.
+ * Tabs (LOOK.md §6): a 32px groove with the current tab as the one raised key in it. The key and the panel switch at
+ * once (register tabSwitch, C0): nothing slides, nothing is measured. Counts are quiet text, never pills.
  */
-export function Tabs<V extends string = string>({ value, onValueChange, items, children, className, listClassName, trailing, ...aria }: TabsProps<V>) {
+export function Tabs<V extends string = string>({ value, onValueChange, items, children, className, listClassName, plain: _plain, trailing, ...aria }: TabsProps<V>) {
+  void _plain;
   const change = (v: string) => {
     if (v === value) return;
     onValueChange(v as V);
@@ -51,13 +52,13 @@ export function Tabs<V extends string = string>({ value, onValueChange, items, c
   return (
     <RT.Root value={value} onValueChange={change} className={className}>
       <div className={cn("emp-tabs-list", listClassName)}>
-        <RT.List className="relative flex items-stretch min-w-0 overflow-x-auto [scrollbar-width:none]" aria-label={aria["aria-label"]}>
+        <RT.List className="emp-tabs-groove overflow-x-auto [scrollbar-width:none]" aria-label={aria["aria-label"]}>
           {items.map((t) => (
             <RT.Trigger
               key={t.value}
               value={t.value}
               disabled={t.disabled}
-              className="emp-tab isolate"
+              className="emp-tab"
               data-tab-value={t.value}
               onMouseDown={(e) => onTriggerMouseDown(e, t.value, t.disabled)}
             >
@@ -66,7 +67,6 @@ export function Tabs<V extends string = string>({ value, onValueChange, items, c
               {t.count !== undefined ? <span className="emp-tab-count tabular">{Math.round(t.count)}</span> : null}
             </RT.Trigger>
           ))}
-          <TabSlider active={value} />
         </RT.List>
         {trailing ? <div className="ml-auto flex items-center gap-1 pl-2">{trailing}</div> : null}
       </div>

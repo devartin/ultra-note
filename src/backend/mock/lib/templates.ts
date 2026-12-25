@@ -1,5 +1,7 @@
 /** Built-in page templates (template_list / template_apply) and the daily-note template. */
-import type { Icon, PageKind, TipTapDoc } from '../../types';
+import type { Icon, PageKind, TipTapDoc, TipTapNode } from '../../types';
+import type { MockCtx } from '../ctx';
+import { vaultSettings } from './settings';
 import shared from '../../../../crates/emp-store/src/doc/builtin_templates.json';
 import { b, makeDoc, regenerateIds } from './doc';
 
@@ -40,6 +42,53 @@ interface SharedTemplate {
 
 export function findBuiltin(id: string): BuiltinTemplate | undefined {
   return BUILTIN_TEMPLATES.find((tpl) => tpl.id === id);
+}
+
+const isoOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const TOKEN = /(?<![\p{L}\p{N}_@])@(today|tomorrow|yesterday|time)(?![\p{L}\p{N}_@])/u;
+
+/** `@today`, `@tomorrow`, `@yesterday` and `@time` typed in a template become the date or the time (Rust `fill_dates`). */
+export function fillDates(doc: TipTapDoc, day: string, time: string): TipTapDoc {
+  const [y, m, d] = day.split('-').map(Number);
+  const start = (by: number) => isoOf(new Date(y, m - 1, d + by));
+  const fill = (n: TipTapNode): TipTapNode[] => {
+    if (n.type !== 'text' || n.marks?.some((x) => x.type === 'code') || !TOKEN.test(n.text ?? '')) return [n];
+    const out: TipTapNode[] = [];
+    let text = '';
+    const flush = () => {
+      if (text) out.push({ ...n, text });
+      text = '';
+    };
+    let rest = n.text ?? '';
+    for (let hit = TOKEN.exec(rest); hit; hit = TOKEN.exec(rest)) {
+      text += rest.slice(0, hit.index);
+      if (hit[1] === 'time') text += time;
+      else {
+        flush();
+        out.push({ type: 'mention', attrs: { kind: 'date', date: { start: start(hit[1] === 'today' ? 0 : hit[1] === 'tomorrow' ? 1 : -1), time: false } } });
+      }
+      rest = rest.slice(hit.index + hit[0].length);
+    }
+    text += rest;
+    flush();
+    return out;
+  };
+  const walk = (n: TipTapNode): TipTapNode => (n.type === 'codeBlock' || !n.content ? n : { ...n, content: n.content.flatMap(fill).map(walk) });
+  return { ...doc, content: doc.content.map(walk) };
+}
+
+/** The time now as the person writes one ("3:40 PM", "15:40"; Rust `clock_text`). */
+export function clockText(ctx: MockCtx): string {
+  return new Date(ctx.clock.now()).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hourCycle: vaultSettings(ctx).clock === 24 ? 'h23' : 'h12' }).replace(/\s/g, ' ');
+}
+
+/** A template's title and its text with new block ids and its dates filled in for `day` (Rust `template_doc`); null when it is gone. */
+export function templateDoc(ctx: MockCtx, id: string, day: string): { title: string; doc: TipTapDoc } | null {
+  const builtin = findBuiltin(id);
+  if (builtin) return { title: builtin.title, doc: fillDates(builtin.doc(), day, clockText(ctx)) };
+  const page = ctx.pages.get(id);
+  const own = page && !page.deletedAt && page.flags.template ? ctx.docs.get(id) : undefined;
+  return own ? { title: page!.title, doc: fillDates(regenerateIds(own.doc, () => ctx.blockId()), day, clockText(ctx)) } : null;
 }
 
 export function dailyNoteDoc(): TipTapDoc {

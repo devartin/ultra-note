@@ -32,6 +32,8 @@ export interface MockOptions {
   fail: FailRule[];
   /** `vault_status.lockTriggers` as Rust would report it on this computer (r3-sh-mocklock). */
   lockTriggers: LockTriggers;
+  /** `?openerror=INTEGRITY` (or SCHEMA_TOO_NEW, KEY_UNAVAILABLE…): the workspace is there but does not open. */
+  openError?: string | null;
 }
 
 export const DEMO_PASSWORD = 'demo';
@@ -93,6 +95,7 @@ export function parseMockOptions(search: string | URLSearchParams): MockOptions 
     persist: p.get('persist') === '1',
     fail: parseFail(p.get('fail')),
     lockTriggers: parseLockTriggers(p.get('locktriggers')),
+    openError: p.get('openerror'),
   };
 }
 

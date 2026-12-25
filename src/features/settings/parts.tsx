@@ -1,37 +1,54 @@
 /**
- * Building blocks for settings sections (1.0 brief §2.4): a section header, groups of rows, the row layout (label and
- * description on the left, control on the right) and the one "More options" disclosure each section ends with. Rows
- * carry `data-setting` so search and deep links can scroll to them and flash them.
+ * Building blocks for settings sections (1.0 brief §2.4; calm plan, part C): a heading, groups of rows (name on the left,
+ * control on the right, a line of help only where it shows the current effect or prevents a mistake), one status at the
+ * top where a section answers a question, and the one "More options" each section ends with, whose rows are folds: a name,
+ * the current choice in words, and the settings themselves once it is opened. Rows carry `data-setting` so search and deep
+ * links can scroll to them and flash them.
  *
- * More options: the caret turns in 120ms and the body opens in 160ms (grid rows + opacity, the same recipe as the
- * sidebar sections, register `disclosureCaret` / `sectionExpand`); reduced motion makes both instant. Its open state
- * lives in `useSettingsUi`, so search and deep links can open it before they scroll.
+ * More options and folds open in 160ms (grid rows + opacity) with a caret that turns in 120ms (register `sectionExpand`,
+ * `disclosureCaret`); reduced motion makes both instant. What is open lives in `useSettingsUi`, so search and deep links can
+ * open both levels before they scroll; everything is closed again with the dialog.
  */
-import { ChevronRight } from "lucide-react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import type { LucideIcon } from "lucide-react";
+import { useId, type ReactNode } from "react";
 import { create } from "zustand";
 import { cn } from "@/lib/cn";
-import type { SectionId } from "./meta";
+import { Caret, Collapse } from "@/ui/Disclosure";
+import type { FoldId, SectionId } from "./meta";
 
 interface SettingsUi {
   more: Partial<Record<SectionId, boolean>>;
+  folds: Partial<Record<FoldId, boolean>>;
   setMore(section: SectionId, open: boolean): void;
+  setFold(fold: FoldId, open: boolean): void;
 }
 
 export const useSettingsUi = create<SettingsUi>()((set) => ({
   more: {},
+  folds: {},
   setMore: (section, open) => set((s) => ({ more: { ...s.more, [section]: open } })),
+  setFold: (fold, open) => set((s) => ({ folds: { ...s.folds, [fold]: open } })),
 }));
 
-export function SectionHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
+export function SectionHeader({ title }: { title: ReactNode }) {
   return (
     <header className="st-header">
-      <div className="min-w-0 flex-1">
-        <h2 className="st-title">{title}</h2>
-        {description ? <p className="st-desc">{description}</p> : null}
-      </div>
-      {actions ? <div className="flex flex-none items-center gap-2">{actions}</div> : null}
+      <h2 className="st-title">{title}</h2>
     </header>
+  );
+}
+
+/** The section's answer in words, with at most one thing to do about it ("Backed up today at 9:02 AM", Back up now). */
+export function Status({ id, icon: Icon, title, description, good, children }: { id?: string; icon: LucideIcon; title: ReactNode; description?: ReactNode; good?: boolean; children?: ReactNode }) {
+  return (
+    <div className="st-status" data-setting={id} data-good={good ? "" : undefined}>
+      <Icon className="st-status-icon" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div className="st-status-title">{title}</div>
+        {description ? <div className="st-status-desc">{description}</div> : null}
+      </div>
+      {children}
+    </div>
   );
 }
 
@@ -92,25 +109,43 @@ export function Hint({ children, className }: { children: ReactNode; className?:
   return <p className={cn("st-hint", className)}>{children}</p>;
 }
 
-/** The one "More options" disclosure at the bottom of a section. Closed by default; search and deep links open it. */
-export function MoreOptions({ section, children, label = "More options" }: { section: SectionId; children: ReactNode; label?: string }) {
+/** The one "More options" at the foot of a section; `hint` says what is inside. Closed by default. */
+export function MoreOptions({ section, hint, children }: { section: SectionId; hint: string; children: ReactNode }) {
   const open = useSettingsUi((s) => !!s.more[section]);
   const setMore = useSettingsUi((s) => s.setMore);
   const id = useId();
-  // Mounted on first open (its panels load data), then kept so closing can animate.
-  const [mounted, setMounted] = useState(open);
-  useEffect(() => {
-    if (open) setMounted(true);
-  }, [open]);
   return (
     <div className="st-more" data-open={open ? "" : undefined}>
       <button type="button" className="st-more-toggle" aria-expanded={open} aria-controls={id} onClick={() => setMore(section, !open)}>
-        <ChevronRight size={14} strokeWidth={2} className="st-more-caret" aria-hidden />
-        {label}
+        <Caret open={open} />
+        <span>More options</span>
+        <span className="st-more-hint">{hint}</span>
       </button>
-      <div className="st-more-body" id={id} data-closed={open ? undefined : ""} inert={!open}>
-        <div className="st-more-inner">{open || mounted ? children : null}</div>
-      </div>
+      <Collapse open={open} id={id}>
+        <div className="st-more-inner">{children}</div>
+      </Collapse>
     </div>
+  );
+}
+
+/**
+ * One line that opens in place. `summary` is the current choice in words ("Spell check on"), never a tally and never
+ * something that has to be loaded to be said. What is inside mounts when it is opened, so its reads happen then.
+ */
+export function Fold({ id, title, summary, anchor, children }: { id: FoldId; title: string; summary?: ReactNode; anchor?: string; children: ReactNode }) {
+  const open = useSettingsUi((s) => !!s.folds[id]);
+  const setFold = useSettingsUi((s) => s.setFold);
+  const body = useId();
+  return (
+    <section className="st-fold" data-setting={anchor} aria-label={title}>
+      <button type="button" className="st-fold-toggle" aria-expanded={open} aria-controls={body} onClick={() => setFold(id, !open)}>
+        <Caret open={open} />
+        <span className="st-fold-title">{title}</span>
+        {summary ? <span className="st-fold-sum">{summary}</span> : null}
+      </button>
+      <Collapse open={open} id={body}>
+        <div className="st-fold-body">{children}</div>
+      </Collapse>
+    </section>
   );
 }

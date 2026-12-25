@@ -22,6 +22,20 @@ export interface GroupMenuProps {
 export function GroupMenu({ schema, layout, groupBy, groups, hidden, onChange, onHidden }: GroupMenuProps) {
   const candidates = schema.properties.filter((p) => (layout === 'board' ? isBoardGroupable(p) : isGroupable(p)));
   const prop = groupBy ? schema.properties.find((p) => p.id === groupBy.prop) : undefined;
+  if (!groupBy && candidates.length) {
+    return (
+      <div className="edb-pick-list">
+        {candidates.map((p) => (
+          <button key={p.id} type="button" className="emp-menu-item w-full" data-line="" onClick={() => onChange({ prop: p.id })}>
+            <span className="emp-menu-icon">
+              <TypeIcon type={p.type} size={16} />
+            </span>
+            <span className="emp-menu-label text-left">{p.name}</span>
+          </button>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="edb-group">
       <div className="edb-cfg-row">
@@ -49,7 +63,7 @@ export function GroupMenu({ schema, layout, groupBy, groups, hidden, onChange, o
         <div className="edb-cfg-row">
           <span className="edb-cfg-label">Show</span>
           <div className="edb-cfg-control">
-            <Segmented size="sm" value={groupBy?.byStatusGroup ? 'group' : 'option'} onValueChange={(v) => onChange({ ...groupBy!, byStatusGroup: v === 'group' })} options={[{ value: 'option', label: 'Options' }, { value: 'group', label: 'Groups' }]} aria-label="Group status by" />
+            <Segmented size="sm" value={groupBy?.byStatusGroup ? 'group' : 'option'} onValueChange={(v) => onChange({ ...groupBy!, byStatusGroup: v === 'group' })} options={[{ value: 'option', label: 'Every status' }, { value: 'group', label: 'To do, doing, done' }]} aria-label="Group status by" />
           </div>
         </div>
       ) : null}
@@ -76,10 +90,10 @@ export function GroupMenu({ schema, layout, groupBy, groups, hidden, onChange, o
       ) : null}
       {groupBy && layout !== 'board' ? (
         <Button size="sm" variant="ghost" icon={X} onClick={() => onChange(undefined)}>
-          Remove grouping
+          Stop grouping
         </Button>
       ) : null}
-      {!candidates.length ? <div className="edb-hint">{layout === 'board' ? 'Boards group by select, status or checkbox. Add one of those properties first.' : 'No groupable properties yet.'}</div> : null}
+      {!candidates.length ? <div className="edb-hint">{layout === 'board' ? 'A board’s columns come from a status, a select or a checkbox. Add one of those first.' : 'There is nothing to group by yet. Add a status or a select first.'}</div> : null}
     </div>
   );
 }

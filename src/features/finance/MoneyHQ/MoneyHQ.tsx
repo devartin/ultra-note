@@ -1,40 +1,46 @@
 /**
  * Money HQ (§16.2; PROGRAMME-v3 K4): the personal-finance hub. Five tabs — Overview · Transactions · Budget ·
- * Accounts (net worth inside) · Plan (Recurring, Debt, Forecast, Goals). It always lands on Overview; the old tab
+ * Accounts (net worth inside) · Plan (Bills, Goals, Forecast, Debt). It always lands on Overview; the old tab
  * routes still work: `recurring`, `debt`, `forecast` and `goals` open Plan at that section, `networth` redirects to
- * Accounts. The import wizard (the one finance import entry, see ImportWizard/request.ts) and the rules editor open
- * as sheets from the header.
+ * Accounts with its history open. The band holds what the open tab needs (at most the month, Import and the one accent
+ * key); everything else is in the More menu and in the palette (../commands.ts), which reach the tabs through
+ * `moneyRequest`. The import wizard and the rules editor open as sheets.
  */
 import { AppMenuFor } from "@/features/lifeapps/AppMenuFor";
 import { appName } from "@/features/lifeapps/identity";
-import { ChevronLeft, ChevronRight, FileUp, ListFilter, Wallet } from "lucide-react";
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { FileUp, ListFilter, Plus, Scale, Wallet } from "lucide-react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ROUTE_READY_EVENT } from "@/app/routeReady";
 import { cancelIdle, requestIdle } from "@/lib/idle";
 import { api } from "@/backend";
-import type { FinanceOverview, Id } from "@/backend/types";
+import type { FinanceOverview, FinanceTxnFilter, Id } from "@/backend/types";
 import { navigate } from "@/app/router";
+import { useWorkspace } from "@/stores/workspace";
 import { Button } from "@/ui/Button";
-import { Tooltip } from "@/ui/Tooltip";
-import { IconButton } from "@/ui/IconButton";
+import { MadeMenu } from "@/ui/lists/MadeMenu";
+import { useScreenKeys } from "@/ui/lists/useScreenKeys";
+import { MenuItem, MenuSub, MenuSubContent, MenuSubTrigger } from "@/ui/Menu";
+import { Skeleton } from "@/ui/Skeleton";
 import type { TabItem } from "@/ui/Tabs";
-import { addMonths, monthLabel, todayIso } from "../shared/format";
+import { addMonths, todayIso } from "../shared/format";
 import { readKey, useAsync, useDbChanged } from "../shared/hooks";
 import { noteAppCurrency } from "../shared/currency";
 import { MoneyFieldCurrency } from "@/ui/MoneyField";
 import { Disclaimer, HubPage, Quiet } from "../shared/ui";
 import { useFinanceImportRequest, type FinanceImportFile } from "../ImportWizard/request";
-import { LedgerContext, useLedger } from "./ledger";
+import { readyLazy } from "../shared/readyLazy";
+import { LedgerContext, useLedger, type Txn } from "./ledger";
 import { Overview, primeOverview } from "./Overview";
+import { moneyRequest, type MoneyAction } from "./request";
+import { MonthSwitch } from "./widgets";
+import "./money.css";
 
-const loadTransactions = () => import("./Transactions");
-const loadBudget = () => import("./Budget");
-const loadAccounts = () => import("./Accounts");
-const loadPlan = () => import("./Plan");
-const Transactions = lazy(loadTransactions);
-const Budget = lazy(loadBudget);
-const Accounts = lazy(loadAccounts);
-const Plan = lazy(loadPlan);
+const TabPending = () => <Skeleton height={420} radius={10} />;
+const Transactions = readyLazy(() => import("./Transactions"), <TabPending />);
+const Budget = readyLazy(() => import("./Budget"), <TabPending />);
+const Accounts = readyLazy(() => import("./Accounts"), <TabPending />);
+const Plan = readyLazy(() => import("./Plan"), <TabPending />);
+const AddDialog = lazy(() => import("./TxnDialogs").then((m) => ({ default: m.AddDialog })));
 const ImportWizard = lazy(() => import("../ImportWizard/ImportWizard"));
 const RulesEditor = lazy(() => import("../Rules/RulesEditor"));
 
@@ -49,7 +55,7 @@ export type PlanSection = "recurring" | "debt" | "forecast" | "goals";
 export type MoneyDest = MoneyTab | PlanSection | "networth";
 
 const TABS: MoneyTab[] = ["overview", "transactions", "budget", "accounts", "plan"];
-export const PLAN_SECTIONS: PlanSection[] = ["recurring", "debt", "forecast", "goals"];
+export const PLAN_SECTIONS: PlanSection[] = ["recurring", "goals", "forecast", "debt"];
 
 /** Where a route's `tab` lands: old tabs map to their new homes. Unknown tabs land on Overview. */
 export function resolveMoneyTab(tab: string | undefined): { tab: MoneyTab; section: PlanSection; redirect?: MoneyTab } {
@@ -59,21 +65,41 @@ export function resolveMoneyTab(tab: string | undefined): { tab: MoneyTab; secti
   return { tab: TABS.includes(tab as MoneyTab) ? (tab as MoneyTab) : "overview", section: "recurring" };
 }
 
+/** What a link into the Transactions tab asks it to show, once. */
+export interface TxnTarget {
+  filter?: FinanceTxnFilter;
+  /** Only this category (its split parts too). */
+  categoryId?: Id;
+  /** Only this month (`YYYY-MM`). */
+  month?: string;
+  accountId?: Id;
+  /** Open this transaction for editing. */
+  edit?: Txn;
+}
+
 interface MoneyCtx {
   instanceId: Id;
+  /** The month Overview and Budget show: up to this one, and on Budget the next one too, so it can be planned. */
   month: string;
   setMonth: (m: string) => void;
   overview: FinanceOverview | undefined;
   overviewLoading: boolean;
   reloadOverview: () => void;
-  go: (tab: MoneyDest, opts?: { filter?: string }) => void;
+  go: (tab: MoneyDest, txns?: TxnTarget) => void;
   openImport: () => void;
   openRules: () => void;
-  /** One-shot filter handed to the Transactions tab (e.g. 'uncategorized', 'review'). */
-  txnFilter: string | null;
-  clearTxnFilter: () => void;
+  /** Opens "Add a transaction" (N on every tab). */
+  addTxn: () => void;
+  /** What the band, the More menu or the palette asked the open tab to do; see {@link useMoneyAction}. */
+  action: MoneyAction | null;
+  ask: (a: MoneyAction | null) => void;
+  /** Handed to the Transactions tab once. */
+  txnTarget: TxnTarget | null;
+  clearTxnTarget: () => void;
   /** The Plan tab's open section. */
   planSection: PlanSection;
+  /** Remembers it, so the Plan tab opens there next time. */
+  keepPlanSection: (s: PlanSection) => void;
 }
 
 const Ctx = createContext<MoneyCtx | null>(null);
@@ -83,16 +109,32 @@ export function useMoney(): MoneyCtx {
   return c;
 }
 
+/** Runs `take` for what the open tab is asked to do. It returns true for what it took. */
+export function useMoneyAction(take: (a: MoneyAction) => boolean): void {
+  const { action, ask } = useMoney();
+  const latest = useRef(take);
+  latest.current = take;
+  useEffect(() => {
+    if (action && latest.current(action)) ask(null);
+  }, [action, ask]);
+}
+
 export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   const resolved = resolveMoneyTab(tab);
   const current = resolved.tab;
-  const [month, setMonth] = useState(() => todayIso().slice(0, 7));
+  const thisMonth = todayIso().slice(0, 7);
+  const lastMonth = current === "budget" ? addMonths(thisMonth, 1) : thisMonth;
+  const [chosen, setMonth] = useState(thisMonth);
+  // Next month exists on Budget only: anywhere else there is nothing in it yet.
+  const month = chosen > lastMonth ? thisMonth : chosen;
   // The first frame's reads go out while the hub renders, not from the cards' effects after the skeleton frame has
   // painted (3d M1); the hooks below and the Overview's cards join them.
   useState(() => primeOverview(instanceId, month, current === "overview"));
   const [importOpen, setImportOpen] = useState<{ file?: FinanceImportFile } | null>(null);
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [txnFilter, setTxnFilter] = useState<string | null>(null);
+  const [rulesOpen, setRulesOpen] = useState<false | "rules" | "shops">(false);
+  const [adding, setAdding] = useState(false);
+  const [action, setAction] = useState<MoneyAction | null>(() => (tab === "networth" ? { do: "networth" } : null));
+  const [txnTarget, setTxnTarget] = useState<TxnTarget | null>(null);
   const ledger = useLedger(instanceId);
   const overview = useAsync(() => api.finance.overview({ instanceId, month }), [instanceId, month], { cacheKey: readKey("finance_overview", { instanceId, month }) });
   useDbChanged(ledger.dbIds, overview.reload, 260);
@@ -102,8 +144,10 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
 
   // Old routes: the Net worth tab now lives in Accounts.
   useEffect(() => {
-    if (resolved.redirect) navigate({ t: "app", instanceId, tab: resolved.redirect }, { replace: true });
-  }, [resolved.redirect, instanceId]);
+    if (!resolved.redirect) return;
+    if (tab === "networth") setAction({ do: "networth" });
+    navigate({ t: "app", instanceId, tab: resolved.redirect }, { replace: true });
+  }, [resolved.redirect, tab, instanceId]);
   // Tab panels are code-split; fetch them once the first screen has settled (at idle), so switching tabs never shows
   // a placeholder and their download and compile never compete with the first frame (3d M1).
   useEffect(() => {
@@ -113,7 +157,7 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
       if (done) return;
       done = true;
       window.removeEventListener(ROUTE_READY_EVENT, onReady);
-      idle = requestIdle(() => void Promise.all([loadTransactions(), loadBudget(), loadAccounts(), loadPlan()]).catch(() => undefined), { timeout: 1500 });
+      idle = requestIdle(() => void Promise.all([Transactions, Budget, Accounts, Plan].map((t) => t.load())).catch(() => undefined), { timeout: 1500 });
     };
     const onReady = () => load();
     window.addEventListener(ROUTE_READY_EVENT, onReady);
@@ -132,10 +176,12 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
     if (req) setImportOpen({ file: req.file });
   }, [pendingImport, instanceId]);
 
+  const lastSection = useRef<PlanSection>("recurring");
+  const keepPlanSection = useCallback((x: PlanSection) => void (lastSection.current = x), []);
   const go = useCallback(
-    (t: MoneyDest, opts?: { filter?: string }) => {
-      if (opts?.filter) setTxnFilter(opts.filter);
-      const dest = t === "networth" ? "accounts" : t;
+    (t: MoneyDest, txns?: TxnTarget) => {
+      if (txns) setTxnTarget(txns);
+      const dest = t === "networth" ? "accounts" : t === "plan" ? lastSection.current : t;
       navigate({ t: "app", instanceId, tab: dest === "overview" ? undefined : dest });
     },
     [instanceId],
@@ -150,13 +196,27 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
       reloadOverview: overview.reload,
       go,
       openImport: () => setImportOpen({}),
-      openRules: () => setRulesOpen(true),
-      txnFilter,
-      clearTxnFilter: () => setTxnFilter(null),
+      openRules: () => setRulesOpen("rules"),
+      addTxn: () => setAdding(true),
+      action,
+      ask: setAction,
+      txnTarget,
+      clearTxnTarget: () => setTxnTarget(null),
       planSection: resolved.section,
+      keepPlanSection,
     }),
-    [instanceId, month, overview.data, overview.loading, overview.reload, go, txnFilter, resolved.section],
+    [instanceId, month, overview.data, overview.loading, overview.reload, go, action, txnTarget, resolved.section, keepPlanSection],
   );
+  // The palette's Money commands and the More menu (request.ts): the sheets open here, the rest is for the tab.
+  moneyRequest.useRequest(instanceId, (a) => {
+    if (a.do === "addTxn") setAdding(true);
+    else if (a.do === "rules" || a.do === "knownShops") setRulesOpen(a.do === "rules" ? "rules" : "shops");
+    else if (a.do === "receipts") setTxnTarget({ filter: "receipt" });
+    else if (a.do === "review" || a.do === "uncategorized") setTxnTarget({ filter: a.do });
+    else setAction(a);
+  });
+  useScreenKeys({ n: () => setAdding(true) });
+  const root = useWorkspace((st) => st.lifeapps.find((i) => i.id === instanceId)?.rootPageId);
 
   // `review.count` when the Reviewed property exists, else `uncat.count` (definitions.ts). Unknown until loaded.
   const loaded = !ledger.loading;
@@ -165,23 +225,91 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
   const tabCount = toReview ?? uncategorized ?? 0;
   const tabs: TabItem<MoneyTab>[] = [
     { value: "overview", label: "Overview" },
-    { value: "transactions", label: "Transactions", count: loaded && tabCount ? tabCount : undefined },
+    {
+      value: "transactions",
+      label: (
+        <>
+          Transactions
+          {loaded && tabCount ? <span className="sr-only">, {tabCount} to review</span> : null}
+        </>
+      ),
+      count: loaded && tabCount ? tabCount : undefined,
+    },
     { value: "budget", label: "Budget" },
     { value: "accounts", label: "Accounts" },
     { value: "plan", label: "Plan" },
   ];
-  const isThisMonth = month === todayIso().slice(0, 7);
-  const monthSwitcher = (
-    <div className="inline-flex items-center gap-0.5 rounded-lg" style={{ background: "var(--bg-surface-2)", padding: 2 }}>
-      <IconButton icon={ChevronLeft} size="xs" label="Previous month" onClick={() => setMonth((m) => addMonths(m, -1))} />
-      <button type="button" className="h-6 px-2 rounded-md text-body-sm font-medium tabular text-primary" style={{ minWidth: 76 }} onClick={() => setMonth(todayIso().slice(0, 7))} title="Back to this month">
-        {monthLabel(month)}
-      </button>
-      <IconButton icon={ChevronRight} size="xs" label="Next month" disabled={isThisMonth} onClick={() => setMonth((m) => addMonths(m, 1))} />
-    </div>
+  // Before the first transaction the screen itself says what to do; the band keeps still.
+  const fresh = loaded && ledger.counts.txns === 0;
+  const open = ledger.accounts.filter((a) => !a.closed);
+  const month_ = current === "overview" || current === "budget" ? <MonthSwitch month={month} last={lastMonth} onChange={setMonth} /> : null;
+  const importKey = (
+    <Button variant="secondary" size="md" icon={FileUp} onClick={() => setImportOpen({})}>
+      Import
+    </Button>
   );
-  // Facts only, and only once known: zero parts are omitted (never "All caught up" before the data arrives).
-  const status = [toReview ? `${toReview} to review` : null, uncategorized ? `${uncategorized} uncategorised` : null].filter(Boolean).join(" · ");
+  const key = (label: string, run: () => void, hint?: string) => (
+    <Button variant="primary" size="md" icon={Plus} onClick={run} kbd={hint}>
+      {label}
+    </Button>
+  );
+  const actions =
+    current === "overview" ? (
+      fresh ? null : (
+        <>
+          {month_}
+          {importKey}
+          {key("Add transaction", () => setAdding(true))}
+        </>
+      )
+    ) : current === "transactions" ? (
+      fresh ? null : (
+        <>
+          {importKey}
+          {key("Add transaction", () => setAdding(true))}
+        </>
+      )
+    ) : current === "budget" ? (
+      month_
+    ) : current === "accounts" ? (
+      key("Add account", () => setAction({ do: "addAccount" }))
+    ) : resolved.section === "recurring" ? (
+      key("Add bill or income", () => setAction({ do: "addBill" }))
+    ) : resolved.section === "goals" ? (
+      key("New goal", () => setAction({ do: "addGoal" }))
+    ) : null;
+  const more = (
+    <>
+      <MenuItem icon={Plus} shortcut="N" onSelect={() => setAdding(true)}>
+        Add transaction…
+      </MenuItem>
+      <MenuItem icon={FileUp} onSelect={() => setImportOpen({})}>
+        Import…
+      </MenuItem>
+      <MenuItem icon={ListFilter} onSelect={() => setRulesOpen("rules")}>
+        Rules…
+      </MenuItem>
+      {open.length ? (
+        <MenuSub>
+          <MenuSubTrigger icon={Scale}>Reconcile</MenuSubTrigger>
+          <MenuSubContent>
+            {open.map((a) => (
+              <MenuItem
+                key={a.id}
+                onSelect={() => {
+                  setAction({ do: "reconcile", accountId: a.id });
+                  go("accounts");
+                }}
+              >
+                {a.name}
+              </MenuItem>
+            ))}
+          </MenuSubContent>
+        </MenuSub>
+      ) : null}
+      <MadeMenu rootPageId={root} first={current === "transactions" ? ledger.dbs.transactions : current === "budget" ? ledger.dbs.categories : current === "accounts" ? ledger.dbs.accounts : null} />
+    </>
+  );
 
   if (ledger.error && !ledger.loading && !ledger.dbs.transactions) {
     return (
@@ -199,30 +327,8 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
           icon={Wallet}
           tone="jade"
           title={appName("money-hq")}
-          menu={<AppMenuFor instanceId={instanceId} title={appName("money-hq")} />}
-          subtitle={
-            <>
-              {/* The month applies to Overview and Budget; the other tabs show everything, so they don't offer it. */}
-              {current === "overview" || current === "budget" ? monthSwitcher : null}
-              {status ? (
-                <Tooltip content={[toReview ? "To review: transactions you haven’t looked over since they came in." : null, uncategorized ? "Uncategorised: transactions without a category, so they count in no budget figure." : null].filter(Boolean).join(" ")}>
-                  <span className="text-tertiary" tabIndex={0}>
-                    {status}
-                  </span>
-                </Tooltip>
-              ) : null}
-            </>
-          }
-          actions={
-            <>
-              <Button variant="ghost" size="sm" icon={ListFilter} onClick={() => setRulesOpen(true)}>
-                Rules
-              </Button>
-              <Button variant="secondary" size="sm" icon={FileUp} onClick={() => setImportOpen({})}>
-                Import
-              </Button>
-            </>
-          }
+          menu={<AppMenuFor instanceId={instanceId} title={appName("money-hq")} extra={more} />}
+          actions={actions}
           tabs={tabs}
           tab={current}
           onTab={(t) => go(t)}
@@ -231,15 +337,22 @@ export default function MoneyHQ({ instanceId, tab }: MoneyHQProps) {
           {/* Panels are preloaded above; a null fallback never paints placeholder content over real data. */}
           <Suspense fallback={null}>
             {current === "overview" ? <Overview /> : null}
-            {current === "transactions" ? <Transactions /> : null}
-            {current === "budget" ? <Budget /> : null}
-            {current === "accounts" ? <Accounts /> : null}
-            {current === "plan" ? <Plan /> : null}
+            {current === "transactions" ? <Transactions.C /> : null}
+            {current === "budget" ? <Budget.C /> : null}
+            {current === "accounts" ? <Accounts.C /> : null}
+            {current === "plan" ? <Plan.C /> : null}
           </Suspense>
         </HubPage>
         <Suspense fallback={null}>
           {importOpen ? <ImportWizard instanceId={instanceId} open onOpenChange={(o) => !o && setImportOpen(null)} initialFile={importOpen.file} /> : null}
-          {rulesOpen ? <RulesEditor instanceId={instanceId} open={rulesOpen} onOpenChange={setRulesOpen} /> : null}
+          {adding ? (
+            <AddDialog
+              onClose={() => setAdding(false)}
+              // A hand-entered row is reviewed already: the list shows it, not a lane it is not in.
+              onAdded={() => current === "transactions" && setTxnTarget({ filter: "all" })}
+            />
+          ) : null}
+          {rulesOpen ? <RulesEditor instanceId={instanceId} open shops={rulesOpen === "shops"} onOpenChange={(o) => !o && setRulesOpen(false)} /> : null}
         </Suspense>
         </MoneyFieldCurrency.Provider>
       </LedgerContext.Provider>

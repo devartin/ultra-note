@@ -1,9 +1,13 @@
 /**
  * Nested palette pages ("Theme →", "Accent →" …). Options read the live settings; theme, accent and density preview
  * on highlight (html data-* only, nothing saved) and the palette restores the previous look on Esc.
- * "Remind me about this…" (1.0) sets a reminder on the open page or row (shown only there).
+ * "Remind me about this…" (1.0) sets a reminder on the open page or row (shown only there). "What you can type" lists
+ * the field's shorthand by example, only what this workspace has; choosing one types it.
  */
-import { Bell, Monitor, Moon, MoonStar, Palette, Rows3, Settings, Sun, SunMoon, Type, Waves, type LucideIcon } from "lucide-react";
+import {
+  Bell, Calculator, CalendarDays, ChevronsUpDown, Database, Keyboard, LineChart, ListTodo, Monitor, Moon, MoonStar, NotebookPen, Palette, Receipt, Rows3, Settings,
+  SquareChevronRight, Sun, SunMoon, Type, Waves, type LucideIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { currentRoute, navigate } from "@/app/router";
 import { api } from "@/backend";
@@ -12,13 +16,16 @@ import { formatWhen, reminderPresets, setReminder, type RemindTarget } from "@/f
 import { formatTime } from "@/lib/dates";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
+import { useWorkspace } from "@/stores/workspace";
+import { switchWorkspace } from "@/features/shell/workspaces";
+import type { PaletteList } from "./openList";
 import type { Accent, DeviceSettings, ThemeSetting } from "@/backend/types";
 import { SECTIONS } from "@/features/settings/meta";
 import { resolveTheme } from "@/lib/bootPrefs";
 import { useSettings } from "@/stores/settings";
 import { switchThemeWithReveal, crossfadeColors } from "@/ui/motion/themeTransition";
 
-export type NestedId = "theme" | "accent" | "density" | "text" | "motion" | "settings" | "remind";
+export type NestedId = PaletteList;
 
 export interface NestedOption {
   value: string;
@@ -28,7 +35,11 @@ export interface NestedOption {
   icon: ReactNode;
   checked?: boolean;
   preview?: () => void;
-  apply: (origin: HTMLElement | null) => void;
+  /** At the right end: what it does, in a word or two. */
+  hint?: string;
+  /** Types this into the field instead of doing something ("What you can type"). */
+  insert?: string;
+  apply?: (origin: HTMLElement | null) => void;
 }
 
 export interface NestedPage {
@@ -40,6 +51,9 @@ export interface NestedPage {
   options: () => NestedOption[];
   /** Shown only when this says so (e.g. "Remind me" needs an open page or row). */
   available?: () => boolean;
+  /** Its group in the list of all commands (Preferences when it has none); `here` is about the open page. */
+  section?: string;
+  here?: boolean;
 }
 
 /**
@@ -103,7 +117,7 @@ function tile(children: ReactNode, style?: React.CSSProperties): ReactNode {
 }
 
 const ACCENTS: { id: Accent; name: string; color: string }[] = [
-  { id: "graphite", name: "Graphite", color: "#3F3F46" },
+  { id: "graphite", name: "Steel", color: "var(--accent-swatch-graphite)" },
   { id: "iris", name: "Iris", color: "#5E5CE6" },
   { id: "ocean", name: "Ocean", color: "#0B6BDF" },
   { id: "jade", name: "Jade", color: "#0C7D56" },
@@ -125,7 +139,7 @@ export const NESTED: Record<NestedId, NestedPage> = {
     title: "Theme",
     placeholder: "Choose a theme…",
     icon: SunMoon,
-    keywords: ["dark mode", "light mode", "appearance", "midnight"],
+    keywords: ["dark mode", "light mode", "night mode", "appearance", "midnight", "match system"],
     options: () =>
       THEMES.map((t) => ({
         value: t.id,
@@ -142,15 +156,15 @@ export const NESTED: Record<NestedId, NestedPage> = {
   },
   accent: {
     id: "accent",
-    title: "Accent colour",
+    title: "Accent color",
     placeholder: "Choose an accent…",
     icon: Palette,
-    keywords: ["color", "colour", "tint", "highlight"],
+    keywords: ["accent colour", "accent color", "tint", "highlight color"],
     options: () =>
       ACCENTS.map((a) => ({
         value: a.id,
         title: a.name,
-        subtitle: a.id === "graphite" ? "Monochrome (default)" : undefined,
+        subtitle: a.id === "graphite" ? "The default" : undefined,
         icon: tile(<span className="cmdk-swatch" style={{ background: a.color }} />),
         checked: device()?.accent === a.id,
         preview: () => {
@@ -180,19 +194,20 @@ export const NESTED: Record<NestedId, NestedPage> = {
   text: {
     id: "text",
     title: "Text size",
-    placeholder: "Small, default or large…",
+    placeholder: "Smaller, default, larger or largest…",
     icon: Type,
     keywords: ["font size", "zoom", "bigger", "smaller"],
     options: () =>
       ([
-        ["s", "Small", "13 px interface · 15 px pages"],
+        ["s", "Smaller", "13 px interface · 15 px pages"],
         ["m", "Default", "14 px interface · 16 px pages"],
-        ["l", "Large", "15 px interface · 17.5 px pages"],
+        ["l", "Larger", "16 px interface · 18.5 px pages"],
+        ["xl", "Largest", "18 px interface · 21 px pages"],
       ] as const).map(([v, name, sub]) => ({
         value: v,
         title: name,
         subtitle: sub,
-        icon: tile(<span style={{ fontSize: v === "s" ? 11 : v === "m" ? 13 : 15, fontWeight: 600 }}>Aa</span>),
+        icon: tile(<span style={{ fontSize: { s: 11, m: 13, l: 15, xl: 17 }[v], fontWeight: 600 }}>Aa</span>),
         checked: device()?.textSize === v,
         apply: () => setDevice({ textSize: v }),
       })),
@@ -222,7 +237,8 @@ export const NESTED: Record<NestedId, NestedPage> = {
     title: "Remind me about this",
     placeholder: "When should Ultranote remind you?",
     icon: Bell,
-    keywords: ["reminder", "notify", "alarm", "later", "snooze"],
+    keywords: ["reminder", "set a reminder", "notify", "alarm", "later", "snooze"],
+    here: true,
     available: () => !!remindTarget(),
     options: () => {
       const t = remindTarget();
@@ -241,6 +257,52 @@ export const NESTED: Record<NestedId, NestedPage> = {
             await setReminder({ ...t, title }, p.at, null, p.anchored);
             notify.success("Reminder set", { description: `${title} · ${formatWhen(p.at.getTime())}` });
           })().catch((e) => notify.fromError(e, "Couldn’t set the reminder")),
+      }));
+    },
+  },
+  typing: {
+    id: "typing",
+    title: "What you can type",
+    placeholder: "Choose an example to try it…",
+    icon: Keyboard,
+    keywords: ["modes", "prefix", "shorthand", "tips", "help", "calculator", "convert", "examples", "quick add"],
+    section: "Help",
+    options: () => {
+      const has = (appId: string) => useWorkspace.getState().lifeapps.some((i) => i.appId === appId && !i.detached);
+      const databases = [...useTree.getState().byId.values()].some((p) => p.kind === "database" && !p.deletedAt);
+      const lines: [example: string, does: string, Icon: LucideIcon, shown?: boolean][] = [
+        ["t call mum tomorrow 5pm", "Adds a task", ListTodo],
+        ["t rent #home !high 30 min every monday", "List, priority, length, repeat", ListTodo, has("life-os")],
+        ["t gym every other day at 7am until march", "A repeat with an end", ListTodo, has("life-os")],
+        ["t review budget last friday of every month", "Once a month, on its day", ListTodo, has("life-os")],
+        ["n the gate code is 4417", "Adds to today’s note", NotebookPen],
+        ["−12.50 coffee", "Adds an expense", Receipt, has("money-hq")],
+        ["=15% of 80", "Calculates and converts", Calculator],
+        ["@next friday", "Opens that day", CalendarDays],
+        ["#clients", "Searches databases", Database, databases],
+        ["$AAPL", "Looks up a price", LineChart, has("portfolio")],
+        [">", "Lists every command", SquareChevronRight],
+        ["?", "Lists every shortcut", Keyboard],
+      ];
+      return lines.filter(([, , , shown]) => shown !== false).map(([insert, does, Icon]) => ({ value: insert, title: insert, hint: does, keywords: [does], insert, icon: tile(<Icon size={16} strokeWidth={1.75} />) }));
+    },
+  },
+  workspace: {
+    id: "workspace",
+    title: "Switch workspace",
+    placeholder: "Which workspace?",
+    icon: ChevronsUpDown,
+    keywords: ["change workspace", "open another workspace"],
+    section: "View",
+    available: () => useWorkspace.getState().workspaces.length > 1,
+    options: () => {
+      const ws = useWorkspace.getState();
+      return ws.workspaces.map((w) => ({
+        value: w.id,
+        title: w.name,
+        icon: tile(<ChevronsUpDown size={16} strokeWidth={1.75} />),
+        checked: w.id === ws.workspace?.id,
+        apply: () => void switchWorkspace(w.id),
       }));
     },
   },

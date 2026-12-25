@@ -8,6 +8,7 @@ import { MARGIN, X_AXIS_HEIGHT, niceDomain, tickFormatter, tickStyle, valueForma
 import { ChartFrame } from "@/charts/ChartFrame";
 import { ChartTooltip } from "@/charts/Tooltip";
 import { seriesColor, useChartTheme } from "@/charts/theme";
+import { ChartKey } from "./ui";
 import { baseCurrency } from "./currency";
 
 export interface StackSeries {
@@ -46,6 +47,7 @@ export function StackedAreaChart<T extends Record<string, unknown>>({
   const colorOf = (s: StackSeries, i: number) => s.color ?? seriesColor(t, i);
   const totals = useMemo(() => data.map((d) => series.reduce((a, s) => a + (Number(d[s.key]) || 0), 0)), [data, series]);
   return (
+    <>
     <ChartFrame
       height={height}
       summary={summary}
@@ -89,6 +91,8 @@ export function StackedAreaChart<T extends Record<string, unknown>>({
         );
       }}
     </ChartFrame>
+    {series.length > 1 ? <ChartKey items={series.map((x, n) => ({ label: x.label, color: colorOf(x, n) }))} /> : null}
+    </>
   );
 }
 

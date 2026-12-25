@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { errorMessage, listen } from "@/backend";
 import type { Id } from "@/backend/types";
+import { selectBaseCurrency, useSettings } from "@/stores/settings";
 import { useTree } from "@/stores/tree";
 import { isReducedMotion } from "@/ui/motion/useReducedEffects";
 
@@ -53,11 +54,18 @@ let readsWired = false;
 function wireReads(): void {
   if (readsWired) return;
   readsWired = true;
-  listen("db:changed", (e) => {
-    if (e.dependent || !movesFinance(e.databaseId)) return;
+  const forget = () => {
     reads.clear();
     inflight.clear();
     readGen += 1;
+  };
+  listen("db:changed", (e) => {
+    if (e.dependent || !movesFinance(e.databaseId)) return;
+    forget();
+  });
+  // The workspace currency decides whether Investments counts in net worth: the remembered figures are out of date.
+  useSettings.subscribe((s, prev) => {
+    if (selectBaseCurrency(s) !== selectBaseCurrency(prev)) forget();
   });
 }
 

@@ -9,6 +9,7 @@ pub mod secrets;
 pub mod security_log;
 pub mod settings;
 pub mod tour;
+pub mod trash;
 pub mod versions;
 pub mod workspaces;
 

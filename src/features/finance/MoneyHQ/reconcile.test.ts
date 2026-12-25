@@ -2,7 +2,7 @@
  * Reconcile maths (PROGRAMME-v3 K5b): cards and loans are entered as the statement prints them — an amount owed.
  */
 import { describe, expect, it } from "vitest";
-import { reconcileCompare, statementFieldFromFile } from "./reconcile";
+import { reconcileCompare, statementFieldFromFile, unclearedFor } from "./reconcile";
 
 describe("reconcile", () => {
   it("a card reconciles from the positive amount owed its statement prints", () => {
@@ -41,4 +41,14 @@ describe("reconcile", () => {
     expect(reconcileCompare(true, statementFieldFromFile(true, "-2025.32"), -2025.32).ok).toBe(true);
   });
 
+
+  it("lists what is not cleared yet by the statement date, and names the row that explains the difference", () => {
+    const row = (id: string, date: string, amount: number, cleared = "uncleared") => ({ id, date, amount, cleared });
+    const rows = [row("later", "2026-12-02", -5), row("shop", "2026-11-25", -84.51), row("pay", "2026-11-24", -40), row("done", "2026-11-20", -9, "cleared")];
+    expect(unclearedFor(rows, "2026-11-30", -84.51)).toEqual({ list: ["shop", "pay"], match: "shop" });
+    // Everything still pending is the difference: one tick for all of them.
+    expect(unclearedFor(rows, "2026-11-30", -124.51)).toEqual({ list: ["shop", "pay"], match: "all" });
+    expect(unclearedFor(rows, "2026-11-30", 12)).toEqual({ list: ["shop", "pay"], match: null });
+    expect(unclearedFor([], "2026-11-30", 12)).toEqual({ list: [], match: null });
+  });
 });

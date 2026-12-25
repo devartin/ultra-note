@@ -7,6 +7,7 @@
 //!
 //! [`ALL_COMMANDS`] is the normative allowlist: `build.rs` turns it into the Tauri `AppManifest`,
 //! `capabilities/main.json` and the isolation hook's list. A command missing from it cannot be called from JS.
+//! [`PHONE_COMMANDS`] is the same for the commands only the phone app has (`capabilities/mobile.json`).
 
 use std::sync::Arc;
 
@@ -19,6 +20,8 @@ pub mod app;
 pub mod assets;
 pub mod backup;
 pub mod pages;
+#[cfg(mobile)]
+pub mod phone;
 pub mod reminders;
 pub mod search;
 pub mod secrets;
@@ -37,6 +40,7 @@ pub mod import;
 pub mod lifeapp;
 pub mod market;
 pub mod portfolio;
+pub mod recent;
 pub mod sheet;
 pub mod tax;
 
@@ -48,6 +52,10 @@ pub const ALL_COMMANDS: &[&str] = &[
     "app_reveal_data_dir",
     "app_reveal_logs",
     "app_quit",
+    "app_flushed",
+    "clipboard_copy_secret",
+    "clipboard_clear_secret",
+    "app_set_zoom",
     "app_check_update",
     "app_install_update",
     "open_external",
@@ -58,6 +66,8 @@ pub const ALL_COMMANDS: &[&str] = &[
     "network_set_offline",
     // ── Vault and security
     "vault_status",
+    "vault_open_retry",
+    "vault_open_options",
     "vault_create",
     "vault_unlock",
     "vault_unlock_recovery",
@@ -117,6 +127,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "workspace_create",
     "workspace_update",
     "workspace_open",
+    "workspace_delete",
     // ── Pages and docs
     "page_get",
     "page_get_meta",
@@ -131,11 +142,15 @@ pub const ALL_COMMANDS: &[&str] = &[
     "page_purge",
     "trash_list",
     "trash_empty",
+    "trash_rows",
+    "trash_rows_purge",
     "page_backlinks",
+    "page_unlinked_mentions",
     "page_outline",
     "page_get_block",
     "template_list",
     "template_apply",
+    "template_get",
     "page_set_template",
     "daily_note_open",
     "page_print",
@@ -172,6 +187,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "db_view_update",
     "db_view_delete",
     "db_view_reorder",
+    "db_view_restore",
     "db_relation_options",
     "db_formula_check",
     "db_import_csv",
@@ -203,6 +219,10 @@ pub const ALL_COMMANDS: &[&str] = &[
     "sheet_reorder",
     "sheet_named_range_set",
     "sheet_cond_format_set",
+    "sheet_list_set",
+    "sheet_list_values",
+    "sheet_table_at",
+    "sheet_version_preview",
     "sheet_chart_set",
     "sheet_undo",
     "sheet_redo",
@@ -275,6 +295,13 @@ pub const ALL_COMMANDS: &[&str] = &[
     "finance_budget_assign_many",
     "finance_account_create",
     "finance_txns_delete",
+    "finance_account_update",
+    "finance_category_upsert",
+    "finance_category_delete",
+    "finance_recurring_upsert",
+    "finance_txn_link_transfer",
+    "finance_category_history",
+    "finance_payee_rename",
     // ── Portfolio and tax
     "portfolio_rebuild",
     "portfolio_summary",
@@ -286,6 +313,9 @@ pub const ALL_COMMANDS: &[&str] = &[
     "portfolio_trade",
     "portfolio_trade_delete",
     "portfolio_account_create",
+    "portfolio_import_preview",
+    "portfolio_import_commit",
+    "portfolio_import_undo",
     "tax_packs",
     "tax_estimate",
     "tax_quarterly_plan",
@@ -347,6 +377,17 @@ pub const ALL_COMMANDS: &[&str] = &[
     "sheet_chart_move",
 ];
 
+/// Commands that exist only in the phone app ([`phone`](self), docs/design/IPHONE.md §5.4). Kept apart from
+/// [`ALL_COMMANDS`] (the SPEC §11.3 list) so that a desktop build neither has nor grants them.
+pub const PHONE_COMMANDS: &[&str] = &[
+    "vault_biometric",
+    "vault_biometric_set",
+    "vault_unlock_biometric",
+    "phone_haptic",
+    "phone_export_grant",
+    "phone_share",
+];
+
 /// The request of commands that take `{}`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -373,7 +414,7 @@ mod tests {
                 "{c}"
             );
         }
-        assert_eq!(ALL_COMMANDS.len(), 280);
+        assert_eq!(ALL_COMMANDS.len(), 306);
     }
 
     /// The command names in SPEC §11.3 code blocks (`name(` at the start of a line).
@@ -451,12 +492,61 @@ mod tests {
         assert_eq!(v["local"], serde_json::json!(true));
     }
 
+    fn permissions(file: &str) -> (serde_json::Value, Vec<String>) {
+        let path = format!("{}/capabilities/{file}", env!("CARGO_MANIFEST_DIR"));
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let perms = v["permissions"].as_array().unwrap().iter();
+        let perms = perms.filter_map(|p| p.as_str().map(str::to_owned));
+        let perms = perms.collect();
+        (v, perms)
+    }
+
+    #[test]
+    fn phone_commands_stay_out_of_the_desktop_app() {
+        let (desktop, on_desktop) = permissions("main.json");
+        let (phone, on_phone) = permissions("mobile.json");
+        assert_eq!(
+            desktop["platforms"],
+            serde_json::json!(["linux", "macOS", "windows"])
+        );
+        assert_eq!(phone["platforms"], serde_json::json!(["iOS"]));
+        assert_eq!(phone["windows"], serde_json::json!(["main"]));
+        for c in PHONE_COMMANDS {
+            let p = format!("allow-{}", c.replace('_', "-"));
+            assert!(!ALL_COMMANDS.contains(c), "{c}");
+            assert!(!on_desktop.contains(&p), "{p}");
+            assert!(on_phone.contains(&p), "{p}");
+        }
+        for c in ALL_COMMANDS {
+            assert!(
+                on_phone.contains(&format!("allow-{}", c.replace('_', "-"))),
+                "{c}"
+            );
+        }
+        // Beyond its own commands the phone page may listen to events and read the version; it has no window to move,
+        // no process to restart and no plugin to call.
+        let core: Vec<&str> = on_phone
+            .iter()
+            .map(String::as_str)
+            .filter(|p| p.contains(':'))
+            .collect();
+        assert_eq!(
+            core,
+            [
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:app:allow-version"
+            ]
+        );
+    }
+
     #[test]
     fn isolation_hook_lists_every_command() {
         let js =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/isolation/index.js"))
                 .unwrap();
-        for c in ALL_COMMANDS {
+        for c in ALL_COMMANDS.iter().chain(PHONE_COMMANDS) {
             assert!(js.contains(&format!("'{c}',")), "{c}");
         }
     }

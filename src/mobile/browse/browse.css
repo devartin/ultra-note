@@ -1,0 +1,200 @@
+/* Browse, its lists, Apps and Trash (src/mobile/browse). Rows, heads and buttons are the kit's. */
+
+/* The way into Search: it looks like the field it opens. */
+.ph-browse-find {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin: 10px 0 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-field, var(--bg-well));
+  box-shadow: var(--edge-field);
+  color: var(--text-tertiary);
+  font-size: calc(17px * var(--type-scale));
+  text-align: start;
+  touch-action: manipulation;
+}
+.ph-browse-find > svg {
+  flex: none;
+  color: var(--icon);
+}
+.ph-browse-find:active {
+  color: var(--text-secondary);
+}
+
+/* Icons in front of rows: an opaque quiet ink, or the colour the person gave the page. */
+.ph-browse-glyph {
+  display: inline-flex;
+  color: var(--icon);
+}
+.ph-browse-glyph svg {
+  color: inherit;
+  stroke-width: 1.8;
+}
+.ph-browse-glyph[data-c="green"] { color: var(--c-green); }
+.ph-browse-glyph[data-c="blue"] { color: var(--c-blue); }
+.ph-browse-glyph[data-c="red"] { color: var(--c-coral); }
+.ph-browse-glyph:is([data-c="yellow"], [data-c="orange"], [data-c="brown"]) { color: var(--c-amber); }
+.ph-browse-glyph:is([data-c="purple"], [data-c="pink"]) { color: var(--c-rose); }
+
+/* "Apps" opens the whole list; "Add" beside it is the kit's text action. */
+.ph-browse-head {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+.ph-browse-head::before {
+  content: "";
+  position: absolute;
+  inset: -11px -16px -11px -20px;
+}
+.ph-browse-head > svg {
+  color: var(--icon);
+}
+.ph-browse-head:active {
+  color: var(--text-secondary);
+}
+
+/* The pages inside a page: a key of its own at the end of the row. */
+.ph-browse-inside {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-inline: -6px -14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--icon);
+}
+.ph-browse-inside:active {
+  color: var(--text-primary);
+}
+
+/* Restore, Add, Open: a small raised key. */
+.ph-browse-key {
+  position: relative;
+  flex: none;
+  min-width: 64px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--text-primary);
+  font-size: calc(15px * min(var(--type-scale), 1.2));
+  font-weight: 500;
+  touch-action: manipulation;
+  transition: transform var(--dur-press) var(--ease-press);
+}
+.ph-browse-key::before {
+  content: "";
+  position: absolute;
+  inset: -6px -8px;
+}
+.ph-browse-key:active {
+  background: var(--bg-raised-press);
+  box-shadow: var(--edge-pressed);
+  transform: scale(var(--press-scale));
+}
+[data-phone][data-motion="reduced"] .ph-browse-key {
+  transform: none;
+}
+
+/* An app that is being set up: a groove that fills. */
+.ph-browse-bar {
+  display: block;
+  width: 64px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--bg-well);
+  box-shadow: var(--edge-well);
+}
+.ph-browse-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-solid);
+  transform-origin: left;
+  transition: transform var(--dur-row) var(--ease-out);
+}
+
+/* What only the Mac can do, how long Trash keeps things: once, at the foot. */
+.ph-browse-foot {
+  margin: 20px 0 0;
+  color: var(--text-tertiary);
+  font-size: calc(14px * var(--type-scale));
+  line-height: calc(20 / 14);
+  text-wrap: pretty;
+}
+
+/* A page on its way to Trash. */
+.ph-browse-row {
+  transition: opacity var(--dur-row) var(--ease-out);
+}
+.ph-browse-row[data-leaving] {
+  opacity: 0;
+}
+
+/* Choosing where a page goes. */
+.ph-browse-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: 2px 0 6px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-field, var(--bg-well));
+  box-shadow: var(--edge-field);
+  color: var(--icon);
+}
+.ph-browse-field:focus-within {
+  box-shadow: var(--edge-focus);
+}
+.ph-browse-field > input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: max(16px, calc(17px * var(--type-scale)));
+  appearance: none;
+}
+.ph-browse-field > input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* The last row of a list has no line under it, also inside its wrapper. */
+.ph-section > :last-child .ph-row::after,
+.ph-section > .ph-browse-row:has(+ .ph-more) .ph-row::after {
+  display: none;
+}
+
+/* One edge for the times of a list, whether or not a row has the key for its pages. */
+.ph-section:has(.ph-browse-inside) .ph-row:not(:has(.ph-browse-inside)) .ph-row-detail {
+  margin-inline-end: 36px;
+}
+/* In a long list every row has the height of its place, all of it to press. */
+.ph-vrow > .ph-browse-row,
+.ph-vrow > .ph-browse-row > .ph-swipe {
+  height: 100%;
+}

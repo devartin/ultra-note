@@ -5,19 +5,27 @@
  * account opens a taxable "Brokerage". Sale proceeds and dividends stay in the account as cash; a buy spends that cash
  * first and anything beyond it counts as new money added. Lots, holdings and the summary are rebuilt by the backend.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/backend";
 import type { Id, PortfolioTradeType } from "@/backend/types";
+import { useQuote } from "@/stores/market";
 import { notify } from "@/stores/toasts";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Input } from "@/ui/Input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/ui/Menu";
 import { MoneyField } from "@/ui/MoneyField";
 import { Segmented } from "@/ui/Segmented";
 import { Select } from "@/ui/Select";
-import { fmtMoney, num, todayIso } from "../finance/shared/format";
+import { Sensitive } from "@/ui/Sensitive";
+import { fmtMoney, fmtQty, num, todayIso } from "../finance/shared/format";
+import { baseCurrency } from "../finance/shared/currency";
 import { ticker } from "../markets/data";
-import { ASSET_CLASS_OPTIONS, guessAssetClass, type BookTxn, type PortfolioBook } from "./data";
+import { ASSET_CLASS_OPTIONS, guessAssetClass, unitPrice, type BookTxn, type PortfolioBook } from "./data";
+
+const MarkDialog = lazy(() => import("./MarkDialog"));
+const ImportTrades = lazy(() => import("./ImportTrades"));
 
 type Kind = Extract<PortfolioTradeType, "buy" | "sell" | "dividend" | "deposit" | "withdraw">;
 
@@ -44,9 +52,40 @@ function kindOf(t: BookTxn): Kind {
   return t.type === "sell" ? "sell" : t.type === "dividend" ? "dividend" : "buy";
 }
 
-export default function TradeDialog({ instanceId, book, onClose, onDone, initialSymbol, edit }: { instanceId: Id; book: PortfolioBook; onClose: () => void; onDone: () => void; initialSymbol?: string; edit?: BookTxn }) {
-  const [kind, setKind] = useState<Kind>(edit ? kindOf(edit) : "buy");
-  const [symbol, setSymbol] = useState(edit?.symbol ? ticker(edit.symbol) : initialSymbol ? ticker(initialSymbol) : "");
+/** A trade to start from: a line of a rebalance plan, or a holding. */
+export interface TradeStart {
+  kind?: "buy" | "sell";
+  symbol?: string;
+  accountId?: Id;
+  qty?: string;
+  price?: string;
+}
+
+interface Props { instanceId: Id; book: PortfolioBook; onClose: () => void; onDone: () => void; start?: TradeStart; edit?: BookTxn }
+
+/** The dialog; its "More" opens a rarer kind of entry in its place. */
+export default function TradeDialog(p: Props) {
+  const [instead, setInstead] = useState<"split" | "price" | "import" | null>(null);
+  if (instead === "import")
+    return (
+      <Suspense fallback={null}>
+        <ImportTrades instanceId={p.instanceId} book={p.book} onClose={p.onClose} onDone={p.onDone} />
+      </Suspense>
+    );
+  if (instead) {
+    const symbol = [...p.book.secByKey.keys()].find((k) => k === p.start?.symbol || ticker(k) === p.start?.symbol);
+    return (
+      <Suspense fallback={null}>
+        <MarkDialog instanceId={p.instanceId} book={p.book} kind={instead} symbol={symbol} onClose={p.onClose} onDone={p.onDone} />
+      </Suspense>
+    );
+  }
+  return <TradeForm {...p} onInstead={setInstead} />;
+}
+
+function TradeForm({ instanceId, book, onClose, onDone, start, edit, onInstead }: Props & { onInstead: (k: "split" | "price" | "import") => void }) {
+  const [kind, setKind] = useState<Kind>(edit ? kindOf(edit) : (start?.kind ?? "buy"));
+  const [symbol, setSymbol] = useState(edit?.symbol ? ticker(edit.symbol) : start?.symbol ? ticker(start.symbol) : "");
   const [name, setName] = useState("");
   const [assetClass, setAssetClassRaw] = useState("us_equity");
   // The class follows the ticker (BND → Bonds) until it is picked by hand.
@@ -55,19 +94,25 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
     pickedClass.current = true;
     setAssetClassRaw(v);
   };
-  const [accountId, setAccountId] = useState<Id | null>(edit?.accountId ?? book.accountList[0]?.id ?? (book.accountList.length ? null : NEW_ACCOUNT));
+  const [accountId, setAccountId] = useState<Id | null>(edit?.accountId ?? start?.accountId ?? book.accountList[0]?.id ?? (book.accountList.length ? null : NEW_ACCOUNT));
   // Without any account the trade opens a taxable "Brokerage" (renamable here).
   const [newName, setNewName] = useState(book.accountList.length ? "" : "Brokerage");
   const [newType, setNewType] = useState("taxable");
   const [date, setDate] = useState(edit?.date ?? todayIso());
-  const [qty, setQty] = useState(edit?.qty !== null && edit?.qty !== undefined ? String(edit.qty) : "");
-  const [price, setPrice] = useState<string | null>(edit?.price !== null && edit?.price !== undefined ? String(edit.price) : null);
+  const [qty, setQty] = useState(edit?.qty !== null && edit?.qty !== undefined ? String(edit.qty) : (start?.qty ?? ""));
+  const [typedPrice, setPrice] = useState<string | null>(edit?.price !== null && edit?.price !== undefined ? String(edit.price) : (start?.price ?? null));
   const [fees, setFees] = useState<string | null>(edit && edit.fees > 0 ? String(edit.fees) : null);
   const [amount, setAmount] = useState<string | null>(edit && edit.amount !== null && !["buy", "sell"].includes(kindOf(edit)) ? String(edit.amount) : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sym = symbol.trim().toUpperCase();
   const known = useMemo(() => [...book.secByKey.entries()].find(([k]) => ticker(k).toUpperCase() === sym || k.toUpperCase() === sym), [book.secByKey, sym]);
+  // A holding's latest price stands in until one is typed; a cleared field stays empty.
+  const quote = useQuote(!edit && (kind === "buy" || kind === "sell") ? known?.[0] : null);
+  const touched = useRef(typedPrice !== null);
+  const latest = quote && (quote.currency ?? baseCurrency()) === baseCurrency() ? unitPrice(quote.price) : null;
+  const price = typedPrice ?? (touched.current ? null : latest);
+  const held = known && accountId ? book.lotsFor(known[0]).filter((l) => l.accountId === accountId).reduce((a, l) => a + l.qty, 0) : 0;
   useEffect(() => {
     if (!pickedClass.current) setAssetClassRaw(guessAssetClass(sym) ?? "us_equity");
   }, [sym]);
@@ -123,6 +168,24 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
       size="sm"
       footer={
         <>
+          {edit ? null : (
+            <Menu>
+              <MenuTrigger asChild>
+                <Button variant="ghost" iconRight={ChevronDown} className="mr-auto">
+                  More
+                </Button>
+              </MenuTrigger>
+              <MenuContent align="start" width={260}>
+                <MenuItem onSelect={() => onInstead("split")} disabled={!book.secByKey.size}>
+                  Stock split…
+                </MenuItem>
+                <MenuItem onSelect={() => onInstead("price")} disabled={!book.secByKey.size}>
+                  Set a price…
+                </MenuItem>
+                <MenuItem onSelect={() => onInstead("import")}>Import a file from your broker…</MenuItem>
+              </MenuContent>
+            </Menu>
+          )}
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
@@ -162,11 +225,16 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional" />
-              <Select label="Asset class" value={assetClass} onValueChange={setAssetClass} options={ASSET_CLASS_OPTIONS} />
+              <Select label="Kind" value={assetClass} onValueChange={setAssetClass} options={ASSET_CLASS_OPTIONS} />
             </div>
           )
         ) : null}
         <Select label="Account" value={accountId} onValueChange={setAccountId} options={[...book.accountList.map((a) => ({ value: a.id, label: a.name })), { value: NEW_ACCOUNT, label: "New account…" }]} />
+        {kind === "sell" && known && !creating ? (
+          <p className="text-caption text-tertiary">
+            You hold <Sensitive>{fmtQty(held)}</Sensitive> {sym} in {book.accounts.get(accountId ?? "")?.name ?? "this account"}.
+          </p>
+        ) : null}
         {creating ? (
           <div className="grid grid-cols-2 gap-3">
             <Input label="Account name" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Roth IRA" aria-label="Account name" />
@@ -177,7 +245,7 @@ export default function TradeDialog({ instanceId, book, onClose, onDone, initial
           <>
             <div className="grid grid-cols-2 gap-3">
               <Input label="Shares" type="number" inputMode="decimal" min="0" step="any" value={qty} onChange={(e) => setQty(e.target.value)} aria-label="Shares" />
-              <MoneyField label="Price per share" value={price} onChange={setPrice} />
+              <MoneyField label="Price per share" value={price} onChange={(v) => { touched.current = true; setPrice(v); }} {...(typedPrice === null && !touched.current && latest ? { helper: "Latest price" } : {})} />
             </div>
             <MoneyField label="Fees" value={fees} onChange={setFees} placeholder="Optional" />
             {total !== null ? (

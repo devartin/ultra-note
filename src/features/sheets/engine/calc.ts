@@ -5,7 +5,7 @@
  * a "big" list), recalculates only the dirty closure of an edit (with change cut-off), handles dynamic-array spill
  * (`#SPILL!` when blocked), detects cycles (`#CIRC!`) and evaluates conditional formats.
  */
-import type { BlockColor, CellStyle, CondFormatRule, Rect, SheetChart, SheetFilterColumn, SortKey } from '@/backend/types';
+import type { BlockColor, CellStyle, CondFormatRule, Rect, SheetChart, SheetFilterColumn, SheetList, SortKey } from '@/backend/types';
 import { cellKey, keyCol, keyRow, MAX_COLS, MAX_ROWS, parseRect, rectContains, rectsIntersect, splitSheetRef } from './addr';
 import { FUNCTIONS, scalar, type FnCtx, type Thunk } from './functions';
 import { formatScalar } from './numfmt';
@@ -52,6 +52,11 @@ export interface SheetData {
   rowHeights: Record<string, number>;
   merges: Rect[];
   cf: CondFormatRule[];
+  /** Dropdown lists on cells (left out when there are none). */
+  lists?: SheetList[];
+  /** Styles given to whole columns and rows: the look of cells that have none of their own (a row's wins). */
+  colStyles?: Record<string, number>;
+  rowStyles?: Record<string, number>;
   /** Floating charts (left out when there are none). */
   charts?: SheetChart[];
   /** The autofilter, without its computed hidden rows (left out when off). */
@@ -78,7 +83,7 @@ interface Dep {
 
 /** The number format a formula implies when its cell is left on General, as in Excel and Rust (`implicit_format`): a
  *  date from `=DATE(…)`, `=TODAY()`, `=EDATE(…)` …, a time from `=TIME(…)`. Only for a call that is the whole formula. */
-function implicitFormat(ast: Node): string | undefined {
+export function implicitFormat(ast: Node): string | undefined {
   if (ast.k !== 'call') return undefined;
   switch (ast.name.toUpperCase()) {
     case 'DATE':
@@ -155,6 +160,9 @@ export interface CellView {
   s: number;
   value: Scalar;
 }
+
+/** The style a cell without one of its own gets from its row or column. */
+export const defaultStyle = (s: SheetData, r: number, c: number): number => s.rowStyles?.[String(r)] ?? s.colStyles?.[String(c)] ?? 0;
 
 const BR = 256;
 const BC = 32;
@@ -459,6 +467,7 @@ export class Calc {
       if (!cell) {
         if (input === '' && e.style === undefined) continue;
         cell = new Cell(sh, e.r, e.c);
+        cell.style = defaultStyle(sh.data, e.r, e.c);
         sh.cells.set(key, cell);
       }
       if (e.style !== undefined) cell.style = e.style;
@@ -469,7 +478,11 @@ export class Calc {
         this.clearSpill(cell);
         cell.value = null;
         cell.arr = null;
-        if (!cell.style) sh.cells.delete(key);
+        // An empty cell needs no style of its own when its row or column gives it the same one.
+        if (!cell.style || cell.style === defaultStyle(sh.data, e.r, e.c)) {
+          cell.style = 0;
+          sh.cells.delete(key);
+        }
       } else this.dirty.add(cell);
       this.mark(sh.id, key);
       this.writeRec(sh, cell);
@@ -555,12 +568,16 @@ export class Calc {
     this.computing.add(cell);
     const prev = cell.value;
     const prevArr = cell.arr;
+    // (A cell worked out in the middle of another's LET does not see its names.)
+    const outer = this.locals;
+    this.locals = new Map();
     let result: V;
     try {
       result = cell.formula ? (cell.ast ? this.evalNode(cell.ast, cell.sheet, cell.r, cell.c) : ERR.name) : parseLiteral(cell.input);
     } catch (e) {
       result = e instanceof FormulaParseError ? ERR.name : ERR.calc;
     }
+    this.locals = outer;
     this.computing.delete(cell);
     this.dirty.delete(cell);
     if (isArr(result) && (result.rows > 1 || result.cols > 1)) this.applySpill(cell, result);
@@ -725,6 +742,11 @@ export class Calc {
       sheetId: sh.id,
       nowMs: () => this.env.now(),
       rand: () => this.env.rand(),
+      sheetPosition: (at) => this.order.findIndex((s) => s.id === at || s.data.name.toLowerCase() === at.toLowerCase()),
+      formulaAt: (sheetId, row, col) => {
+        const f = this.input(sheetId, row, col);
+        return f.startsWith('=') ? f : null;
+      },
       resolve: (sheetId, rect) => {
         const target = this.sheets.get(sheetId);
         return target ? this.readRect(target, rect) : ERR.ref;
@@ -758,7 +780,20 @@ export class Calc {
         if (!target) return ERR.ref;
         return this.readRect(target, node.ref.rect);
       }
+      case 'spill': {
+        if (node.a.k !== 'ref') return ERR.ref;
+        const target = node.a.ref.sheet ? this.sheetByName(node.a.ref.sheet) : sh;
+        if (!target) return ERR.ref;
+        const { r0, c0 } = node.a.ref.rect;
+        const first = this.readPos(target, r0, c0);
+        const at = target.cells.get(cellKey(r0, c0));
+        if (at?.arr) return at.arr;
+        // One value is a list of one; a cell without a formula has none.
+        return at?.formula ? first : ERR.ref;
+      }
       case 'name': {
+        const local = this.locals.get(node.name.toLowerCase());
+        if (local !== undefined) return local;
         const d = this.resolveName(node.name);
         if (!d) return ERR.name;
         const target = this.sheets.get(d.sheetId);
@@ -791,6 +826,7 @@ export class Calc {
       case 'call': {
         const spec = FUNCTIONS.get(node.name);
         if (!spec) return ERR.name;
+        if (node.name === 'LET') return this.evalLet(node.args, sh, r, c);
         if (node.args.length < spec.min || node.args.length > spec.max) return ERR.value;
         const cx = this.fnCtx(sh, r, c);
         if (spec.lazy && spec.lazyFn) {
@@ -802,6 +838,25 @@ export class Calc {
       }
       default:
         return ERR.value;
+    }
+  }
+
+  /** Names given by `LET`, while its formula is worked out. */
+  private locals = new Map<string, V>();
+
+  private evalLet(args: Node[], sh: SheetState, r: number, c: number): V {
+    if (args.length < 3 || args.length % 2 === 0) return ERR.value;
+    const outer = this.locals;
+    this.locals = new Map(outer);
+    try {
+      for (let i = 0; i + 1 < args.length; i += 2) {
+        const name = args[i];
+        if (name.k !== 'name') return ERR.name;
+        this.locals.set(name.name.toLowerCase(), this.evalNode(args[i + 1], sh, r, c));
+      }
+      return this.evalNode(args[args.length - 1], sh, r, c);
+    } finally {
+      this.locals = outer;
     }
   }
 
@@ -877,7 +932,8 @@ export class Calc {
   }
 
   styleAt(sheetId: string, r: number, c: number): number {
-    return this.sheets.get(sheetId)?.cells.get(cellKey(r, c))?.style ?? 0;
+    const sh = this.sheets.get(sheetId);
+    return sh ? (sh.cells.get(cellKey(r, c))?.style ?? defaultStyle(sh.data, r, c)) : 0;
   }
 
   spillInfo(sheetId: string, r: number, c: number): { anchor: { r: number; c: number }; rect: Rect } | null {

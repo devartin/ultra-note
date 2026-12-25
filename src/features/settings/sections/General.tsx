@@ -1,16 +1,19 @@
 /**
- * General (1.0 brief §2.4): your name, region (one choice that sets number, date and time formats), time zone and
- * first day of the week (detected from the OS, shown as editable), currency and start page. More options: the date
- * format and clock, for people who want them different from their region.
+ * General (1.0 brief §2.4): your name, region (one choice that sets number, date and time formats), currency and start
+ * page. More options: what the computer or the region already answered (time zone, first day of the week, date format,
+ * clock), for people who want it different.
  *
  * Your name saves as you type (after a short pause), on Enter or Tab, and when Settings closes: Esc unmounts the
  * field without a blur. A new region that usually uses another currency offers it inline, under the Region row
  * (a toast would sit over the dialog).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { navigate } from "@/app/router";
 import { api } from "@/backend";
 import type { VaultSettings } from "@/backend/types";
-import { fixMinus, numberFormat } from "@/lib/format";
+import { openWizard } from "@/features/lifeapps/wizardStore";
+import { currenciesWith, currencyName } from "@/lib/currencies";
+import { fixMinus } from "@/lib/format";
 import { useSettings } from "@/stores/settings";
 import { notify } from "@/stores/toasts";
 import { useTree } from "@/stores/tree";
@@ -19,69 +22,11 @@ import { Button } from "@/ui/Button";
 import { Input } from "@/ui/Input";
 import { Segmented } from "@/ui/Segmented";
 import { Select, type SelectOption } from "@/ui/Select";
+import { closeSettings } from "../close";
+import { SAME_ZONE, systemZone, useTimeZoneChoice, zoneName } from "../timezone";
+import { moneyAnswersIn, moneyInAnotherCurrency, type MoneyCurrency } from "../moneyCurrency";
 import { Block, Group, MoreOptions, Row, SectionHeader } from "../parts";
-
-/** Regions offered in the picker (locale tags); the current value is always added. */
-const REGIONS = [
-  "en-US", "en-GB", "en-CA", "fr-CA", "en-AU", "en-NZ", "en-IE", "en-IN", "en-SG", "en-ZA", "de-DE", "de-AT", "de-CH",
-  "fr-FR", "fr-BE", "fr-CH", "nl-NL", "nl-BE", "es-ES", "es-MX", "it-IT", "pt-PT", "pt-BR", "sv-SE", "da-DK", "nb-NO",
-  "fi-FI", "pl-PL", "cs-CZ", "hu-HU", "ro-RO", "el-GR", "tr-TR", "he-IL", "ar-AE", "ja-JP", "ko-KR", "zh-CN", "zh-TW",
-  "zh-HK",
-];
-const CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "JPY", "CNY", "HKD", "SGD", "INR", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "RON", "MXN", "BRL", "ZAR", "KRW", "TWD", "ILS", "AED", "TRY"];
-
-function displayName(type: "language" | "currency" | "region", code: string): string {
-  try {
-    return new Intl.DisplayNames(["en"], { type }).of(code) ?? code;
-  } catch {
-    return code;
-  }
-}
-
-const countryOf = (tag: string) => /-([A-Z]{2})$/.exec(tag)?.[1];
-
-function regionLabel(tag: string, all: string[]): string {
-  const country = countryOf(tag);
-  if (!country) return displayName("language", tag);
-  const name = displayName("region", country);
-  // Two languages in one country (Canada, Switzerland, Belgium): name the language too.
-  const shared = all.filter((t) => countryOf(t) === country).length > 1;
-  return shared ? `${name} (${displayName("language", tag.split("-")[0])})` : name;
-}
-
-function sample(tag: string): string {
-  const now = new Date();
-  try {
-    const num = (1234.56).toLocaleString(tag);
-    const date = now.toLocaleDateString(tag, { day: "numeric", month: "short", year: "numeric" });
-    const time = now.toLocaleTimeString(tag, { hour: "numeric", minute: "2-digit" });
-    return `${num} · ${date} · ${time}`;
-  } catch {
-    return tag;
-  }
-}
-
-function tzOffset(tz: string): string {
-  try {
-    const part = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "shortOffset" }).formatToParts(new Date()).find((p) => p.type === "timeZoneName");
-    return part?.value.replace("GMT", "UTC") ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function timeZones(current: string): string[] {
-  let list: string[] = [];
-  try {
-    list = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? [];
-  } catch {
-    list = [];
-  }
-  if (!list.length) list = ["UTC", "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London", "Europe/Paris", "Europe/Berlin", "Asia/Tokyo", "Asia/Singapore", "Australia/Sydney"];
-  if (!list.includes("UTC")) list = ["UTC", ...list];
-  if (current && !list.includes(current)) list = [current, ...list];
-  return list;
-}
+import { REGIONS, regionLabel, sample, timeZones, tzOffset, WEEKDAY } from "../regions";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -96,6 +41,24 @@ export function GeneralSection() {
   /** The currency the region just chosen usually uses, offered under the Region row. */
   const [offer, setOffer] = useState<{ currency: string; region: string } | null>(null);
 
+  /** Money, when it is in another currency than the one chosen here. */
+  const apps = useWorkspace((s) => s.lifeapps);
+  const hasInvestments = apps.some((a) => a.appId === "portfolio" && !a.detached);
+  const [money, setMoney] = useState<MoneyCurrency | null>(null);
+  useEffect(() => {
+    let live = true;
+    void moneyInAnotherCurrency(apps, vault.baseCurrency).then((m) => live && setMoney(m));
+    return () => {
+      live = false;
+    };
+  }, [apps, vault.baseCurrency]);
+  const moveMoney = async (m: MoneyCurrency) => {
+    const answers = await moneyAnswersIn(m.instanceId, vault.baseCurrency, vault.locale);
+    closeSettings();
+    navigate({ t: "app", instanceId: m.instanceId });
+    openWizard("money-hq", { tuneup: m.instanceId, answers });
+  };
+
   // The region and time-zone lists format a sample for every entry (about 500 Intl formatters, 70–150 ms on desktop):
   // they are built when their list opens, so Settings renders at once (MOT-13); the trigger needs only the current one.
   const regionTags = useMemo(() => (REGIONS.includes(vault.locale) ? REGIONS : [vault.locale, ...REGIONS]), [vault.locale]);
@@ -105,11 +68,13 @@ export function GeneralSection() {
     [regionTags],
   );
   const currencyOptions = useMemo<SelectOption[]>(() => {
-    const list = CURRENCIES.includes(vault.baseCurrency) ? CURRENCIES : [vault.baseCurrency, ...CURRENCIES];
-    return list.map((c) => ({ value: c, label: `${c} · ${displayName("currency", c)}` }));
+    return currenciesWith(vault.baseCurrency).map((c) => ({ value: c, label: `${c} · ${currencyName(c)}` }));
   }, [vault.baseCurrency]);
-  const tzCurrent = useMemo<SelectOption[]>(() => [{ value: vault.timezone, label: vault.timezone.replace(/_/g, " ") }], [vault.timezone]);
-  const tzOptions = useCallback((): SelectOption[] => timeZones(vault.timezone).map((tz) => ({ value: tz, label: tz.replace(/_/g, " "), description: tzOffset(tz) })), [vault.timezone]);
+  const { follows, choose: chooseZone } = useTimeZoneChoice();
+  const zone = follows ? SAME_ZONE : vault.timezone;
+  const same = useMemo<SelectOption>(() => ({ value: SAME_ZONE, label: "Same as this computer", description: zoneName(systemZone()) }), []);
+  const tzCurrent = useMemo<SelectOption[]>(() => [same, ...(zone === SAME_ZONE ? [] : [{ value: zone, label: zone.replace(/_/g, " ") }])], [same, zone]);
+  const tzOptions = useCallback((): SelectOption[] => [same, ...timeZones(vault.timezone).map((tz) => ({ value: tz, label: tz.replace(/_/g, " "), description: tzOffset(tz) }))], [same, vault.timezone]);
   const startOptions = useMemo<SelectOption[]>(() => {
     const opts: SelectOption[] = [
       { value: "home", label: "Home" },
@@ -161,14 +126,14 @@ export function GeneralSection() {
 
   return (
     <div>
-      <SectionHeader title="General" description="How Ultranote greets you, formats things and where it opens." />
+      <SectionHeader title="General" />
 
       <Group>
-        <Row id="profile-name" label="Your name" description="Filled in wherever a template asks for your name." htmlFor="st-name">
-          <Input id="st-name" size="sm" value={name} onChange={(e) => setName(e.currentTarget.value)} onBlur={() => commitName()} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} placeholder="Your name" maxLength={80} wrapperClassName="w-[240px]" />
+        <Row id="profile-name" label="Your name" htmlFor="st-name">
+          <Input id="st-name" value={name} onChange={(e) => setName(e.currentTarget.value)} onBlur={() => commitName()} onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()} placeholder="Your name" maxLength={80} wrapperClassName="st-control" />
         </Row>
-        <Row id="locale" label="Region" description={`${fixMinus(numberFormat({}, vault.locale).format(1234567.89))} · dates and times as people write them there.`}>
-          <Select size="sm" value={vault.locale} onValueChange={(v) => void chooseRegion(v)} options={regionCurrent} loadOptions={regionOptions} searchable className="w-[240px]" listWidth={340} aria-label="Region" />
+        <Row id="locale" label="Region" description={`${fixMinus(sample(vault.locale))} · week starts ${WEEKDAY[vault.weekStart] ?? "Monday"}`}>
+          <Select value={vault.locale} onValueChange={(v) => void chooseRegion(v)} options={regionCurrent} loadOptions={regionOptions} searchable className="st-control" listWidth={340} aria-label="Region" />
         </Row>
         {offer && offer.currency !== vault.baseCurrency ? (
           <Block id="currency-offer" className="st-offer">
@@ -193,38 +158,49 @@ export function GeneralSection() {
             </div>
           </Block>
         ) : null}
-        <Row id="timezone" label="Time zone" description={`It’s ${now.toLocaleTimeString(undefined, { timeZone: vault.timezone, hour: "numeric", minute: "2-digit" })} there · ${tzOffset(vault.timezone)}. “Today” and “this week” in databases and apps use it.`}>
-          <Select size="sm" value={vault.timezone} onValueChange={(v) => void setVault({ timezone: v })} options={tzCurrent} loadOptions={tzOptions} searchable className="w-[240px]" listWidth={320} aria-label="Time zone" />
+        <Row id="currency" label="Currency" description={money ? `For new apps and Investments. Money is in ${money.currency}.` : "For new apps and Investments. Money keeps its own."}>
+          <Select value={vault.baseCurrency} onValueChange={(v) => void setVault({ baseCurrency: v })} options={currencyOptions} searchable className="st-control" listWidth={300} aria-label="Currency" />
         </Row>
-        <Row id="week-start" label="First day of the week">
-          <Segmented
-            size="sm"
-            value={String(vault.weekStart) as "0" | "1" | "6"}
-            onValueChange={(v) => void setVault({ weekStart: Number(v) as 0 | 1 | 6 })}
-            options={[
-              { value: "1", label: "Monday" },
-              { value: "0", label: "Sunday" },
-              { value: "6", label: "Saturday" },
-            ]}
-            aria-label="First day of the week"
-          />
-        </Row>
-        <Row id="currency" label="Currency" description="Money, budgets and net worth add up in this currency.">
-          <Select size="sm" value={vault.baseCurrency} onValueChange={(v) => void setVault({ baseCurrency: v })} options={currencyOptions} searchable className="w-[240px]" listWidth={300} aria-label="Currency" />
-        </Row>
-        <Row id="start-page" label="Start page" description="What Ultranote shows when it opens.">
-          <Select size="sm" value={vault.startPage} onValueChange={(v) => void setVault({ startPage: v })} options={startOptions} className="w-[240px]" aria-label="Start page" />
+        {money ? (
+          <Block id="money-currency" className="st-offer">
+            <p className="st-offer-text" role="status">
+              Change Money to {vault.baseCurrency} too? Its amounts keep their numbers; nothing is converted.
+              {hasInvestments ? " Until then Investments isn’t counted in Money’s net worth." : ""}
+            </p>
+            <div className="st-offer-actions">
+              <Button size="sm" variant="secondary" onClick={() => void moveMoney(money)}>
+                Review the change…
+              </Button>
+            </div>
+          </Block>
+        ) : null}
+        <Row id="start-page" label="Start page">
+          <Select value={vault.startPage} onValueChange={(v) => void setVault({ startPage: v })} options={startOptions} className="st-control" aria-label="Start page" />
         </Row>
       </Group>
 
-      <MoreOptions section="general">
+      <MoreOptions section="general" hint="time zone, first day of the week, date format, clock">
         <Group>
-          <Row id="date-format" label="Date format" description="Your region sets this; change it if you write dates differently. A database date column keeps the format chosen in its column menu.">
-            <Select size="sm" value={vault.dateFormat} onValueChange={(v) => void setVault({ dateFormat: v })} options={dateOptions} className="w-[200px]" aria-label="Date format" />
+          <Row id="timezone" label="Time zone" description={`${now.toLocaleTimeString("en-US", { timeZone: vault.timezone, hour: "numeric", minute: "2-digit", hourCycle: vault.clock === 24 ? "h23" : "h12" })} there now. “Today” follows it.`}>
+            <Select value={zone} onValueChange={(v) => void chooseZone(v)} options={tzCurrent} loadOptions={tzOptions} searchable className="st-control" listWidth={320} aria-label="Time zone" />
+          </Row>
+          <Row id="week-start" label="First day of the week">
+            <Segmented
+              value={String(vault.weekStart) as "0" | "1" | "6"}
+              onValueChange={(v) => void setVault({ weekStart: Number(v) as 0 | 1 | 6 })}
+              options={[
+                { value: "1", label: "Monday" },
+                { value: "0", label: "Sunday" },
+                { value: "6", label: "Saturday" },
+              ]}
+              aria-label="First day of the week"
+            />
+          </Row>
+          <Row id="date-format" label="Date format" description="Your region sets this.">
+            <Select value={vault.dateFormat} onValueChange={(v) => void setVault({ dateFormat: v })} options={dateOptions} className="st-control" aria-label="Date format" />
           </Row>
           <Row id="clock" label="Clock">
             <Segmented
-              size="sm"
               value={String(vault.clock) as "12" | "24"}
               onValueChange={(v) => void setVault({ clock: Number(v) as 12 | 24 })}
               options={[

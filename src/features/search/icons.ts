@@ -7,7 +7,7 @@ import {
   EyeOff, FileDown, FilePlus, FilePlus2, History, House, Keyboard, LayoutTemplate, Link, Lock, MoveHorizontal, PanelLeft,
   PanelRight, Replace, Save, Search, Settings, ShieldCheck, Star, StarOff, SunMoon, Trash2, Type, WifiOff, ZoomIn,
   ZoomOut, Palette, Printer, Download, Upload, Archive, Moon, Sun, Monitor, Rows3, CaseSensitive, Activity, Eye, Database, Sheet,
-  ListTodo, Receipt, Landmark, HeartPulse, LayoutGrid, Wallet, Kanban,
+  CalendarPlus, Info, ListChecks, ListTree, NotebookPen, Plus, SquarePen, FileText, FolderInput, FolderKanban, ListTodo, Receipt, Landmark, HeartPulse, LayoutGrid, Wallet, Kanban, HardDrive, LifeBuoy, LogOut, Maximize, Redo2, Undo2,
   type LucideIcon,
 } from "lucide-react";
 
@@ -17,6 +17,13 @@ const MAP: Record<string, LucideIcon> = {
   "arrow-right": ArrowRight,
   calendar: Calendar,
   "calendar-days": CalendarDays,
+  "calendar-plus": CalendarPlus,
+  info: Info,
+  "list-checks": ListChecks,
+  "list-tree": ListTree,
+  "notebook-pen": NotebookPen,
+  plus: Plus,
+  "square-pen": SquarePen,
   "chart-candlestick": ChartCandlestick,
   "candlestick-chart": ChartCandlestick, // lucide alias: the name the seed, life-app manifests and Rust store use
   "chevrons-up-down": ChevronsUpDown,
@@ -25,6 +32,9 @@ const MAP: Record<string, LucideIcon> = {
   "eye-off": EyeOff,
   eye: Eye,
   "file-down": FileDown,
+  "file-text": FileText,
+  "folder-input": FolderInput,
+  "folder-kanban": FolderKanban,
   "file-plus": FilePlus,
   "file-plus-2": FilePlus2,
   history: History,
@@ -70,6 +80,12 @@ const MAP: Record<string, LucideIcon> = {
   "layout-grid": LayoutGrid,
   wallet: Wallet,
   kanban: Kanban,
+  "hard-drive": HardDrive,
+  "life-buoy": LifeBuoy,
+  "log-out": LogOut,
+  maximize: Maximize,
+  "undo-2": Undo2,
+  "redo-2": Redo2,
   "receipt-text": Receipt, // kit registry alias of "receipt" (life-app manifests and the Rust store use this name)
 };
 

@@ -281,15 +281,16 @@ export default async function run({ shots }) {
     // backups. Unticked, it backs up once and automatic backups stay off.
     await u.route('#/settings/data');
     await u.click('Back up now', { within: '.st-dialog' });
-    await u.waitText('Set a backup password', 8000);
-    const pwForm = await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Set a backup password/.test(d.innerText));return d?{text:d.innerText.replace(/\\s+/g,' '),box:d.querySelector('[role=checkbox]')?.getAttribute('aria-checked')??d.querySelector('[role=checkbox]')?.getAttribute('data-state')}:null`);
-    check(!!pwForm && /Also back up automatically/.test(pwForm.text) && /Save and back up/.test(pwForm.text), `Back up now password dialog: ${JSON.stringify(pwForm)}`);
+    await u.waitText('Also back up automatically', 8000);
+    const pwForm = await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Also back up automatically/.test(d.innerText));return d?{text:d.innerText.replace(/\\s+/g,' '),box:d.querySelector('[role=checkbox]')?.getAttribute('aria-checked')??d.querySelector('[role=checkbox]')?.getAttribute('data-state')}:null`);
+    check(!!pwForm && /Also back up automatically/.test(pwForm.text) && /Type my own/.test(pwForm.text), `Back up now password dialog: ${JSON.stringify(pwForm)}`);
     check(!!pwForm && (pwForm.box === 'true' || pwForm.box === 'checked'), `"Also back up automatically" is not ticked by default: ${pwForm?.box}`);
     await u.shot('02a-backup-password');
-    await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Set a backup password/.test(d.innerText));d.querySelector('[role=checkbox]').click()`);
+    await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Also back up automatically/.test(d.innerText));d.querySelector('[role=checkbox]').click()`);
+    await u.click('Type my own');
     await u.fill('Backup password', 'hollow-pigeon-saffron-42');
-    await u.fill('Confirm', 'hollow-pigeon-saffron-42');
-    await waitFor(async () => clickExact(s, 'Save and back up'), 6000, 'Save and back up').catch(() => problems.push('"Save and back up" never enabled'));
+    await u.fill('Confirm password', 'hollow-pigeon-saffron-42');
+    await s.exec(`const d=[...document.querySelectorAll('[role=dialog]')].find(d=>/Also back up automatically/.test(d.innerText));[...d.querySelectorAll('button')].find(b=>b.textContent.trim()==='Back up now').click()`);
     const backedUp = await waitFor(async () => {
       const l = await call(s, 'snapshot_list', {});
       return l.length ? l : null;
@@ -307,7 +308,8 @@ export default async function run({ shots }) {
     await sleep(600);
     if (habits) {
       await u.route(`#/app/${habits.id}/checkin`);
-      await waitFor(async () => (await crumbs(s)).includes('Check-in'), 8000, 'the Check-in crumb').catch(async () => problems.push(`Habits check-in crumbs: ${JSON.stringify(await crumbs(s))}`));
+      const openTab = () => s.exec(`return document.querySelector('.emp-band [role=tab][data-state=active]')?.textContent.trim() ?? ''`);
+      await waitFor(async () => (await openTab()) === 'Check-in', 8000, 'the Check-in tab').catch(async () => problems.push(`Habits check-in opens the tab "${await openTab()}"`));
     }
 
     // ── Favourites follow the page tree; an old list written back can't bring a trashed page back.
@@ -482,7 +484,7 @@ export default async function run({ shots }) {
     // ── Change password: one dialog, one password prompt.
     await u.route('#/settings/security');
     await u.waitText('Your workspace is encrypted', 10000);
-    await u.click('Change password', { within: '.st-dialog' });
+    await u.click('Change password…', { within: '.st-dialog' });
     await u.waitText('Current password', 8000);
     await u.fill('Current password', PASSWORD);
     await u.fill('New password', NEW_PASSWORD);

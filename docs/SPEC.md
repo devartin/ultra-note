@@ -1,5 +1,10 @@
 Product renamed to Ultranote on 2026-11-26; 'EMP' below refers to the same product.
 
+> **What is still in force:** §9 (security), §10 (storage) and §11 (commands and types) describe the app as it is. For names,
+> screens and behaviour [`design/ULTRANOTE-1.0.md`](design/ULTRANOTE-1.0.md) wins, for looks [`design/LOOK.md`](design/LOOK.md).
+> Names in older sections map to today's: vault = workspace, Life OS = Tasks, Money HQ = Money, Portfolio = Investments,
+> Tax Organizer = Taxes. The bundle identifier is `com.devartin.ultranote`.
+
 # EMP v1 Build Spec
 
 > **Status:** authoritative for v1.0. Implementers take names and numbers from this file exactly.
@@ -402,7 +407,8 @@ When there are more than 8 categories, show the top 7 and group the rest as "Oth
 | Large | 15px | 17.5 |
 
 **Zoom and measure**
-- Zoom ranges from 80% to 150% in 10% steps (`⌘+`, `⌘−`, `⌘0`), applied through webview zoom.
+- Zoom ranges from 80% to 150% in 10% steps, then 175% and 200% (`⌘+`, `⌘−`, `⌘0`), applied through webview zoom (`app_set_zoom`)
+  and remembered per device. In a browser the browser zooms.
 - The editor column is at most 720px wide.
 - The per-page "small text" option sets the editor body to 14/22.
 
@@ -2480,7 +2486,7 @@ type RichText = { text:string; marks?:{ type:'bold'|'italic'|'underline'|'strike
 type Money = { amount:string; currency:string };
 type DateValue = { start:string; end?:string; time:boolean; tz?:string };   // start/end: 'YYYY-MM-DD' if !time else RFC3339
 interface Rect { r0:number; c0:number; r1:number; c1:number }               // inclusive, 0-based
-interface FileGrant { grantId:Id; displayName:string; size:number }
+interface FileGrant { grantId:Id; displayName:string; size:number; folder?:true }   // folder (1.0): a folder, chosen or dropped
 type SymbolKey = string;                                                     // 'AAPL:XNAS', 'VOD:XLON', 'BTC:CRYPTO', 'EURUSD:FX'
 interface Insight { id:string; appInstanceId:Id; ruleId:string; severity:'info'|'tip'|'warn'|'critical'; title:string; body:string;
   math?:{ label:string; value:string; source?:string }[]; actions:{ label:string; route:Route }[]; mutedUntil?:Ts }
@@ -2501,6 +2507,10 @@ app_ready({ marks:Record<string,number> }) → void
 app_reveal_data_dir({}) → void
 app_reveal_logs({}) → void   // 1.0: opens <data>/logs (Settings › About)
 app_quit({}) → void
+app_flushed({}) → void   // 1.0: the page's answer to `app:will-quit` once its last saves are in; the quit goes on (it waits 1.5 s at most)
+clipboard_copy_secret({ text:string }) → { seconds:number }   // 1.0: copies from Rust (concealed on macOS), cleared after vault.clipboardClearSeconds (30 before a workspace is open), on lock and on quit, only if the clipboard still holds it. UNSUPPORTED on a phone
+clipboard_clear_secret({}) → void   // 1.0: clears it now, under the same condition
+app_set_zoom({ factor:number }) → void   // 1.0: zooms the main window through the webview, clamped to 0.8–2; nothing on a phone
 app_check_update({}) → { available:boolean; current:string; version?:string; notes?:string; url?:string }   // 1.0: GitHub latest release via NetGuard (updater connector); OFFLINE in offline mode, NETWORK when unreachable; user action or the "check automatically" switch only
 app_install_update({ onEvent }) (job) ⇒ void
 open_external({ url:string }) → void                                                     // §9.13: https|http(warn)|mailto; emits open-external:confirm unless host remembered
@@ -2513,13 +2523,15 @@ network_set_offline({ offline:boolean }) → { offline:boolean }
 
 #### Vault and security
 ```ts
-interface VaultStatus { state:'uninitialized'|'locked'|'unlocked'; encrypted:boolean; vaultId?:string;
+interface VaultStatus { state:'uninitialized'|'locked'|'unlocked'|'unavailable' /* 1.0: a workspace is there but did not open */; openError?:string /* SCHEMA_TOO_NEW | INTEGRITY | IO | MISSING | KEY_UNAVAILABLE … */; keyReplaced?:boolean /* its lost device key was replaced: saved API keys and sign-ins are gone */; encrypted:boolean; vaultId?:string;
   kdf?:{ mKiB:number; t:number; p:number; estMs:number; belowStandard:boolean }; recoveryConfirmed:boolean;
   autoLock:AutoLock; failedAttempts:number; retryAfterMs:number; schemaVersion:number; pendingMigrations:number;
   keychainAvailable:boolean; integrity:'ok'|'warning'|'unchecked'; reauthValidUntil?:Ts }
 interface AutoLock { idleMinutes:number|null; onSleep:boolean; onScreenLock:boolean; onBlurMinutes:number|null; maxSessionHours:number|null }
 vault_status({}) → VaultStatus
-vault_create({ password?:string; profile:'standard'|'high'; autoLock:AutoLock }) → { status:VaultStatus; recoveryWords?:string[] }   // password omitted = unencrypted
+vault_open_retry({ resetKey?:boolean }) → VaultStatus   // 1.0: tries again while the state is 'unavailable'; resetKey replaces a device key the system does not hand out (unencrypted workspaces only)
+vault_open_options({}) → { snapshots:SnapshotInfo[]; vaults:VaultDirInfo[] }   // 1.0: while 'unavailable': backups of that workspace (snapshot_grant works for them) and other workspaces here (backup_vault_open works)
+vault_create({ password?:string; profile:'standard'|'high'; autoLock:AutoLock; startNew?:boolean /* needed while 'unavailable' */ }) → { status:VaultStatus; recoveryWords?:string[] }   // password omitted = unencrypted
 vault_unlock({ password:string }) → VaultStatus                       // BAD_PASSWORD | RATE_LIMITED{retryAfterMs}
 vault_unlock_recovery({ words:string[]; newPassword:string }) → VaultStatus
 vault_lock({ reason?:'manual' }) → void
@@ -2553,7 +2565,7 @@ secret_delete({ id:Id }) → void
 #### Settings and kv
 ```ts
 interface DeviceSettings { theme:'system'|'light'|'dark'|'midnight'; accent:'iris'|'ocean'|'jade'|'amber'|'ruby'|'orchid'|'graphite';
-  density:'comfortable'|'compact'; textSize:'s'|'m'|'l'; motion:'system'|'reduced'|'full'; effects:'auto'|'full'|'reduced';
+  density:'comfortable'|'compact'; textSize:'s'|'m'|'l'|'xl'; motion:'system'|'reduced'|'full'; effects:'auto'|'full'|'reduced';
   contrast:'system'|'more'; numberColors:'standard'|'cvd'|'eastasian'|'mono'; readableFont:boolean; letterSpacing:boolean;
   updates:'off'|'check'; language:string }
 interface VaultSettings { profileName:string; baseCurrency:string; locale:string; timezone:string; weekStart:0|1|6;
@@ -2586,13 +2598,13 @@ snapshot_reveal({}) → void   // 1.0: opens the folder new snapshots go to
 snapshot_grant({ id:string }) → FileGrant   // 1.0: a restore grant for a listed snapshot (then backup_restore)
 backup_vaults({}) → { dir:string; current:boolean; encrypted:boolean; createdDay:string|null; restoredAt:Ts|null; modifiedAt:Ts|null }[]   // 1.0: every vault directory on this computer (plaintext metadata only), so Settings can switch back after a restore
 backup_vault_open({ dir:string }) → void   // 1.0: makes another listed vault the one to open and restarts into it
-import_detect({ grantId:Id }) → { kind:'markdown'|'markdown_folder'|'notion_zip'|'csv'|'xlsx'|'ofx'|'qfx'|'qif'|'ics'|'empbackup'|'unknown'; details:Record<string,unknown> }
-import_markdown({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; warnings:string[]; rootIds:Id[] }
+import_detect({ grantId:Id }) → { kind:'markdown'|'document'|'markdown_folder'|'notion_zip'|'csv'|'xlsx'|'ofx'|'qfx'|'qif'|'ics'|'empbackup'|'unknown'; details:Record<string,unknown> }
+import_markdown({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; databases:number; rows:number; sheets:number; warnings:string[]; rootIds:Id[] }   // 1.0: also .txt, .docx and .html files; in a folder or zip CSV files become databases (notes in the folder of the same name go on their rows) and .xlsx/.xls/.ods files spreadsheets; what is left out is counted by kind in warnings
 import_notion({ grantId:Id; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { pages:number; databases:number; rows:number; assets:number; unresolved:{ title:string; ref:string }[]; warnings:string[] }
 import_ics({ grantId:Id; target:'calendar'|{ databaseId:Id }; onEvent }) (job) ⇒ { events:number }
 import_undo({ importJobId:Id }) → { removed:number }
 export_pages({ pageIds:Id[]; format:'markdown'|'json'|'pdf'; includeChildren:boolean; includeAssets:boolean; grantId:Id; onEvent }) (job) ⇒ { files:number }   // (reauth) when vault encrypted
-export_everything({ grantId:Id; onEvent }) (reauth)(job) ⇒ { bytes:number }
+export_everything({ grantId:Id; onEvent }) (reauth)(job) ⇒ { bytes:number; counts:{ pages:number; databases:number; rows:number; spreadsheets:number; files:number; events:number } }   // every page and row as Markdown with its files, databases as CSV, spreadsheets as XLSX, imported and Google calendars and databases with a calendar as .ics; manifest.json holds the counts
 ```
 PDF export is driven by the frontend, which prints the page to a hidden print window with `window.print()`. `export_pages` with `format:'pdf'` returns `UNSUPPORTED` in v1. Native print-to-PDF is P1.
 
@@ -2603,6 +2615,7 @@ workspace_list({}) → Workspace[]
 workspace_create({ name:string; icon?:Icon }) → Workspace
 workspace_update({ id:Id; patch:{ name?:string; icon?:Icon|null; favorites?:Id[]; defaults?:Workspace['defaults'] } }) → Workspace
 workspace_open({ id:Id }) → { workspace:Workspace; pages:PageMeta[]; recents:Id[]; lastRoute?:Route; lifeapps:LifeAppInstance[] }
+workspace_delete({ id:Id }) → void   // for good, with everything in it; INVALID for the only workspace
 ```
 
 #### Pages and docs
@@ -2619,12 +2632,16 @@ page_delete({ ids:Id[] }) → void
 page_restore({ ids:Id[] }) → PageMeta[]                                                               // restores to root if parent gone
 page_purge({ ids:Id[] }) → void
 trash_list({ workspaceId:Id; q?:string }) → PageMeta[]
-trash_empty({ workspaceId:Id; onEvent }) (job) ⇒ { purged:number }
-page_backlinks({ id:Id }) → { sourceId:Id; sourceTitle:string; sourceIcon?:Icon; blockId?:string; snippet:string }[]
+trash_empty({ workspaceId:Id; onEvent }) (job) ⇒ { purged:number }                                     // 1.0: pages and deleted rows
+trash_rows({ workspaceId:Id; databaseId?:Id; q?:string }) → TrashedRows[]                             // 1.0: { ids:Id[]; count:number; title:string; icon?:Icon; databaseId:Id; databaseTitle:string; databaseIcon?:Icon; appInstanceId?:Id; deletedAt:Ts }, newest first. A split's parts and sub-tasks deleted with their row are inside its line; more than 20 rows of one database deleted in one go are one line. Not listed: a habit's tick taken back, a new row left without a name, the parts a new split replaced. Back with db_rows_restore, out for good with the retention days
+trash_rows_purge({ ids:Id[] }) → void                                                                 // 1.0: INVALID for a row that is not in Trash
+page_backlinks({ id:Id }) → { sourceId:Id; sourceTitle:string; sourceIcon?:Icon; blockId?:string; snippet:string; sourceKind?:'row'; sourcePath?:string[] }[]   // 1.0: links in the notes of database rows too (sourceKind 'row', sourcePath = its database, root first)
+page_unlinked_mentions({ id:Id; limit:number }) → (as page_backlinks)[]                                // 1.0: places that say the title (4 letters or more) as whole words without linking here, newest first
 page_outline({ id:Id }) → { blockId:string; level:1|2|3; text:string }[]
 page_get_block({ pageId:Id; blockId:string }) → { node:TipTapNode }|null
 template_list({ workspaceId:Id }) → { id:string; title:string; icon?:Icon; builtin:boolean; category:string; kind:PageKind }[]
 template_apply({ templateId:string; workspaceId:Id; parentId:Id|null }) → PageMeta
+template_get({ templateId:string }) → { title:string; doc:TipTapDoc }                                 // 1.0: new block ids; @today, @tomorrow, @yesterday and @time typed in it are filled in (as in template_apply and a daily note made from it: workspace_update patch dailyTemplateId)
 page_set_template({ id:Id; template:boolean }) → PageMeta
 daily_note_open({ date:string /*YYYY-MM-DD*/ }) → PageMeta                                            // creates from template if missing
 page_print({}) → void   // 1.0: the system print dialog for the open page ("Save as PDF" / "Print to file"); PDF export
@@ -2692,7 +2709,7 @@ db_query({ databaseId:Id; viewId?:Id; override?:{ filter?:Filter; sorts?:Sort[];
 db_query_range({ databaseId:Id; viewId:Id; dateProp:Id; from:string; to:string }) → RowDTO[]
 db_chart_data({ databaseId:Id; viewId?:Id; filter?:Filter; spec:ChartSpec; maxPoints?:number })
   → { x:(string|number)[]; series:{ key:string; label:string; color?:string; values:(number|null)[] }[]; currency?:string; links?:{ source:number; target:number; value:number }[] }
-db_row_get({ id:Id }) → { row:RowDTO; doc:TipTapDoc|null; docRev:Rev; databaseId:Id; prevId?:Id; nextId?:Id }
+db_row_get({ id:Id }) → { row:RowDTO; doc:TipTapDoc|null; docRev:Rev; databaseId:Id; prevId?:Id; nextId?:Id; deletedAt?:Ts }   // deletedAt (1.0): the row is in Trash
 db_rows_preview({ ids:Id[] }) → Record<Id, { lines:{ kind:'h'|'p'|'li'|'todo'|'done'; text:string }[]; imageId?:Id }>   // 1.0: board/gallery card previews in one call (≤ 500 ids)
 db_row_create({ databaseId:Id; values?:Record<Id,CellValue>; afterId?:Id; viewId?:Id; templateId?:Id }) → RowDTO
 db_rows_update({ updates:{ id:Id; values:Record<Id,CellValue|null>; baseRev?:Rev }[] }) → RowDTO[]          // ≤ 1,000 per call
@@ -2704,10 +2721,11 @@ db_view_create({ databaseId:Id; name:string; layout:Layout; fromViewId?:Id }) �
 db_view_update({ id:Id; patch:Partial<Omit<View,'id'|'sortKey'>> }) → View
 db_view_delete({ id:Id }) → void
 db_view_reorder({ id:Id; beforeId?:Id; afterId?:Id }) → View
-db_relation_options({ propertyId:Id; search:string; limit:number }) → { id:Id; title:string; icon?:Icon }[]
+db_view_restore({ id:Id }) → View                                                            // 1.0: undo of db_view_delete (same id and place)
+db_relation_options({ propertyId:Id; search:string; limit:number; ids?:Id[] }) → { id:Id; title:string; icon?:Icon }[]   // 1.0: with ids (≤ 500), exactly those rows' titles
 db_formula_check({ databaseId:Id; expression:string }) → { ok:boolean; type?:string; error?:{ message:string; from:number; to:number }; preview:string[] }
-db_import_csv({ grantId:Id; target:{ databaseId:Id; mapping:Record<string,Id|'new'|'skip'> } | { workspaceId:Id; parentId:Id|null; title:string }; onEvent }) (job) ⇒ { databaseId:Id; inserted:number }
-db_import_preview({ grantId:Id }) → { columns:{ name:string; inferred:PropType; sample:string[] }[]; rows:number; delimiter:string; encoding:string; sheets?:string[] }
+db_import_csv({ grantId:Id; target:{ databaseId:Id; mapping:Record<string,Id|'new'|'skip'>; matchBy?:Id } | { workspaceId:Id; parentId:Id|null; title:string }; onEvent }) (job) ⇒ { databaseId:Id; inserted:number; updated:number; unchanged:number }   // 1.0: matchBy = rows that show the same value in that property are updated (mapped, non-empty cells only), the others added; import_undo puts the old values back
+db_import_preview({ grantId:Id; match?:{ databaseId:Id; mapping:Record<string,Id|'new'|'skip'> } }) → { matches?:Record<Id,number>; columns:{ name:string; inferred:PropType; sample:string[] }[]; rows:number; delimiter:string; encoding:string; sheets?:string[] }
 db_export({ databaseId:Id; viewId?:Id; format:'csv'|'xlsx'; grantId:Id; onEvent }) (job) ⇒ { rows:number }
 row_secret_reveal({ rowId:Id; propertyId:Id }) (reauth) → { value:string }                    // only command that returns a secret; UI clears after 30 s
 ```
@@ -2733,18 +2751,22 @@ sheet_resize({ sheetId:Id; axis:'rows'|'cols'; indices:number[]; size:number|'au
 sheet_merge({ sheetId:Id; rect:Rect; merge:boolean }) → void
 sheet_freeze({ sheetId:Id; rows:number; cols:number }) → SheetMeta
 sheet_copy({ sheetId:Id; rect:Rect }) → { tsv:string; html:string; clip:string }
-sheet_paste({ sheetId:Id; at:{ row:number; col:number }; clip?:string; tsv?:string; html?:string; mode:'all'|'values'|'formats'|'formulas'; visible:Rect }) → { changed:PackedCells; dirtyRects:{ sheetId:Id; rect:Rect }[] }
+sheet_paste({ sheetId:Id; at:{ row:number; col:number }; clip?:string; tsv?:string; html?:string; cutFrom?:{ sheetId:Id; rect:Rect }; over?:Rect; mode:'all'|'values'|'formats'|'formulas'; visible:Rect }) → { changed:PackedCells; dirtyRects:{ sheetId:Id; rect:Rect }[]; pasted?:Rect }
   // 1.0: or grantId?:Id (an import grant of a CSV/TSV file, ≤ 20 MB) instead of clipboard content: "CSV into this sheet at …"
 sheet_fill({ sheetId:Id; source:Rect; target:Rect; mode:'series'|'copy' }) → { changed:PackedCells }
-sheet_sort({ sheetId:Id; rect:Rect; keys:{ col:number; dir:'asc'|'desc' }[]; hasHeader:boolean }) → { changed:PackedCells }
+sheet_sort({ sheetId:Id; rect:Rect; keys:{ col:number; dir:'asc'|'desc' }[]; hasHeader:boolean; only?:boolean }) → { changed:PackedCells; sorted?:Rect }
 sheet_find({ workbookId:Id; query:string; matchCase:boolean; wholeCell:boolean; inFormulas:boolean }) → { sheetId:Id; row:number; col:number }[]
 sheet_replace({ workbookId:Id; query:string; replacement:string; matchCase:boolean; wholeCell:boolean }) → { count:number }
-sheet_add({ workbookId:Id; name?:string; afterId?:Id }) → SheetMeta
+sheet_add({ workbookId:Id; name?:string; afterId?:Id; content?:{ cells:{ row:number; col:number; input:string; style?:CellStyle }[]; colWidths?:[number,number][]; frozen?:[number,number] } }) → SheetMeta   // 1.0: content = the sheet comes filled, one undo step; a taken name gets a number
 sheet_update({ id:Id; patch:{ name?:string; color?:BlockColor|null; hidden?:boolean } }) → SheetMeta
 sheet_remove({ id:Id }) → void
 sheet_reorder({ id:Id; beforeId?:Id; afterId?:Id }) → SheetMeta
 sheet_named_range_set({ workbookId:Id; name:string; ref:string|null }) → void
 sheet_cond_format_set({ sheetId:Id; rules:CondFormatRule[] }) → void
+sheet_list_set({ sheetId:Id; rects:Rect[]; list:{ values?:string[]; range?:string; strict:boolean }|null }) → void   // 1.0: dropdown list on cells; sheet_get_range returns them as lists?:{ rect:Rect; values?:string[]; range?:string; strict:boolean }[]
+sheet_list_values({ sheetId:Id; row:number; col:number }) → { values:string[]; strict:boolean } | null
+sheet_table_at({ sheetId:Id; rect:Rect }) → { body:Rect; room:number; columns:{ name:string; kind:'number'|'date'|'text'|'empty'; numFmt?:string; distinct:number }[] }   // 1.0: the table around a selection, for "Summarize this table"
+sheet_version_preview({ id:Id; sheet?:number }) → { sheets:string[]; sheet:number; cells:PackedCells; styles:Record<number,CellStyle>; rows:number; cols:number }   // 1.0: one sheet of a workbook version, first 200 rows and 26 columns. A change to a spreadsheet first keeps an `auto` version of what was there, at most one an hour (4 h above 20,000 cells, a day above 100,000)
 sheet_chart_set({ sheetId:Id; chart:{ id?:Id; spec:ChartSpec & { range:string }; anchor:Rect } | { id:Id; delete:true } }) → void
 sheet_undo({ workbookId:Id }) → { changedSheets:Id[] }
 sheet_redo({ workbookId:Id }) → { changedSheets:Id[] }
@@ -2771,11 +2793,13 @@ asset_import_url({ workspaceId:Id; url:string }) → AssetDTO   // remote image 
 #### Search
 ```ts
 interface SearchHit { id:Id; kind:'page'|'row'|'database'|'sheet'|'block'|'asset'|'event'; title:string; icon?:Icon; path:string[];
-  snippet?:{ text:string; ranges:[number,number][] }; blockId?:string; score:number; updatedAt:Ts; start?:string }
+  snippet?:{ text:string; ranges:[number,number][] }; blockId?:string; score:number; updatedAt:Ts; start?:string; missing?:string[] }   // missing (1.0): the words of the query a near match lacks; near matches come last and only when fewer than 3 items hold every word
   // 1.0: 'event' = an imported or Google Calendar event: id `ev:<calendarId>|<eventId>`, path = [calendar name],
   // start = when it (or a series' next instance) starts; location and notes give the snippet.
-search_query({ q:string; filters?:{ in?:Id; type?:SearchHit['kind'][]; db?:Id; edited?:{ from?:Ts; to?:Ts } }; limit:number; reqId:number })
+search_query({ q:string; filters?:{ in?:Id; type?:SearchHit['kind'][]; db?:Id; edited?:{ from?:Ts; to?:Ts } }; workspaceId?:Id; limit:number; reqId:number })
   → { reqId:number; hits:SearchHit[]; indexReady:boolean; tookMs:number }      // also parses in:/type:/db:/edited: operators inside q
+  // 1.0 matching: every word also matches as a beginning, in its other plural form and, when nothing else does, one slip
+  // of the keys away; numbers in any spelling ("14,250", "14250"); rows by amount, date and linked row as shown.
 search_status({}) → { ready:boolean; docs:number; building:boolean; progress?:number }
 search_reindex({ onEvent }) (job) ⇒ void
 ```
@@ -2811,13 +2835,16 @@ interface LifeOsToday { tasksDatabaseId:Id|null; open:number; dueToday:number; o
 interface LifeOsList { id:Id; name:string; icon?:Icon; status:{ id:Id; name:string; color:string }|null; outcome:string; deadline:string|null;
   areaName:string|null; done:number; total:number; next:{ id:Id; title:string }|null }
 interface HabitView { id:Id; name:string; icon?:Icon; type:'yes_no'|'count'|'duration'|'quantity'|'avoid'; schedule:'daily'|'x_per_week'|'weekdays'|'every_n_days';
-  perWeek:number; everyN:number|null; time:'morning'|'afternoon'|'evening'|'anytime'; target:number|null; unit:string; cue:string; due:boolean;
+  perWeek:number; everyN:number|null; time:'morning'|'afternoon'|'evening'|'anytime'; target:number|null; unit:string; cue:string;
+  due:boolean; weekDone:number;   // due: scheduled, not skipped; a weekly target only while checked in today or not met this week. weekDone: days checked in since Monday
   today:{ rowId:Id; status:'done'|'partial'|'skipped'|'missed'|'frozen'; value:number|null }|null; streak:number; best:number; rate30:number;
   heat:number[] }   // heat: heatDays codes, oldest first ending today: 0 not scheduled · 1 missed / not yet · 2 skipped · 3 frozen · 4 partly done · 5 done · 6 before the habit started
                     // (weekly targets: an unchecked day is 1 only in a finished week below the target); streak counts weeks for weekly targets
-interface HabitsView { habitsDatabaseId:Id|null; logDatabaseId:Id|null; due:number; done:number; week:number; monthCheckins:number;
-  weekly:{ week:string; pct:number }[]; habits:HabitView[] }   // weekly: up to 12 weeks (none before the first expected check-in), empty when heatDays is 0
-lifeos_today({ instanceId:Id; today:string }) → LifeOsToday           // 1.0: counts, Home's to-dos (≤ 20: Top 3, overdue, due or scheduled today), 7-day done by area, today's daily note
+interface HabitsView { habitsDatabaseId:Id|null; logDatabaseId:Id|null; due:number; done:number; week:number|null; grace:'strict'|'never_miss_twice'|'skip_days'; monthCheckins:number;
+  weekly:{ week:string; pct:number }[]; habits:HabitView[] }   // weekly: up to 12 calendar weeks (Mondays; none that expected nothing), empty when heatDays is 0
+// Habits rule for `week`, `weekly` and `rate30`: a partly done day is half a day (it keeps a streak, it is not "done"); a habit counts from its start,
+// up to its own target; what can still be done (today, or a weekly target with days left) is not missed yet. week is null when nothing could be missed.
+lifeos_today({ instanceId:Id; today:string }) → LifeOsToday           // 1.0: counts, Home's to-dos (≤ 20: Top 3, overdue, due today, planned for today or before; dueToday: these without the overdue and Top 3-only ones), 7-day done by area, today's daily note
 lifeos_lists({ instanceId:Id }) → LifeOsList[]                         // 1.0: list progress and next task from one pass over the tasks
 habits_view({ instanceId:Id; today:string; heatDays:number }) → HabitsView   // 1.0: heatDays 0–366 (Home: 0); streaks = the habit's streak columns (one implementation)
 // These three: every figure is as of the request's `today`; a timed date counts on its day in the Settings time zone. A malformed request
@@ -2871,15 +2898,15 @@ finance_rule_upsert({ instanceId:Id; rule:Omit<Rule,'id'|'timesApplied'> & { id?
 finance_rule_delete({ instanceId:Id; id:Id }) → void
 finance_rules_apply({ instanceId:Id; scope:'uncategorized'|'all'; dryRun:boolean; onEvent }) (job) ⇒ { changed:number; sample:{ rowId:Id; from?:string; to:string }[] }
 finance_recurring_detect({ instanceId:Id }) → { payee:string; cadence:'weekly'|'biweekly'|'monthly'|'quarterly'|'yearly'; amount:Money; nextDue:string; confidence:number; rowIds:Id[]; priceChange?:{ from:string; to:string } }[]
-finance_recurring_accept({ instanceId:Id; items:{ payee:string; cadence:string; amount:Money; nextDue:string; kind:'bill'|'subscription'|'income' }[] }) → { created:Id[] }
+finance_recurring_accept({ instanceId:Id; items:{ payee:string; cadence:string; amount:Money; nextDue:string; kind:'bill'|'subscription'|'income'|'transfer' }[] }) → { created:Id[] }
 finance_debt_plan({ debts:{ name:string; balance:string; aprPct:string; minPayment:string }[]; strategy:'avalanche'|'snowball'|'hybrid'|'custom'; extraMonthly:string; order?:string[]; startMonth:string })
   → { strategies:{ strategy:string; months:number; payoffDate:string; totalInterest:string; interestSavedVsMin:string }[];
       schedule:{ month:string; balances:Record<string,string>; payments:Record<string,string> }[] }      // schedule for requested strategy
 finance_forecast({ instanceId:Id; horizonDays:number; band:boolean }) → { t:string[]; balance:number[]; p10?:number[]; p90?:number[]; threshold?:number; breaches:{ date:string; accountId:Id; amount:string; topOutflows:string[] }[] }
 finance_amortization({ principal:string; annualRatePct:string; termMonths:number; extraMonthly?:string; startDate:string }) → { payment:string; totalInterest:string; payoffDate:string; rows:{ n:number; date:string; payment:string; principal:string; interest:string; balance:string }[] }
-finance_goal_plan({ target:string; by:string; current:string; annualYieldPct:string }) → { monthlyRequired:string; onTrack:boolean }
+finance_goal_plan({ target:string; by:string; current:string; annualYieldPct:string }) → { monthlyRequired:string; onTrack:boolean; monthsLeft:number }
 finance_ledger({ instanceId:Id }) → FinanceLedger      // ULTRANOTE-1.0 §5: cached ledger, exact balances, option keys
-finance_txns_query({ instanceId:Id; filter?:'all'|'review'|'uncategorized'|'transfers'|'income'; accountId?:Id; search?:string; offset:number; limit:number }) → FinanceTxnPage
+finance_txns_query({ instanceId:Id; filter?:'all'|'review'|'uncategorized'|'transfers'|'income'; accountId?:Id; search?:string; offset:number; limit:number; categoryId?:Id; from?:string; to?:string }) → FinanceTxnPage   // 1.0: from and to are dates, both included; a split counts by its parts' categories, and the totals are then that category's
 finance_txns_update({ instanceId:Id; updates:{ id:Id; categoryId?:Id|null; memo?:string; date?:string; amount?:string; cleared?:'uncleared'|'cleared'|'reconciled'; reviewed?:boolean; payee?:string; accountId?:Id }[] }) → { updated:number }   // payee: found or added in Payees (an imported row keeps its bank text); accountId: moves it with its split parts (not a transfer); a new amount on one side of a mirrored transfer moves the other side (fix1 walk-enc#2)
 finance_txn_create({ instanceId:Id; date:string; payee:string; amount:string; accountId:Id; categoryId?:Id; memo?:string }) → { id:Id }
 finance_txn_split({ instanceId:Id; parentId:Id; parts:{ categoryId:Id; amount:string }[] }) → { parts:number }
@@ -2888,7 +2915,32 @@ finance_goal_upsert({ instanceId:Id; id?:Id; name?:string; target?:string; date?
 finance_budget_assign_many({ instanceId:Id; month:string; items:{ categoryId:Id; amount:string }[] }) → { toBeAssigned:string; categories:{ categoryId:Id; available:string }[] }
 finance_account_create({ instanceId:Id; name:string; type:string; opening?:string; institution?:string; apr?:number; limit?:string; minPayment?:string; onBudget?:boolean }) → { id:Id }
 finance_txns_delete({ instanceId:Id; ids:Id[] }) → { ids:Id[] }   // 1.0: deletes a split with its parts; returns every row deleted (for db_rows_restore)
+finance_account_update({ instanceId:Id; id:Id; name?:string; type?:string; institution?:string; balanceToday?:string; apr?:number|null; limit?:string|null; minPayment?:string|null; onBudget?:boolean; closed?:boolean }) → { id:Id }   // 1.0: only what is given changes, null clears; balanceToday (cards and loans: the amount owed, either sign) sets the opening balance so that today's balance reads that
+finance_category_upsert({ instanceId:Id; id?:Id; name?:string; group?:string; target?:string|null; essential?:boolean; rollover?:boolean }) → { id:Id }   // 1.0: no id adds one (name and group needed); group by its name as finance_ledger gives it; a name in use is refused
+finance_category_delete({ instanceId:Id; id:Id; moveTo?:Id }) → { ids:Id[]; moved:Id[] }   // 1.0: to Trash; its transactions get the category moveTo, or none (moved lists them, for an undo)
+finance_recurring_upsert({ instanceId:Id; id?:Id; name?:string; amount?:string; cadence?:string; nextDue?:string; kind?:'bill'|'subscription'|'income'|'transfer'; accountId?:Id|null; toAccountId?:Id|null; categoryId?:Id|null }) → { id:Id }   // 1.0: no id adds one (name, amount, cadence and nextDue needed); amount without a sign (only income comes in)
+finance_txn_link_transfer({ instanceId:Id; id:Id; accountId:Id|null }) → { id:Id|null; created:boolean }   // 1.0: makes a transaction a transfer: links the opposite amount in accountId within 3 days, else adds it; null unlinks
+finance_category_history({ instanceId:Id; month:string; months:number }) → { currency:string; months:string[]; rows:{ categoryId?:Id; name:string; group:string; amounts:string[]; total:string; average:string }[]; totals:string[]; averageOver:number }   // 1.0: spending per category in each of the 1 to 36 months up to month, oldest first; splits by their parts, transfers do not count; average over the averageOver finished months
+finance_payee_rename({ instanceId:Id; from:string; to:string }) → { renamed:number; undo:{ id:Id; values:Record<Id,CellValue|null> }[] }   // 1.0: every transaction shown as (or printed by the bank as) from gets to, and from joins the payee's Aliases for the next import; undo = the changed cells as they were (db_rows_update)
 ```
+
+> **Note (1.0 power pass, 2026-12-24; additive).** *Import.* `ImportMapping` gains `kind?:number`, a column of words that says
+> which way the money went (`debit`/`credit`, `DR`/`CR`, `Af`/`Bij`; guessed only when no amount carries a sign), and
+> `account?:number`, the column naming each row's account in a file that holds several (YNAB, Monarch, Mint).
+> `finance_import_start` also returns `dateAmbiguity?:string[]` (the file fits MM/DD and DD/MM: the person says which; the
+> guess follows their date setting), `fileAccounts?:string[]` and `warnings`. `finance_import_preview` and `_commit` take
+> `accounts?:Record<string,Id|null>` (file account to account; `null` leaves its rows out; an account of the same name is found
+> by itself; the saved layout keeps the choice). The preview returns `suggested:number`, `fileAccounts?:{ name; rows; accountId?;
+> leftOut? }[]`, `unknownCategories?:string[]`, `unread?:{ count; lines:string[] }`, rows with `accountId?` and
+> `confidence:'suggested'` (the built-in list `crates/emp-finance/packs/merchants.json`, after rules, aliases, past choices and the
+> file's category, only for a category that exists; the person's changes to it are in kv `ui.money` / `merchants:<instance>`); a
+> `transferPair` `#12` is row 12 of the same file. One import is one undo, whatever the number of accounts. Date detection: order
+> only decides between formats that both read every value. Import ids keep using the earlier payee normalisation.
+> *Recurring.* The cadence `semimonthly` ("twice a month") has `monthDays:[number, number]` (31 = the last day) on candidates,
+> `finance_recurring_accept` items and `finance_recurring_upsert`, stored as `FREQ=MONTHLY;BYMONTHDAY=15,-1`. A candidate's amount is
+> what it costs now; `priceChange` stays for a year. *Transactions.* `receipts?:{ assetId; name }[]` on `LedgerTxn` and in
+> `finance_txns_update`, filter `receipt`; `finance_txns_update` returns `alike?:number`, the others still carrying the name one
+> transaction had.
 
 #### Portfolio and tax
 ```ts
@@ -2907,9 +2959,12 @@ portfolio_rebalance_plan({ instanceId:Id; newCash:string; allowTaxableSells:bool
 portfolio_dividends({ instanceId:Id; year:number }) → { month:string; paid:string; projected:string }[]
 portfolio_realized({ instanceId:Id; year:number }) → { lots:{ symbol:SymbolKey; acquired:string; sold:string; qty:string; proceeds:string; basis:string; gain:string; term:'short'|'long' }[]; totals:{ short:string; long:string } }
 portfolio_book({ instanceId:Id }) → PortfolioBook      // accounts, securities, open lots, income, latest transactions
-portfolio_trade({ instanceId:Id; date:string; type:'buy'|'sell'|'dividend'|'interest'|'reinvest'|'fee'|'deposit'|'withdraw'; symbol?:string; name?:string; assetClass?:string; accountId?:Id; qty?:string; price?:string; amount?:string; fees?:string }) → { id:Id; accountId:Id; securityId:Id|null }
+portfolio_trade({ instanceId:Id; date:string; type:'buy'|'sell'|'dividend'|'interest'|'reinvest'|'fee'|'deposit'|'withdraw'|'opening'|'split'|'price'; symbol?:string; name?:string; assetClass?:string; accountId?:Id; qty?:string; price?:string; amount?:string; fees?:string; oldShares?:string }) → { id:Id; accountId:Id; securityId:Id|null }
 portfolio_trade_delete({ instanceId:Id; id:Id }) → void   // 1.0: refused when a later sale or withdrawal would lose its shares or cash
 portfolio_account_create({ instanceId:Id; name:string; type:string }) → { id:Id }   // 1.0: an investment account (taxable, ira, roth_ira, 401k, 403b, hsa, 529, …)
+portfolio_import_preview({ instanceId:Id; grantId?:Id; importId?:Id; accounts?:PortfolioImportAccount[] }) → PortfolioImportPreview   // 1.0: a broker's history file, every row checked; writes nothing
+portfolio_import_commit({ importId:Id; accounts?:PortfolioImportAccount[]; skip?:number[]; classes?:Record<string,string> }) → { ids:Id[]; securityIds:Id[]; accountIds:Id[] }
+portfolio_import_undo({ instanceId:Id; ids:Id[]; securityIds:Id[]; accountIds:Id[] }) → void
 tax_packs({}) → { id:string; name:string; year:number; tier:'estimator'|'organizer'|'custom'; version:string; verifiedOn:string; stale:boolean }[]
 tax_estimate(TaxInput) → TaxEstimate          // §15.6
 tax_quarterly_plan({ packId:string; year:number; method:'safe_harbor'|'current_90'|'even_split'; estimate:TaxEstimate; priorYearTax?:string; priorYearAgi?:string; paid:{ date:string; amount:string }[] })
@@ -2954,7 +3009,11 @@ google_disconnect({ accountId:Id; revoke:boolean; deleteCache:boolean }) → voi
 gcal_calendars({ accountId:Id }) → { id:string; summary:string; color:string; primary:boolean; selected:boolean }[]
 gcal_set_sync({ accountId:Id; calendarIds:string[]; intervalMin:5|15|30|60 }) → void
 gcal_sync_now({ accountId?:Id; onEvent }) (job) ⇒ { added:number; updated:number; deleted:number }
-calendar_events({ from:string; to:string; sources?:('google'|'ics'|'db')[] }) → CalendarEvent[]      // local cache; offline OK
+calendar_events({ from:string; to:string; sources?:('google'|'ics'|'db')[]; include?:('done'|'repeats'|'bills')[] }) → CalendarEvent[]      // local cache; offline OK
+// 1.0 `include`: 'done' = finished tasks (done:true); 'repeats' = the later days of tasks that repeat (id `<row>@<day>`, recurring:true);
+// Rows of a person's own calendar database whose Repeat (recurrence) column has a rule are on every day of it, always: id `<row>@<day>` after the
+// first, recurring:true, series:{ rrule; start }; the days in its text column "Skipped days" are left out. ics_export writes RRULE and EXDATE.
+// 'bills' = the due days of Money's recurring table (id `<row>@<day>`, amount; income and transfers have calendarId `<database>#income`).
 gdocs_import({ accountId:Id; url:string; workspaceId:Id; parentId:Id|null; onEvent }) (job) ⇒ { page:PageMeta; warnings:string[] }
 gdocs_export({ accountId:Id; pageId:Id; onEvent }) (job) ⇒ { fileId:string; webViewLink:string }
 gsheets_import({ accountId:Id; url:string; workspaceId:Id; parentId:Id|null; asDatabase:boolean; onEvent }) (job) ⇒ { page:PageMeta; warnings:string[] }
@@ -2970,8 +3029,12 @@ ics_calendar_remove({ id:Id }) → void   // 1.0: deletes the imported calendar 
 
 #### Reminders and jobs
 ```ts
-reminder_list({ from:Ts; to:Ts }) → { id:Id; fireAt:Ts; targetKind:'page'|'row'|'block'; targetId:Id; text:string; fired:boolean }[]
-reminder_upsert({ id?:Id; fireAt:Ts; targetKind:'page'|'row'|'block'; targetId:Id; blockId?:string; text:string }) → { id:Id }
+reminder_list({ from:Ts; to:Ts; workspaceId?:Id }) → { id:Id; fireAt:Ts; targetKind:'page'|'row'|'block'; targetId:Id; text:string; fired:boolean; recurring?:boolean; repeat?:{ rrule:string; dtstart:string } }[]
+reminder_upsert({ id?:Id; fireAt:Ts; targetKind:'page'|'row'|'block'; targetId:Id; blockId?:string; text:string; anchor?:string; repeat?:{ rrule:string; dtstart:string } }) → { id:Id }
+// 1.0 `repeat`: dtstart is a local `YYYY-MM-DDTHH:MM`; when it fires it moves on to the rule's next time. On a habit it fires only
+// while the habit is still open that day. A reminder on a finished task neither lists nor fires; the next occurrence of a repeating task gets its own.
+// `anchor`: the start it is set against; it follows that date. On an event that repeats (a row of a person's own table with a Repeat) it rings
+// before every time: `anchor` is the start of the next one, days in "Skipped days" are passed over, and it is over when the series is.
 reminder_delete({ id:Id }) → void
 reminder_snooze({ id:Id; minutes:5|15|60|1440 }) → void
 job_list({}) → { jobId:Id; kind:string; done:number; total:number; startedAt:Ts; cancellable:boolean }[]
@@ -2983,7 +3046,7 @@ Home's first render never builds a cold ledger; `fresh` builds (or reuses) the l
 Amounts are decimal strings; `stale` says the snapshot is older than the data or from another day.
 
 ```ts
-finance_glance({ instanceId:Id; fresh?:boolean }) → { currency:string; month:string; left?:string; toReview:number; reviewKind:'review'|'categorise'; lastImportAt?:Ts; alert?:{ kind:'over'|'bill'; name:string; amount:string; due?:string }; stale:boolean }
+finance_glance({ instanceId:Id; fresh?:boolean }) → { currency:string; month:string; left?:string; spent?:string; uncategorizedOut?:string; toReview:number; reviewKind:'review'|'categorise'; lastImportAt?:Ts; alert?:{ kind:'over'|'bill'; name:string; amount:string; due?:string }; stale:boolean }
 ```
 
 The work that follows an unlock (building or resuming the search index, the integrity check, maintenance) waits until
@@ -3169,7 +3232,7 @@ markdownFiles:0`, so the dialog can say the zip has no Markdown and point to "Ch
   same names), so Overview's "Left to spend" tile and Budget card read the figures Budget's hero reads under 50/30/20,
   pay yourself first and track only (`leftToSpend = leftBudget − leftSpent`). `finance_glance.left` is the same
   left-to-spend under those methods (when the month has something to spend) and assigned − spent under zero-based and
-  envelopes.
+  envelopes. Without either, `left` is absent and `spent` is the month's spending (absent when nothing went out).
 - `ImportMapping` gains `category?:number`, the file's own category column; its text fills in rows nothing else
   categorised, through category names and common card-export names ("Food & Drink" → Dining out, "Gas" →
   Transportation), like a QIF `L` field.
@@ -3187,6 +3250,25 @@ markdownFiles:0`, so the dialog can say the zip has no Markdown and point to "Ch
   watchlist's symbols (the starter list until one is saved) and the built-in symbols, matched by ticker prefix (first)
   or name; built-in names come from one table shared with the browser mock.
 <!-- /finance 2C -->
+
+<!-- money 1.0 (append-only) -->
+**Money corrected in place (1.0; additive).** `finance_overview` and `finance_budget_month` return `uncategorizedOut` (`Money`; a
+decimal string), the month's outflow without a category in on-budget accounts, transfers left out. It is spent money:
+`leftSpent` includes it, `finance_glance.left` and the Overview's "left this month" take it off, and the glance repeats it as
+`uncategorizedOut` when it is not zero. `finance_overview.investmentsLeftOut?:string` is Investments' currency when an installed
+Investments is not in `netWorth` because Money uses another currency. `finance_ledger.recurring[]` gains `toAccountId?:Id|null`
+(`rec.to_account`, where a transfer goes); its `kind` decides which way the money goes, whichever sign `amount` was typed with.
+`finance_overview.upcoming` lists bills, subscriptions and transfers, no income. `finance_txns_query` with `categoryId`
+totals that category only (`inflow`, `outflow`): a split counts by its parts there, a transfer out of the budget counts too.
+
+**Money without income (1.0).** Under 50/30/20, pay yourself first and track only the budget is what the month's income allows,
+or what was assigned to spending when that is more, as without any income (`leftBudget`; `leftSpent` then counts all spending
+but saving). A month with neither has no budget: `leftToSpend`, `leftBudget` and `leftSpent` are absent in `finance_overview` and
+`finance_budget_month`, and so is `finance_glance.left`; Home, Overview, Budget and the phone say what was spent. A category
+nobody gave an amount has no limit to be over there. `finance_account_update` with `balanceToday` also sets the account's last
+reconciled day to today: an everyday account with no opening balance and no such day has no known balance, and no screen adds
+it up as money. A transaction whose source is manual keeps its name as typed; only imported text is tidied.
+<!-- /money 1.0 -->
 
 <!-- fix2c-apps r2 (append-only) -->
 **What a tune-up takes away (1.0, fix round 2C, apps; additive).** `PlanDiff` gains `remove:PlanDiffItem[]` and
@@ -3280,6 +3362,40 @@ from `docRev`; a `page_save_doc` based on a rev that only such ticks have passed
 to-do stays ticked) instead of failing with `CONFLICT`. Any other save in between is still a `CONFLICT`.
 <!-- /shell round 4 -->
 
+<!-- invest 1.0 (append-only) -->
+**Taxes over the years, contribution limits, the first flow and positions already owned (1.0, invest; additive).**
+`tax_packs` rows gain `limits?:{ ira, iraCatchUp, iraCoveredPhaseout:Record<status,[from,to]>, hsaSelf, hsaFamily,
+hsaCatchUp }` (decimal strings; the pack's `limits` block, IRS IR-2025-111 and Rev. Proc. 2025-19 for 2026) and
+`itemizedFloors?:Record<kind,string>` (the share of AGI a kind must pass, from `itemizedRules[].agiFloorPct`). Both are
+absent when the pack has none. A tax year without a pack of its own is estimated with the nearest US pack
+(`{ packId:<that pack>, year }`): the result is `stale`, and `tax_quarterly_plan` moves the pack's schedule to the asked
+year's dates, each on the next working day (IRS calendar). `TaxEstimate` also lists what both engines already answered:
+`addlMedicare`, `refundableCredits`, `withheld`, `estimatedPaid`, `filingStatus`, `packId`. The hub keeps one profile per
+tax year: `ui.tax` `profile:<instance>` is the open year's, `profile:<instance>:<year>` the others'.
+`portfolio_summary` gains `since?:string`, the day of the first money put in (absent before it), and
+`portfolio_performance` never starts before the first transaction. `portfolio_trade.type` gains `opening`: a holding owned
+before it was recorded here, with its shares and `price` (average cost per share); it is stored as a transfer in with the
+security, so it takes no cash and counts as money put in at its cost.
+
+**Stock splits, prices set by hand and broker files (1.0, power-invest; additive).** `portfolio_trade.type` gains `split` and
+`price`. A split is `qty` new shares for every `oldShares` (default 1), stored as a `Split` entry with the ratio in Quantity and
+no amount; without `accountId` it counts in every account that holds the security. It comes before the day's trades, keeps
+cost and acquisition dates, and moves no cash; positions valued at closes (which providers adjust) are counted in today's
+shares. A `price` entry says what a share was worth on its day, one per day; it needs no account. Valuation order everywhere
+(holdings, the chart, Money's net worth, metrics, a rebalance): the market's price, else the last price set by hand (later
+splits applied), else cost. `portfolio_summary.holdings[]` gains `ownPriceOn?:string`, the day of the price set by hand when
+that is the one used; `portfolio_book.txns` lists both kinds. `accountId` in the answer is empty for a price and for a split of
+every account. A Type column made before `Price` existed gets that option with the first price.
+`PortfolioImportPreview` = `{ importId, fileName, broker:'fidelity'|'schwab'|'vanguard'|'robinhood'|'trading212'|
+'interactive_brokers'|'other', currency, accounts:{ name, accountId:Id|null, rows }[], rows:{ idx, date, type, action, symbol,
+name, qty, price, amount, fees, account, status:'new'|'duplicate'|'problem', note? }[], newCount, duplicates, problems }`;
+`PortfolioImportAccount` = `{ name, accountId?, newName?, newType? }` (no `accountId`: a new account). The file is staged in
+memory for an hour (dropped on lock). A row already in the book is a duplicate (equal rows of one file are not); a sale of
+shares or a withdrawal of cash the account did not have, an option, another currency or an unknown kind is a problem with its
+reason. `portfolio_import_commit` adds the new rows in one write; `portfolio_import_undo` takes them back with the
+securities and accounts they brought, as long as nothing else uses those.
+<!-- /invest 1.0 -->
+
 **Normative list.** The commands named above are the complete `ALL_COMMANDS` list. `build.rs` and the isolation hook read it from `src-tauri/src/commands/mod.rs::ALL_COMMANDS`. A unit test checks that this list, the capability file and `contract.ts` all match.
 
 ### 11.4 Events (Rust → webview)
@@ -3304,6 +3420,23 @@ to-do stays ticked) instead of failing with `CONFLICT`. Any other save in betwee
 | `update:available` | `{ version }` | Only if updates are enabled |
 | `integrity:warning` | `{ damaged:number; msetMismatch:boolean }` | |
 | `clipboard:cleared` | `{}` | |
+| `menu:command` | `{ id }` | macOS: an item of the menu bar; the page runs the palette command `id` |
+| `app:will-quit` | `{}` | macOS, before Cmd+Q, the Dock’s Quit or logging out: send the last saves, then `app_flushed` |
+| `phone:open-backup` | `FileGrant` | iPhone only: a `.empbackup` was opened from AirDrop or Files; the grant is for `backup_restore` |
+| `phone:keyboard` | `{ height:number }` | iPhone only: the keyboard is about to cover this much of the app, in points; `0` when it goes away (a `WKWebView` does not shrink its visual viewport for it) |
+
+### 11.5 iPhone-only commands
+Exported in `PHONE_COMMANDS`, not in `ALL_COMMANDS`: a desktop build has neither the handlers nor the permissions. In the
+frontend only `src/mobile/native.ts` calls them (docs/design/IPHONE.md §5.4).
+```ts
+vault_biometric({}) → { kind:'face'|'touch'|'none'; enabled:boolean }              // works while locked, never prompts
+vault_biometric_set({ enabled:boolean; password?:string }) → { kind; enabled }     // on: checks the password first
+vault_unlock_biometric({}) → VaultStatus                                           // CANCELLED | AUTH_REQUIRED
+phone_haptic({ kind:'press'|'tick'|'success'|'warning' }) → void
+phone_export_grant({ purpose:'backup'|'export'; suggestedName:string }) → FileGrant
+phone_share({ grantId:Id }) → { shared:boolean }                                   // deletes the file when the sheet closes
+```
+
 ---
 
 ## 12. Frontend folder structure
@@ -3799,9 +3932,11 @@ A role maps a well-known concept to a property. Roles are stored in `DatabasePay
 - **Methods.** `fifty_thirty_twenty`, `zero_based`, `pay_yourself_first`, `envelopes`, `track_only`.
 - **Month boundaries.** A budget month runs from `monthStartDay` (1–28) to the day before the next one.
 - **Core quantities.**
-  - `activity(cat, month)` is the sum of the category's transactions in that month, excluding transfers.
+  - `activity(cat, month)` is the sum of the category's transactions in on-budget accounts in that month, excluding transfers between two on-budget accounts. A transfer whose other side is off budget (a loan payment, an investment) is activity of its category; without a category it is not "uncategorised" (1.0).
   - `available = rollover_prev + assigned + activity`, where `rollover_prev` is the previous month's `available` if the category has rollover on (and is otherwise 0, with negative values carried as overspend).
   - `to_be_assigned = income_this_month + carry_tba_prev − Σ assigned`. This applies to zero-based and envelopes.
+  - **Start (1.0).** A budget starts in the first month with a non-zero amount assigned to a spending category (the month asked for when there is none, or when it lies earlier); earlier spending is no overspending. Its first `carry_tba_prev` is the starting money: what the on-budget accounts in the budget's currency held the day before that month, opening balances included (they have no date, so an account added later counts too), card debt taken off, transfers inside the budget left out on both sides, and under the income buffer without the previous month's income. So categories + To be assigned = the money in the on-budget accounts, less what has no category yet. `emp_finance::budget::{start_month, starting_money}`; mock `budgetStart`, `startingMoney`.
+  - Outflow without a category (`uncategorizedOut`) counts as spent in every "left to spend" figure (1.0).
   - Under 50/30/20, the group targets are Needs 50%, Wants 30% and Savings & Debt 20% of net income.
 - **Income buffer.** When the answer is income stability = irregular, "Budget last month's income" makes this month's income equal to the "Next month" holding category from last month.
 - **Pace.** `day_of_period / days_in_period`. A category is "on track" when spent ÷ assigned ≤ pace + 0.1.
@@ -3838,6 +3973,8 @@ A role maps a well-known concept to a property. Roles are stored in `DatabasePay
 - **Forecast** (`forecast::cashflow`):
   - Expand recurring items (`rrule`) over the horizon, which defaults to 90 days.
   - Discretionary daily spend is the mean of daily non-recurring spend in variable categories over the trailing 90 days (1.0: the mean, not the median — with lumpy spending most days are $0, so the median is $0 and the projection would sit above its own p10/p90 band, whose resamples average the same days).
+  - *1.0.* A transaction is part of the schedule, and so left out of the daily spend, when its direction is the item's and its payee equals the item's name or either part of a `Payee · What for` name (`forecast::scheduled_rows`). Spending in off-budget accounts or in another currency is left out too.
+  - *1.0.* An item of kind `transfer` leaves its account and arrives in `rec.to_account` (without one: the first savings account of the forecast). A monthly or yearly item on a day a month does not have falls on that month's last day.
   - The optional p10/p90 band comes from 1,000 bootstrap resamples of daily spend (seeded with `vault_id ‖ month`).
   - Report a breach when the projected balance falls below the account's low-balance threshold, along with the top 3 outflows that cause it.
 - **Net worth.**
@@ -3975,10 +4112,14 @@ When inputs are incomplete (some questions answered "not sure"), `range` is comp
   3. Only if `allowTaxableSells`: sell taxable lots, losses first and then the highest basis.
   4. Respect `minTrade` and whole-share rounding unless `fractional` is set.
 
+  *1.0.* An account buys what it holds for a class, else what another account holds for it. An account with a fixed menu (`401k`, `403b`, `529`, `pension`, `crypto`) buys only what it holds, and a tax-advantaged account buys crypto only when it holds some. One note names each class left out for that reason.
+
   EMP never places trades.
-- **Dividends.** TTM, forward 12 months (the last regular dividend × its frequency), and a calendar.
+- **Dividends.** TTM, forward 12 months (the last regular dividend × its frequency), and a calendar. *1.0.* The forward estimate counts payments, not rows: rows of one security within 5 days are one payment, paid on the sum of each account's shares.
 - **Indicators.** SMA, EMA (α = 2/(n+1)), Bollinger (20, 2σ), RSI (14, Wilder) and MACD (12, 26, 9), computed in Rust over bars.
 - **Risk** (P1). Volatility, max drawdown, Sharpe, beta.
+
+- **Price times (1.0).** `Quote.marketState` of a US listing is the session at the moment of the answer (`market::session`: New York time, NYSE holidays and half days), whatever the provider said. An end-of-day price is from that day's close (16:00 or 13:00 New York; noon UTC for listings elsewhere). `portfolio_summary.asOf` is the oldest quote among the holdings, now when nothing is priced. A holding without a price counts at cost, in the chart too.
 
 ### 15.8 Recurrence and natural-language dates (`emp-store::life`)
 - **Recurrence.** `recurrence::next_after(rule, after, mode)` uses the `rrule` crate with `chrono-tz`. In `completion` mode it computes from the completion date. The `BYSETPOS=-1` business-day helper uses the holiday pack.
@@ -3986,6 +4127,7 @@ When inputs are incomplete (some questions answered "not sure"), `range` is comp
   - "today", "tomorrow", "next fri", "in 3 weeks"
   - "Dec 3 3pm", "eom", "every weekday", "every 2 weeks", "for 45m"
   - tokens `#tag`, `!high|!med|!low`
+  - 1.0 (`src/lib/nlp.ts`): a repeat is read whole before any date. Its day ("last friday of every month", "every 1st and 15th", "every 2nd tuesday" = every two weeks, "every quarter"), its end ("until march", "for 2 weeks", "10 times": counted out to a last day, written `UNTIL=YYYYMMDD`, that day included in the rule's own zone) and "after completion" (`mode:"completion"`). It starts on its first day from today on.
 - **Habits.**
   - `habits::streak(log, schedule, grace)` supports three grace modes:
     - `strict`
@@ -4568,7 +4710,7 @@ The sheet must also show these points:
   - `> [!note]` becomes a callout.
   - `$$` becomes math.
 - **Export:**
-  - Each page becomes `<Title>.md` with front matter. Duplicate names get ` (2)`.
+  - Each page becomes `<Title>.md` with front matter. Duplicate names get ` (2)`. What Markdown has no words for (icon, cover, project, width, font; for a database the names, types and choices of its columns) is one front matter line, `ultranote: {…}`, which the import reads back (1.0).
   - Assets go to `assets/`. Page mentions become relative links.
   - EMP-only blocks export as fenced code with an `emp-block` info string carrying JSON, which makes re-import lossless.
   - Databases export as CSV plus a folder of row `.md` files.

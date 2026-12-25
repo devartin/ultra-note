@@ -47,6 +47,22 @@ export function setDatePrefs(p: { dateFormat?: DateFormatStyle; clock?: 12 | 24;
     wordsLocale = region ? `en-${region}` : undefined;
   }
 }
+let zoneMoves = 0;
+const zoneWatchers = new Set<() => void>();
+/** The saved time zone is another one now, here and in the backend: "today" may be another day (settings/timezone.ts). */
+export function zoneMoved(): void {
+  zoneMoves++;
+  zoneWatchers.forEach((f) => f());
+}
+/** For the screens' frame: a screen opened before the zone moved is built anew, so every date on it moves at once. */
+export const zoneStore = {
+  subscribe: (f: () => void) => {
+    zoneWatchers.add(f);
+    return () => void zoneWatchers.delete(f);
+  },
+  read: () => zoneMoves,
+};
+
 export function getWeekStart(): 0 | 1 | 6 {
   return weekStart;
 }
@@ -93,12 +109,21 @@ export function formatLongDay(day: string, opts: { year?: boolean } = {}): strin
   const d = toDate(day);
   if (!isValid(d)) return "—";
   const o: Intl.DateTimeFormatOptions = { weekday: "long", month: "long", day: "numeric", ...(opts.year ? { year: "numeric" } : {}) };
-  try {
-    return d.toLocaleDateString(wordsLocale, o);
-  } catch {
-    return d.toLocaleDateString(undefined, o);
-  }
+  return d.toLocaleDateString(wordsLocale ?? "en-US", o);
 }
+
+/**
+ * Month and weekday names in the app's own language (English as the chosen region writes it), whatever language the
+ * computer uses: `toLocaleDateString(undefined, …)` put "Dezember" into English sentences.
+ */
+export function dayText(v: Date | string | number, opts: Intl.DateTimeFormatOptions): string {
+  const d = toDate(v);
+  if (!isValid(d)) return "—";
+  return d.toLocaleDateString(wordsLocale ?? "en-US", opts);
+}
+
+/** The locale of those names, for a chart library that writes its own dates. */
+export const wordsTag = (): string => wordsLocale ?? "en-US";
 
 export function formatDate(v: Date | string | number, style: DateFormatStyle = dateStyle): string {
   const d = toDate(v);

@@ -49,7 +49,7 @@ describe('table import warnings (mock parity with Rust)', () => {
     expect(made.warnings).toEqual([]);
   });
 
-  it('reads a mixed file as Rust does: same count, same kept values, no options made on existing columns', async () => {
+  it('reads a mixed file as Rust does: same count, same kept values, new choices made on existing columns', async () => {
     const { api, backend } = await mockApi();
     const ctx = backend.ctx;
     const ws = ctx.workspaceId();
@@ -78,15 +78,16 @@ describe('table import warnings (mock parity with Rust)', () => {
     const grantId = ctx.grants.register(new File([MIXED], 'Mixed.csv'), 'import').grantId;
     const r = await (await api.db.importCsv({ grantId, target: { databaseId: db.id, mapping } })).result;
     expect(r.inserted).toBe(4);
-    // Emma: abc, maybe, Poem, Poetry, not a url, someday, cheap, 9 stars (of 5), lots, "BRK B", weekly (11);
+    // A new kind and a new tag become choices (Poem, Poetry). Emma: abc, maybe, not a url, someday, cheap, 9 stars (of 5),
+    // lots, "BRK B", weekly (9);
     // Hamlet's 0 stars (below one star: fix round 5); Ulysses: example.com (no scheme) and a price with 9 decimals (2).
     // The desktop app says the same.
-    expect(r.warnings).toEqual(['14 values couldn’t be converted and were left empty.']);
+    expect(r.warnings).toEqual(['12 values couldn’t be converted and were left empty.']);
 
     const after = await api.db.getSchema({ id: db.id });
     const names = (p: string) => ((after.properties.find((x) => x.id === id(p))!.config.options ?? []) as { name: string }[]).map((o) => o.name);
-    expect(names('Kind')).toEqual(['Novel']);
-    expect(names('Tags')).toEqual(['Fiction', 'Classic']);
+    expect(names('Kind')).toEqual(['Novel', 'Poem']);
+    expect(names('Tags')).toEqual(['Fiction', 'Classic', 'Poetry']);
     const opt = (p: string, n: string) => ((after.properties.find((x) => x.id === id(p))!.config.options ?? []) as { id: string; name: string }[]).find((o) => o.name === n)!.id;
 
     const q = await api.db.query({ databaseId: db.id, window: { offset: 0, limit: 50 }, reqId: 1 });
@@ -97,10 +98,11 @@ describe('table import warnings (mock parity with Rust)', () => {
 
     expect([cell(0, 'Pages'), cell(0, 'Done'), cell(0, 'Price'), cell(0, 'Read')]).toEqual([412, true, '12.50', 0.5]);
     expect(cell(0, 'Tags')).toEqual([opt('Tags', 'Fiction'), opt('Tags', 'Classic')]);
-    for (const p of ['Pages', 'Done', 'Kind', 'Tags', 'Site', 'When', 'Price', 'Stars', 'Read', 'Symbol', 'Repeat']) expect([p, cell(1, p)]).toEqual([p, null]);
+    for (const p of ['Pages', 'Done', 'Site', 'When', 'Price', 'Stars', 'Read', 'Symbol', 'Repeat']) expect([p, cell(1, p)]).toEqual([p, null]);
+    expect([cell(1, 'Kind'), cell(1, 'Tags')]).toEqual([opt('Kind', 'Poem'), [opt('Tags', 'Poetry')]]);
     expect(cell(1, 'Mail')).toBe('anything');
     expect([cell(2, 'Pages'), cell(2, 'Done'), cell(2, 'Kind'), cell(2, 'Stars'), cell(2, 'Symbol')]).toEqual([-3, false, opt('Kind', 'Novel'), null, 'MSFT:XNAS']);
-    expect(cell(2, 'Tags')).toEqual([opt('Tags', 'Fiction')]);
+    expect(cell(2, 'Tags')).toEqual([opt('Tags', 'Fiction'), opt('Tags', 'Poetry')]);
     expect(cell(2, 'Site')).toBe('mailto:x@example.com');
     expect(cell(2, 'When')).toEqual({ start: '2026-11-26T15:00:00Z', time: true });
     expect([cell(3, 'Pages'), cell(3, 'Done'), cell(3, 'Site'), cell(3, 'Price')]).toEqual([1000, true, null, null]);
@@ -112,9 +114,10 @@ describe('table import warnings (mock parity with Rust)', () => {
     expect(['yes', 'TRUE', '1', 'y', 'x', 'checked', '✓', '✔'].map(parseBoolText)).toEqual(Array(8).fill(true));
     expect(['no', 'false', '0', 'N', 'unchecked'].map(parseBoolText)).toEqual(Array(5).fill(false));
     expect(['maybe', 'on', 'off', '2'].map(parseBoolText)).toEqual([null, null, null, null]);
-    // parse_number: separators, currency, percent, parentheses; no hex, no Unicode minus.
-    expect(['1,234.5', '$12', '45%', '(3)', '1e3', '€ 7', '.5', '+2'].map(parseNumberText)).toEqual([1234.5, 12, 0.45, -3, 1000, 7, 0.5, 2]);
-    expect(['abc', '0x10', '−5', 'inf', 'NaN', '1.2.3', '', '%'].map(parseNumberText)).toEqual(Array(8).fill(null));
+    // parse_number: separators, currency, percent, parentheses, a true minus; no hex.
+    expect(['1,234.5', '$12', '45%', '(3)', '1e3', '€ 7', '.5', '+2'].map((x) => parseNumberText(x))).toEqual([1234.5, 12, 0.45, -3, 1000, 7, 0.5, 2]);
+    expect(['abc', '0x10', 'inf', 'NaN', '1.2.3', '', '%'].map((x) => parseNumberText(x))).toEqual(Array(7).fill(null));
+    expect(parseNumberText('−5')).toBe(-5);
     // check_money on digits, dots and minus signs only.
     expect(['12.50', '1234.56', '5.', '.5', '007', '-3'].map(checkMoney)).toEqual(['12.50', '1234.56', '5', '0.5', '7', '-3']);
     expect(['', '.', '-', '1-2', '1.2.3', '1.123456789', '1000000000000000'].map(checkMoney)).toEqual(Array(7).fill(null));

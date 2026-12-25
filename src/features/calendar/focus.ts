@@ -30,6 +30,29 @@ export function onCalendarFocus(fn: () => void): () => void {
   };
 }
 
+/** Something asked of the Calendar by name (the palette, a shortcut); it waits here until the Calendar takes it. */
+export type CalendarIntent =
+  | { kind: "new"; day?: string; repeat?: true }
+  | { kind: "view"; view: "month" | "week" | "agenda" }
+  /** `goto`: the small month, to pick a day; `calendars` and `reminders`: those lists; `table`: your own events as a table. */
+  | { kind: "today" | "goto" | "calendars" | "reminders" | "import" | "export" | "sync" | "table" }
+  /** `plan`: the week with the tasks to place beside it; `bills`: that calendar on. */
+  | { kind: "plan" | "bills" };
+
+let intent: CalendarIntent | null = null;
+
+/** Ask, then open the Calendar (`navigate({ t: "calendar" })`): `askCalendar({ kind: "new" })` opens New event. */
+export function askCalendar(i: CalendarIntent): void {
+  intent = i;
+  for (const s of subs) s();
+}
+
+export function takeCalendarIntent(): CalendarIntent | null {
+  const i = intent;
+  intent = null;
+  return i;
+}
+
 /** The `CalendarEvent.id` inside a search hit id (`ev:<calendarId>|<eventId>`). */
 export function eventIdOfHit(hitId: string): string | undefined {
   if (!hitId.startsWith("ev:")) return undefined;

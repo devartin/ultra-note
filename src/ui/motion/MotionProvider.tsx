@@ -1,6 +1,7 @@
 import { LazyMotion, MotionConfig, MotionGlobalConfig } from "motion/react";
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { installKeycaps } from "./keycaps";
+import { motionSeconds } from "./register";
 import { installEntranceGuard } from "./steadyFade";
 import { ease } from "./tokens";
 import { isReducedMotion, useRootAttr } from "./useReducedEffects";
@@ -9,8 +10,7 @@ import { isReducedMotion, useRootAttr } from "./useReducedEffects";
  * The default for any `m.*` animation that names no transition: a C2 ease-out tween (motion's own default is a spring
  * for transforms, which overshoots, and 300ms for opacity).
  */
-// motion: dialog (the default for a motion component without its own transition)
-const DEFAULT_TRANSITION = { type: "tween", duration: 0.18, ease: [...ease.out] as [number, number, number, number] } as const;
+const DEFAULT_TRANSITION = { type: "tween", duration: motionSeconds("dialog"), ease: [...ease.out] as [number, number, number, number] } as const;
 
 /**
  * Reduced motion (brief §4): every motion-driven animation (m.* components, animate(), layout animations) completes

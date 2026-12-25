@@ -1,43 +1,43 @@
-/* Sheets — design language v3 "paper, ink & keys" (docs/DESIGN.md). Layered over src/styles/grid.css (shared chrome);
-   selectors are scoped under `.emp-sheet-page` so they win without !important. Ruled, not boxed: the toolbar, formula
-   bar and footer sit flat on paper between 1px hairlines. Toolbar buttons are ghost keys (kit `.slab-ghost`); a latched
-   button is a flat ink wash. Fields are flat fields with a 2px ink focus ring. Hover is instant; nothing moves at rest. */
+/* Spreadsheets (docs/design/LOOK.md). Layered over src/styles/grid.css (shared chrome); selectors are scoped under
+   `.emp-sheet-page` so they win without !important. The numbers are the loudest thing: the band, the tools, the formula and
+   the tabs are words on the sheet, parted by hairlines. Keys are plain with a wash on hover; what you type in is a well. */
 
 .emp-sheet-page {
   background: var(--bg-canvas);
 }
 
-/* ── header: the page anatomy every page shares (tokens.css, VIS-04), as a database's: the gutter at both sides, an icon
-   band, then the one page title --page-top + 48 below the top bar with the actions on its line. The toolbar and the
-   formula bar start at the same gutter; the grid itself runs edge to edge. */
-.emp-sheet-page .emp-wb-header {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  height: auto;
-  padding: calc(var(--page-top) - 10px) var(--page-gutter) 12px;
+/* ── the band (shell/PageBand): the icon, the title you can type in, and Find. The grid runs edge to edge, so the band
+   is as wide as it and Find stands over its right edge. */
+.emp-sheet-page {
+  container: sheet / inline-size;
 }
-.emp-sheet-page .emp-wb-icon {
-  width: 52px;
-  height: 52px;
-  margin-left: -6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-primary);
+.emp-sheet-page > .emp-wb-band {
+  max-width: none;
+  padding-right: calc(var(--page-gutter) - 6px);
 }
-.emp-sheet-page .emp-wb-headline {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.emp-wb-band .emp-band-row {
+  min-height: 52px;
+}
+.emp-wb-band .emp-band-title {
+  flex: 1 1 auto;
   min-width: 0;
 }
-.emp-sheet-page .emp-wb-headline > .flex-1 {
-  display: none;
+.emp-wb-band .emp-band-title h1 {
+  flex: 1 1 auto;
+}
+.emp-wb-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.emp-wb-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--icon-strong);
 }
 .emp-sheet-page .emp-wb-title {
   flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   max-width: none;
   height: auto;
@@ -46,40 +46,138 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: var(--page-title-size);
-  line-height: var(--page-title-leading);
-  font-weight: var(--page-title-weight);
-  letter-spacing: var(--page-title-tracking);
+  box-shadow: none;
+  font: inherit;
+  letter-spacing: inherit;
   text-overflow: ellipsis;
 }
-.emp-sheet-page .emp-wb-title:is(:hover, :focus) {
-  background: transparent;
-  box-shadow: none;
+.emp-wb-alert.emp-btn {
+  color: var(--late-text);
 }
 
-/* ── toolbar: flat paper between two hairlines; its first glyph at the page gutter */
+/* an empty spreadsheet: one line over the grid, gone with the first value; nothing moves when it goes */
+.emp-wb-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 34%;
+  z-index: 2;
+  margin: 0;
+  text-align: center;
+  pointer-events: none;
+  color: var(--text-tertiary);
+}
+.emp-wb-hint button {
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: var(--radius-xs);
+  color: var(--accent-text);
+  font-weight: 500;
+  pointer-events: auto;
+}
+.emp-wb-hint button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ── tools: words where an icon would need explaining, one line, hairline under it. The first key's glyph stands at the
+   page gutter. */
 .emp-sheet-page .emp-sheet-toolbar {
-  height: 44px;
+  height: 40px;
   padding: 0 calc(var(--page-gutter) - 6px);
   gap: 2px;
   border: 0;
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--line);
   background: var(--bg-canvas);
   box-shadow: none;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 .emp-sheet-page .emp-tb-sep {
   width: 1px;
-  height: 18px;
+  height: 16px;
   margin: 0 6px;
-  background: var(--border);
+  background: var(--line-strong);
 }
-/* groups: the least-used collapse into the "More" menu first as the bar narrows (Toolbar.tsx measures them and holds
-   the order). A collapsed group stays in the DOM — out of flow, invisible and inert — so its width can still be
-   measured. */
-.emp-sheet-page .emp-sheet-toolbar {
+.emp-tb-space {
+  flex: 1 1 0;
+}
+.emp-tb-word {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: calc(13rem / 14);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.emp-tb-word > svg:last-child:not(:first-child),
+.emp-tb-caret > svg {
+  color: var(--icon);
+}
+.emp-tb-word .emp-tb-short {
+  display: none;
+}
+.emp-sheet-page :is(.emp-tb-word, .emp-tb-caret):hover {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-sheet-page :is(.emp-tb-word, .emp-tb-caret):is(:active, [data-state="open"]) {
+  background: var(--state-active);
+  color: var(--text-primary);
+}
+.emp-sheet-page :is(.emp-tb-word, .emp-tb-caret):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+/* a fixed width, so nothing in the bar shifts as the selection moves over other formats */
+.emp-tb-word.emp-tb-format {
+  width: 112px;
+  justify-content: space-between;
+}
+.emp-tb-format > span {
+  min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
+.emp-tb-split {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.emp-tb-sum {
+  padding-right: 4px;
+}
+.emp-tb-caret {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+}
+@container sheet (max-width: 820px) {
+  .emp-tb-word:not(.emp-tb-format) > .emp-tb-long {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .emp-tb-word .emp-tb-short {
+    display: block;
+  }
+}
+@container sheet (max-width: 560px) {
+  .emp-tb-word.emp-tb-format {
+    width: 72px;
+  }
+}
+/* "Show every tool": the least-used groups fold into More first as the bar narrows (AllTools.tsx measures them and holds
+   the order). A folded group stays in the DOM, out of flow, invisible and inert, so its width can still be measured. */
 .emp-sheet-page .emp-tb-group {
   display: flex;
   flex: none;
@@ -96,6 +194,40 @@
 }
 .emp-sheet-page .emp-tb-group[data-group="more"] {
   margin-left: auto;
+}
+/* the text and fill pickers */
+.emp-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.emp-pick-gap {
+  width: 10px;
+}
+.emp-pick-size {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: calc(13rem / 14);
+}
+.emp-pick-size:hover {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-pick-size.is-current {
+  color: var(--text-primary);
+  font-weight: 500;
+  background: var(--state-selected);
+}
+.emp-swatch-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.emp-pick-row .is-thick svg path:first-of-type,
+.emp-pick-row .is-thick svg path:last-of-type {
+  stroke-width: 3;
 }
 /* menu glyphs for the overflow menu (decimal keys, colour dots) */
 .emp-tb-glyph {
@@ -148,71 +280,97 @@
   box-shadow: none;
 }
 .emp-sheet-page .emp-tb-color-bar {
-  height: 3px;
+  height: 2.5px;
   border-radius: 1px;
   box-shadow: none;
+  background: var(--swatch, var(--icon));
+}
+.emp-sheet-page .emp-tb-color-bar[data-none] {
+  opacity: 0.45;
 }
 
-/* ── formula bar: flat fields; the name box is a field, the formula input reads as text until edited */
+/* ── formula bar: text at rest, a well while you type in it. The name box shows its edge on hover and focus. */
 .emp-sheet-page .emp-formula-bar {
-  height: 40px;
+  height: 34px;
   align-items: center;
   gap: 0;
-  padding: 0 calc(var(--page-gutter) - 6px) 0 var(--page-gutter);
+  padding: 0 calc(var(--page-gutter) - 6px) 0 calc(var(--page-gutter) - 9px);
   border: 0;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--line);
   background: var(--bg-canvas);
   box-shadow: none;
-  line-height: 28px;
+  font: 400 calc(13rem / 14) / 26px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.emp-sheet-page .emp-formula-bar[data-formula] .emp-fbar-input-wrap {
+  font-family: var(--font-mono-code);
+  font-size: calc(12.5rem / 14);
 }
 .emp-sheet-page .emp-sheet-namebox {
-  width: 112px;
-  height: 28px;
-  border: 1px solid var(--border-field);
+  width: 116px;
+  height: 26px;
+  border: 0;
   border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
+  background: transparent;
   box-shadow: none;
 }
 .emp-sheet-page .emp-sheet-namebox:hover {
-  border-color: var(--border-field-hover);
+  background: var(--state-hover);
 }
 .emp-sheet-page .emp-sheet-namebox:focus-within {
-  border-color: transparent;
-  box-shadow: 0 0 0 2px var(--ring);
+  background: var(--bg-field);
+  box-shadow: var(--edge-focus);
 }
 .emp-sheet-page .emp-namebox-input {
   border-radius: inherit;
   padding-left: 9px;
+  color: var(--text-secondary);
 }
 .emp-sheet-page .emp-namebox-input:focus {
   background: transparent;
   box-shadow: none;
+  color: var(--text-primary);
 }
 .emp-sheet-page .emp-namebox-menu {
-  top: 5px;
+  top: 4px;
 }
 .emp-sheet-page .emp-fbar-actions {
   gap: 2px;
-  padding: 0 8px;
+  padding: 0 6px;
 }
 .emp-sheet-page .emp-fbar-actions::after {
   display: none;
 }
 .emp-sheet-page .emp-fbar-input-wrap {
-  height: 28px;
+  height: 26px;
   border-radius: var(--radius-sm);
+}
+.emp-sheet-page .emp-fbar-mirror,
+.emp-sheet-page .emp-fbar-input {
+  padding: 0 8px;
+}
+.emp-sheet-page .emp-fbar-input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
 }
 .emp-sheet-page .emp-fbar-input-wrap:hover {
   background: var(--state-hover);
 }
 .emp-sheet-page .emp-formula-bar[data-editing] .emp-fbar-input-wrap {
-  background: var(--bg-canvas);
-  box-shadow: 0 0 0 2px var(--ring);
+  background: var(--bg-field);
+  box-shadow: var(--edge-field);
+}
+/* The ring is where the keyboard is: here only when the text is written in the bar, else around the cell. */
+.emp-sheet-page .emp-formula-bar[data-editing] .emp-fbar-input-wrap:focus-within {
+  box-shadow: var(--edge-focus);
 }
 
-/* fx: a Kbd-style key (kit .keycap); goes down 0.5px when Enter commits a formula (FormulaBar sets data-down) */
+/* fx: plain, it opens the list of functions (FormulaBar sets data-down when Enter commits a formula) */
 .emp-fx-key {
-  height: 22px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   min-width: 28px;
   padding: 0 6px;
   border-radius: var(--radius-xs);
@@ -236,10 +394,11 @@
   outline-offset: 1px;
 }
 
-/* ── in-cell editor: a 2px ink frame over the grid (no glow, no lift) */
+/* ── in-cell editor: the active cell's own accent frame, over the grid */
 .emp-sheet-page .emp-cell-editor[data-editing] {
-  box-shadow: 0 0 0 2px var(--text-primary);
-  border-radius: 2px;
+  background: var(--bg-field);
+  box-shadow: 0 0 0 1.5px var(--accent-solid);
+  border-radius: 1px;
 }
 
 /* ── formula assist (portal: not under .emp-sheet-page): opaque paper (kit layer-1 = E2), ghost highlight, no entrance */
@@ -295,21 +454,17 @@
 
 /* ── find panel: an opaque floating layer (E2) with a flat field */
 .emp-sheet-page .emp-sheet-find {
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  box-shadow: var(--edge-float);
 }
 .emp-sheet-page .emp-find-field {
-  border: 1px solid var(--border-field);
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
-  box-shadow: none;
+  border-radius: var(--radius-md);
+  background: var(--bg-field);
+  box-shadow: var(--edge-field);
 }
 .emp-sheet-page .emp-find-field:focus-within {
-  border-color: transparent;
-  box-shadow: 0 0 0 2px var(--ring);
+  box-shadow: var(--edge-focus);
 }
 .emp-sheet-page .emp-find-opt {
   border-radius: var(--radius-xs);
@@ -321,23 +476,66 @@
   box-shadow: none;
 }
 
-/* ── footer: a hairline over flat paper; tabs are text, the active one carries a flat selected wash */
+.emp-find-on {
+  flex: none;
+  padding-right: 6px;
+  color: var(--accent-text);
+  font-size: calc(12rem / 14);
+}
+.emp-find-opts {
+  gap: 2px;
+}
+.emp-find-word {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: calc(13rem / 14);
+}
+.emp-find-word:hover {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-find-word.is-on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.emp-find-word:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+
+/* ── foot: the sheets as words from the page gutter, the current one underlined, its options one small caret away */
 .emp-sheet-page .emp-wb-footer {
   height: 40px;
+  padding: 0 calc(var(--page-gutter) - 6px) 0 calc(var(--page-gutter) - 10px);
   border: 0;
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--line);
   background: var(--bg-canvas);
   box-shadow: none;
 }
-/* The footer's box under its 1px hairline is 39px: 5 + 28 + 6 fills it exactly. A 40px strip (6 + 28 + 6) stuck out of
-   it by half a pixel at the bottom, which gave the whole page a 1px scroll (R5). */
+.emp-sheet-page .emp-sheet-tabbar {
+  gap: 4px;
+}
+.emp-sheet-page .emp-sheet-tabbar > :not(.emp-sheet-tabs-scroll) {
+  flex: none;
+}
 .emp-sheet-page .emp-sheet-tabs-scroll {
-  padding: 5px 6px 6px;
+  flex: 0 1 auto;
+  align-items: stretch;
+  height: 39px;
+  padding: 0;
   gap: 2px;
+}
+.emp-sheet-tab-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
 }
 .emp-sheet-page .emp-sheet-tab {
   height: 28px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-weight: 500;
@@ -348,42 +546,68 @@
   color: var(--text-primary);
 }
 .emp-sheet-page .emp-sheet-tab.is-active {
+  padding-right: 2px;
+  background: transparent;
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
 }
-/* the active tab: a flat selected wash; a tab colour shows as a 2px underline (user colour, no shadow) */
-.emp-sheet-page .emp-sheet-tab > .emp-sheet-tab-bg {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: var(--radius-sm);
-  background: var(--state-selected);
-  box-shadow: none;
-}
-.emp-sheet-page .emp-sheet-tab[data-color] > .emp-sheet-tab-bg::after {
+.emp-sheet-tab-wrap.is-active::after {
   content: "";
   position: absolute;
-  left: 8px;
-  right: 8px;
+  left: 10px;
+  right: 22px;
   bottom: 0;
   height: 2px;
-  border-radius: 1px;
-  background: var(--tab-color);
+  border-radius: 1px 1px 0 0;
+  background: var(--text-primary);
 }
-:root:is([data-theme="dark"], [data-theme="midnight"]) .emp-sheet-page .emp-sheet-tab-bg {
-  background: var(--state-selected);
+.emp-sheet-tab-more {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--icon);
 }
-/* dragging is a summoned, floating thing: opaque paper with E2 */
-.emp-sheet-page .emp-sheet-tab.is-dragging {
+.emp-sheet-tab-more:is(:hover, [data-state="open"]) {
+  background: var(--state-hover);
+  color: var(--text-primary);
+}
+.emp-sheet-tab-more:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+/* dragging lifts the tab: it floats */
+.emp-sheet-page .emp-sheet-tab-wrap.is-dragging {
+  z-index: 2;
+}
+.emp-sheet-page .emp-sheet-tab-wrap.is-dragging > .emp-sheet-tab {
   background: var(--bg-overlay);
-  box-shadow: var(--elev-2);
-  opacity: 1;
+  box-shadow: var(--edge-float);
 }
 .emp-sheet-page .emp-sheet-tab-color {
   width: 6px;
   height: 6px;
   border-radius: var(--radius-full);
   box-shadow: none;
+}
+.emp-status-rows {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: 16px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.emp-status-rows button {
+  height: 24px;
+  padding: 0 8px;
+  margin: 0 -8px;
+  border-radius: var(--radius-sm);
+  color: var(--accent-text);
+}
+.emp-status-rows button:hover {
+  background: var(--state-hover);
 }
 
 /* status: figures are tabular */
@@ -429,7 +653,12 @@
   transition: none;
 }
 .emp-cf-look.is-active {
-  box-shadow: inset 0 0 0 2px var(--text-primary);
+  outline: 2px solid var(--accent-solid);
+  outline-offset: 2px;
+}
+.emp-cf-others {
+  align-self: flex-start;
+  margin-left: -8px;
 }
 /* tab colour menu: user-colour swatches; current = 2px ink frame */
 .emp-tab-color-swatch {
@@ -481,4 +710,265 @@
 /* While a spreadsheet is open, toasts sit above its sheet tabs instead of covering them. */
 body:has(.emp-sheet-page .emp-wb-footer) .emp-toaster {
   bottom: 58px;
+}
+
+/* the cell, column and row menus show every row, also in a small window */
+.emp-menu.emp-grid-menu {
+  max-height: min(560px, calc(100vh - 16px));
+}
+
+.emp-swatch-pop .emp-swatch:not(.is-none) {
+  background: var(--swatch);
+}
+
+/* ── dropdown list on a cell: its key beside the active cell, the choices under it */
+.emp-cell-list-key {
+  position: absolute;
+  left: calc(100% + 2px);
+  top: 1px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: var(--bg-raised);
+  box-shadow: var(--edge-raised);
+  color: var(--icon-strong);
+  pointer-events: auto;
+  cursor: default;
+}
+.emp-cell-list-key:hover {
+  background: var(--bg-raised-hover);
+}
+.emp-cell-editor:not([data-editing]):has(.emp-cell-list-key) {
+  opacity: 1;
+}
+.emp-cell-editor:not([data-editing]):has(.emp-cell-list-key) .emp-cell-editor-input {
+  opacity: 0;
+}
+.emp-cell-list {
+  position: fixed;
+  top: var(--top);
+  bottom: var(--bottom);
+  left: var(--x);
+  box-sizing: border-box;
+  width: var(--w);
+  max-height: var(--h);
+  z-index: 40;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border-radius: var(--radius-lg);
+  background: var(--bg-overlay);
+  box-shadow: var(--edge-float);
+}
+.emp-cell-list-row {
+  min-height: 28px;
+  padding: 4px 8px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font: 400 13px/20px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+.emp-cell-list-row.is-active {
+  background: var(--state-selected);
+}
+.emp-cell-list-note {
+  padding: 4px 8px;
+  color: var(--text-tertiary);
+  font: 400 12px/16px var(--font-ui);
+}
+
+/* ── summary of a table: four choices, the result under them */
+.emp-sum-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 16px;
+}
+.emp-sum-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font: 400 13px/20px var(--font-ui);
+}
+.emp-sum-preview {
+  min-height: 224px;
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  background: var(--bg-well);
+}
+.emp-sum-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-primary);
+  font: 400 13px/20px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.emp-sum-preview :is(th, td) {
+  max-width: 160px;
+  padding: 3px 12px;
+  overflow: hidden;
+  font-weight: 400;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emp-sum-preview tr > :first-child {
+  text-align: left;
+}
+.emp-sum-preview thead th {
+  padding-top: 8px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.emp-sum-preview [data-total] > * {
+  font-weight: 600;
+}
+.emp-sum-preview tbody tr:last-child > * {
+  padding-bottom: 8px;
+}
+
+/* ── version history: the versions by day at the left, the sheet as it was beside them */
+.emp-sheet-history-body {
+  display: flex;
+  min-height: 0;
+  padding: 0;
+}
+.emp-sheet-history {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 236px 1fr;
+  min-height: 0;
+  height: 100%;
+}
+.emp-sheet-history[data-empty] {
+  grid-template-columns: 1fr;
+}
+.emp-sheet-history-list {
+  padding: 8px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+}
+.emp-sheet-history[data-empty] .emp-sheet-history-list {
+  border: 0;
+}
+.emp-sheet-history-day + .emp-sheet-history-day {
+  margin-top: 8px;
+}
+.emp-sheet-history-row {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: 400 13px/20px var(--font-ui);
+  text-align: left;
+  transition: background-color var(--dur-hover-out) var(--ease-out);
+}
+.emp-sheet-history-row:hover {
+  background: var(--state-hover);
+  transition-duration: 0ms;
+}
+.emp-sheet-history-row.is-active {
+  background: var(--state-selected);
+}
+.emp-sheet-history-row > :first-child {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.emp-sheet-history-row > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emp-sheet-history-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 20px;
+}
+.emp-sheet-history-cells {
+  min-height: 0;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--edge-line);
+}
+.emp-sheet-history-cells table {
+  border-collapse: separate;
+  border-spacing: 0;
+  color: var(--text-primary);
+  font: 400 13px/18px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.emp-sheet-history-cells :is(th, td) {
+  max-width: 220px;
+  height: 24px;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-right: 1px solid var(--line-column);
+  border-bottom: 1px solid var(--line-column);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.emp-sheet-history-cells th {
+  position: sticky;
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-weight: 400;
+  text-align: center;
+}
+.emp-sheet-history-cells thead th {
+  top: 0;
+  z-index: 1;
+}
+.emp-sheet-history-cells tbody th {
+  left: 0;
+}
+.emp-sheet-history-cells td {
+  min-width: 72px;
+  background: var(--fill, transparent);
+  color: var(--ink, inherit);
+}
+.emp-sheet-history-cells [data-num] {
+  text-align: right;
+}
+.emp-sheet-history-cells [data-bold] {
+  font-weight: 600;
+}
+.emp-sheet-history-foot,
+.emp-sheet-history-foot form {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+}
+.emp-sheet-history-label {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  outline: 0;
+  background: var(--bg-field);
+  box-shadow: var(--edge-field);
+  color: var(--text-primary);
+  font: 400 13px/20px var(--font-ui);
+}
+.emp-sheet-history-label:focus {
+  box-shadow: var(--edge-focus);
 }

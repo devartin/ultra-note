@@ -2,7 +2,7 @@ import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { formatMoney, type Money } from "@/lib/money";
-import { formatPercent } from "@/lib/format";
+import { formatFixed, formatPercent } from "@/lib/format";
 
 const MINUS = "−";
 
@@ -50,7 +50,7 @@ export function Delta({ money, percent, points, text, dir, invert, digits = 1, l
     // Summaries of 1,000 or more drop cents (never mix 0 and 2 decimals in one line).
     parts.push(signed(formatMoney({ ...money, amount: String(a) }, { noCents: a >= 1000 }), Number(money.amount)));
   }
-  if (points !== undefined && Number.isFinite(points)) parts.push(signed(`${abs(points).toFixed(digits)} pts`, points));
+  if (points !== undefined && Number.isFinite(points)) parts.push(signed(`${formatFixed(abs(points), digits)} pts`, points));
   else if (percent !== undefined && Number.isFinite(percent)) {
     const p = signed(formatPercent(abs(percent), { digits }), percent);
     parts.push(parts.length ? `(${p})` : p);

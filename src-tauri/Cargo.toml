@@ -10,8 +10,9 @@ rust-version.workspace = true
 
 [lib]
 name = "emp_lib"
-# Desktop only: the binary links the rlib. The staticlib/cdylib outputs are only for Tauri's
-# mobile targets, which 1.0 does not ship, and they cost ~1.2 GB and a long link per build.
+# The desktop binary links the rlib. The iPhone build needs a staticlib too, but naming it here would cost every
+# desktop build ~1.2 GB and a second fat-LTO pass, so `ios/cargo` asks for it only when building for iOS
+# (`cargo rustc --crate-type staticlib`). See src-tauri/ios/README.md.
 crate-type = ["rlib"]
 
 [build-dependencies]
@@ -22,11 +23,6 @@ serde_json.workspace = true
 tauri = { version = "2", features = ["isolation"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-clipboard-manager = "2"
-tauri-plugin-window-state = "2"
-tauri-plugin-single-instance = "2"
-tauri-plugin-process = "2"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -53,6 +49,15 @@ emp-sheets.workspace = true
 emp-finance.workspace = true
 emp-integrations.workspace = true
 
+# Desktop only. On iOS notifications go straight to UserNotifications (src/platform/ios.rs says why), nothing uses the
+# clipboard plugin, and the other three have no meaning (window-state and single-instance do not even compile).
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tauri-plugin-notification = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-process = "2"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -69,9 +74,74 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSOperation",
   "NSString",
 ] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+# NSApplication: the last save before Cmd+Q; NSPasteboard: copied secrets marked concealed and cleared again.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSApplication",
+  "NSPasteboard",
+  "NSResponder",
+  "NSWorkspace",
+] }
 # Already in the tree (tao / core-foundation); CFRunLoop for the IOKit system power notification thread.
 core-foundation-sys = "0.8"
+
+# iPhone. All of these are already in the lock file through tao, wry, keyring and rustls-platform-verifier.
+[target.'cfg(target_os = "ios")'.dependencies]
+keyring = { version = "3.6", features = ["apple-native"] }
+# Keychain items behind Face ID (src/biometric.rs).
+security-framework = "3"
+security-framework-sys = "2"
+core-foundation = "0.10"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "NSArray",
+  "NSDate",
+  "NSEnumerator",
+  "NSError",
+  "NSNotification",
+  "NSOperation",
+  "NSSet",
+  "NSString",
+  "NSURL",
+] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-core-foundation",
+  "UIActivity",
+  "UIActivityViewController",
+  "UIApplication",
+  "UIColor",
+  "UIFeedbackGenerator",
+  "UIImpactFeedbackGenerator",
+  "UIInterface",
+  "UINotificationFeedbackGenerator",
+  "UIPopoverPresentationController",
+  "UIPresentationController",
+  "UIPrintFormatter",
+  "UIPrintInteractionController",
+  "UIResponder",
+  "UIScene",
+  "UISelectionFeedbackGenerator",
+  "UIView",
+  "UIViewController",
+  "UIWindow",
+  "UIWindowScene",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "bitflags",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6", features = ["windows-native"] }
@@ -89,10 +159,12 @@ windows-sys = { version = "0.59", features = [
 # Already in the tree (tauri plugins); used for logind sleep / screen-lock signals (SPEC §9.9).
 zbus = "5"
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 keyring = { version = "3.6", features = ["async-secret-service", "tokio", "crypto-rust"] }
 
 [dev-dependencies]
+# examples/devbridge (dev only): its stand-in for the login keychain. Features come from the per-OS lines above.
+keyring = "3.6"
 emp-crypto = { workspace = true, features = ["insecure-test-kdf"] }
 # Routes Google hosts to a local scripted server in the Docs/Sheets import and export tests (tests only).
 emp-integrations = { workspace = true, features = ["testing"] }

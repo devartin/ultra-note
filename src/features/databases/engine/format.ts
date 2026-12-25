@@ -166,7 +166,9 @@ const FREQ_LABEL: Record<string, [string, string]> = {
 };
 const DAY_NAMES: Record<string, string> = { MO: 'Mon', TU: 'Tue', WE: 'Wed', TH: 'Thu', FR: 'Fri', SA: 'Sat', SU: 'Sun' };
 
-/** "Every 2 weeks on Mon, Thu" from an RRULE string. */
+const NTH: Record<string, string> = { '1': 'First', '2': 'Second', '3': 'Third', '4': 'Fourth', '-1': 'Last' };
+
+/** "Every 2 weeks on Mon, Thu", "Last Fri of every month", "Every day until Mar 1" from an RRULE string. */
 export function describeRRule(r: RecurrenceValue | null | undefined): string {
   if (!r?.rrule) return '';
   const parts = Object.fromEntries(
@@ -183,11 +185,15 @@ export function describeRRule(r: RecurrenceValue | null | undefined): string {
   let s = n === 1 ? `Every ${freq[0]}` : `Every ${n} ${freq[1]}`;
   if (parts.BYDAY) {
     const days = parts.BYDAY.split(',').map((d) => DAY_NAMES[d.slice(-2)] ?? d);
-    if (days.length === 5 && !days.includes('Sat') && !days.includes('Sun')) s = n === 1 ? 'Every weekday' : `${s} on weekdays`;
+    const nth = NTH[parts.BYDAY.slice(0, -2)];
+    if (nth) s = `${nth} ${days[0]} of ${n === 1 ? 'every month' : `every ${n} months`}`;
+    else if (days.length === 5 && !days.includes('Sat') && !days.includes('Sun')) s = n === 1 ? 'Every weekday' : `${s} on weekdays`;
     else s += ` on ${days.join(', ')}`;
   }
-  if (parts.BYMONTHDAY) s += ` on day ${parts.BYMONTHDAY}`;
+  if (parts.BYMONTHDAY) s += parts.BYMONTHDAY === '-1' ? ' on the last day' : ` on day ${parts.BYMONTHDAY.split(',').join(' and ')}`;
   if (r.mode === 'completion') s += ' after completion';
+  const until = /^(\d{4})(\d{2})(\d{2})/.exec(parts.UNTIL ?? '');
+  if (until) s += ` until ${wsDate(`${until[1]}-${until[2]}-${until[3]}`)}`;
   return s;
 }
 

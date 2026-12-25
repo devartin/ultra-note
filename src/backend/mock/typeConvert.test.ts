@@ -21,6 +21,7 @@ interface Case {
   to: PropType;
   toConfig?: Record<string, unknown>;
   dayFirst: boolean;
+  settings?: Record<string, unknown>;
   out: unknown;
 }
 interface Fixture {
@@ -91,7 +92,7 @@ describe('type conversions match Rust (shared golden fixture)', () => {
         } else value = v;
         await api.db.rowCreate({ databaseId: made.page.id, values: value ? { [p.id]: value } : {} });
       }
-      await api.settings.setVault({ patch: { dateFormat: c.dayFirst ? 'dmy' : 'mdy' } });
+      await api.settings.setVault({ patch: { dateFormat: c.dayFirst ? 'dmy' : 'mdy', locale: 'en-US', baseCurrency: 'USD', ...c.settings } });
       let to: Property;
       try {
         to = await (await api.db.propertyConvert({ id: p.id, to: c.to, ...(c.toConfig ? { config: c.toConfig } : {}) })).result;

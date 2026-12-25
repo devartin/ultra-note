@@ -1,28 +1,15 @@
 /**
- * Page cover (§6.1): 280px tall (≤ 30vh). Gradients (aurora, dusk, mint, sand, slate, rose) or an uploaded image with
- * drag-to-reposition (posY 0..1). Hover shows Change / Reposition.
+ * Page cover (§6.1): 280px tall (≤ 30vh), a picture with drag-to-reposition (posY 0..1). Hover shows Change / Reposition.
+ * The gradients of earlier versions stay in the data and are not drawn (PageHeader).
  */
 import { ImagePlus, Move, Trash2, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { Cover as CoverT, CoverGradient, Id } from '@/backend/types';
+import type { Cover as CoverT, Id } from '@/backend/types';
 import { cn } from '@/lib/cn';
 import { notify } from '@/stores/toasts';
 import { Button } from '@/ui/Button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/Popover';
 import { cachedAsset, loadAsset, pickFiles, uploadBlob } from '../lib/assets';
-
-export const GRADIENTS: { id: CoverGradient; label: string }[] = [
-  { id: 'aurora', label: 'Aurora' },
-  { id: 'dusk', label: 'Dusk' },
-  { id: 'mint', label: 'Mint' },
-  { id: 'sand', label: 'Sand' },
-  { id: 'slate', label: 'Slate' },
-  { id: 'rose', label: 'Rose' },
-];
-
-export function randomGradient(): CoverGradient {
-  return GRADIENTS[Math.floor(Math.random() * GRADIENTS.length)].id;
-}
 
 export function CoverPicker({ workspaceId, onPick, onRemove, children }: { workspaceId: Id; onPick: (c: CoverT) => void; onRemove?: () => void; children: React.ReactElement }) {
   const [open, setOpen] = useState(false);
@@ -31,23 +18,6 @@ export function CoverPicker({ workspaceId, onPick, onRemove, children }: { works
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent align="end" side="bottom" className="emp-cover-pop">
-        <div className="emp-menu-header">Gradients</div>
-        <div className="emp-cover-grid">
-          {GRADIENTS.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              className="emp-cover-swatch"
-              data-gradient={g.id}
-              aria-label={g.label}
-              title={g.label}
-              onClick={() => {
-                onPick({ t: 'gradient', v: g.id });
-                setOpen(false);
-              }}
-            />
-          ))}
-        </div>
         <div className="emp-cover-pop-foot">
           <Button
             size="sm"
@@ -69,7 +39,7 @@ export function CoverPicker({ workspaceId, onPick, onRemove, children }: { works
               }
             }}
           >
-            Upload image
+            Choose a photo
           </Button>
           {onRemove ? (
             <Button

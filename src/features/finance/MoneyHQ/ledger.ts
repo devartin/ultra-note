@@ -68,6 +68,8 @@ export interface Txn {
   /** `txn.source` key (`manual`, `import`, `rule`), or "". */
   source: string;
   tags: string[];
+  /** Receipts kept with it. */
+  receipts?: { assetId: Id; name: string }[];
   splits: Txn[];
 }
 
@@ -85,6 +87,8 @@ export interface RecurringRow {
   variable: boolean;
   prevAmount: number | null;
   cancelUrl: string;
+  /** Where a transfer goes, when one was chosen. */
+  toAccountId?: Id | null;
 }
 
 export interface GoalRow {
@@ -102,7 +106,7 @@ export interface GoalRow {
 
 /** An edit to one transaction. `payee` renames who it was with; `accountId` moves it (and its split parts) to another
  *  account — the backend refuses that for a transfer or a split part (fix1 walk-enc#2). */
-export type TxnPatch = Partial<Pick<Txn, "categoryId" | "memo" | "date" | "amount" | "cleared" | "reviewed" | "payee">> & { accountId?: Id };
+export type TxnPatch = Partial<Pick<Txn, "categoryId" | "memo" | "date" | "amount" | "cleared" | "reviewed" | "payee" | "receipts">> & { accountId?: Id };
 
 export interface Ledger {
   /** The instance's database ids (for `db:changed` subscriptions). */
@@ -127,11 +131,13 @@ export interface Ledger {
   /** Whether the Transactions database carries the Reviewed property (`txn.reviewed`). */
   hasReviewed: boolean;
   /** Edits transactions by meaning (one batch). Resolves false when the backend refused. */
-  updateTxns: (updates: ({ id: Id } & TxnPatch)[]) => Promise<boolean>;
+  updateTxns: (updates: ({ id: Id } & TxnPatch)[], done?: (r: { updated: number; alike?: number }) => void) => Promise<boolean>;
   updateTxn: (id: Id, patch: TxnPatch) => Promise<boolean>;
   setSplits: (parent: Txn, parts: { categoryId: Id; amount: number }[]) => Promise<void>;
-  addTxn: (t: { date: string; payee: string; amount: number; accountId: Id; categoryId?: Id | null; memo?: string }) => Promise<boolean>;
+  addTxn: (t: { date: string; payee: string; amount: number; accountId: Id; categoryId?: Id | null; memo?: string; receipts?: { assetId: Id; name: string }[] }) => Promise<boolean>;
   deleteTxns: (ids: Id[]) => Promise<void>;
+  /** Makes `t` a transfer to or from `accountId` (with an Undo), or no transfer any more (`null`). */
+  linkTransfer: (t: Txn, accountId: Id | null) => Promise<boolean>;
 }
 
 /** A wire transaction as the client model (amounts as numbers, for display only). */
@@ -153,11 +159,12 @@ export function toTxn(t: LedgerTxn): Txn {
     reviewed: t.reviewed,
     source: t.source,
     tags: t.tags,
+    ...(t.receipts?.length ? { receipts: t.receipts } : {}),
     splits: t.splits.map(toTxn),
   };
 }
 
-function toAccount(a: LedgerAccount): Account {
+export function toAccount(a: LedgerAccount): Account {
   return {
     id: a.id,
     name: a.name,
@@ -181,7 +188,13 @@ function toAccount(a: LedgerAccount): Account {
 function parse(v: FinanceLedger) {
   const accounts = v.accounts.map(toAccount);
   const categories: Category[] = v.categories.map((c) => ({ id: c.id, name: c.name, group: c.group, color: c.color, icon: c.icon, essential: c.essential, rollover: c.rollover, target: num(c.target) }));
-  const recurring: RecurringRow[] = v.recurring.map((r) => ({ ...r, amount: num(r.amount), prevAmount: r.prevAmount === null ? null : num(r.prevAmount) }));
+  const recurring: RecurringRow[] = v.recurring.map((r) => ({
+    ...r,
+    // The kind says which way the money goes, whichever sign it was typed with: setup and the database take what a bill
+    // costs as a plain number, and a plain number would read as money coming in.
+    amount: r.kind === "income" ? Math.abs(num(r.amount)) : -Math.abs(num(r.amount)),
+    prevAmount: r.prevAmount === null ? null : num(r.prevAmount),
+  }));
   const goals: GoalRow[] = v.goals.map((g) => ({ ...g, target: num(g.target), saved: num(g.saved) }));
   return {
     view: v,
@@ -204,6 +217,7 @@ function wirePatch(id: Id, p: TxnPatch) {
     id,
     ...("categoryId" in p ? { categoryId: p.categoryId ?? null } : {}),
     ...(p.memo !== undefined ? { memo: p.memo } : {}),
+    ...(p.receipts !== undefined ? { receipts: p.receipts } : {}),
     ...(p.payee !== undefined ? { payee: p.payee } : {}),
     ...(p.accountId !== undefined ? { accountId: p.accountId } : {}),
     ...(p.date !== undefined ? { date: p.date } : {}),
@@ -229,7 +243,7 @@ export function useLedger(instanceId: Id): Ledger {
   useDbChanged(dbIds, state.reload);
 
   const updateTxns = useCallback<Ledger["updateTxns"]>(
-    async (updates) => {
+    async (updates, done) => {
       if (!updates.length) return true;
       const byId = new Map(updates.map((u) => [u.id, u]));
       const patch = (t: Txn): Txn => {
@@ -238,7 +252,11 @@ export function useLedger(instanceId: Id): Ledger {
       };
       state.set((prev) => (prev ? { ...prev, recent: prev.recent.map(patch) } : prev));
       try {
-        await api.finance.txnsUpdate({ instanceId, updates: updates.map(({ id, ...p }) => wirePatch(id, p)) });
+        // At most 1,000 rows per write.
+        for (let i = 0; i < updates.length; i += 1000) {
+          const r = await api.finance.txnsUpdate({ instanceId, updates: updates.slice(i, i + 1000).map(({ id, ...p }) => wirePatch(id, p)) });
+          done?.(r);
+        }
         return true;
       } catch (e) {
         notify.fromError(e, "Couldn’t update the transaction");
@@ -266,7 +284,8 @@ export function useLedger(instanceId: Id): Ledger {
   const addTxn = useCallback<Ledger["addTxn"]>(
     async (t) => {
       try {
-        await api.finance.txnCreate({ instanceId, date: t.date, payee: t.payee, amount: amountStr(t.amount), accountId: t.accountId, ...(t.categoryId ? { categoryId: t.categoryId } : {}), ...(t.memo ? { memo: t.memo } : {}) });
+        const { id } = await api.finance.txnCreate({ instanceId, date: t.date, payee: t.payee, amount: amountStr(t.amount), accountId: t.accountId, ...(t.categoryId ? { categoryId: t.categoryId } : {}), ...(t.memo ? { memo: t.memo } : {}) });
+        if (t.receipts?.length) await api.finance.txnsUpdate({ instanceId, updates: [{ id, receipts: t.receipts }] });
         state.reload();
         return true;
       } catch (e) {
@@ -289,6 +308,37 @@ export function useLedger(instanceId: Id): Ledger {
         });
       } catch (e) {
         notify.fromError(e, "Couldn’t delete");
+      }
+    },
+    [instanceId, state],
+  );
+
+  const linkTransfer = useCallback<Ledger["linkTransfer"]>(
+    async (t, accountId) => {
+      const link = (to: Id | null) => api.finance.txnLinkTransfer({ instanceId, id: t.id, accountId: to });
+      try {
+        const res = await link(accountId);
+        // Saying what it was is looking it over.
+        if (accountId && t.reviewed === false) await api.finance.txnsUpdate({ instanceId, updates: [{ id: t.id, reviewed: true }] });
+        state.reload();
+        const other = state.data?.acct.get(accountId ?? t.transferAccountId ?? "")?.name ?? "another account";
+        notify.undo(
+          accountId ? `Transfer ${t.amount < 0 ? "to" : "from"} ${other}` : "No longer a transfer",
+          async () => {
+            if (!accountId) await link(t.transferAccountId);
+            else {
+              await link(null);
+              if (res.created && res.id) await api.finance.txnsDelete({ instanceId, ids: [res.id] });
+              if (t.reviewed === false) await api.finance.txnsUpdate({ instanceId, updates: [{ id: t.id, reviewed: false }] });
+            }
+            state.reload();
+          },
+          accountId ? { description: res.created ? `The other side was added to ${other}.` : `Matched with the same amount in ${other}.` } : undefined,
+        );
+        return true;
+      } catch (e) {
+        notify.fromError(e, accountId ? "Couldn’t make it a transfer" : "Couldn’t undo the transfer");
+        return false;
       }
     },
     [instanceId, state],
@@ -318,8 +368,9 @@ export function useLedger(instanceId: Id): Ledger {
       setSplits,
       addTxn,
       deleteTxns,
+      linkTransfer,
     }),
-    [d, dbIds, state.loading, state.error, state.reload, updateTxns, updateTxn, setSplits, addTxn, deleteTxns],
+    [d, dbIds, state.loading, state.error, state.reload, updateTxns, updateTxn, setSplits, addTxn, deleteTxns, linkTransfer],
   );
 }
 
@@ -351,6 +402,15 @@ export function debtInputs(accounts: Account[]): { key: Id; name: string; balanc
  */
 export function overdrawnAccounts(accounts: Account[]): Account[] {
   return accounts.filter((a) => !DEBT_TYPES.has(a.type) && !a.closed && a.balance < -0.004);
+}
+
+/**
+ * An everyday account nobody has said the balance of: it opened empty and was never checked against the bank, so what it
+ * shows (an "overdrawn" first coffee, the sum of eight imported rows) is not money anybody has. The screens ask for today's
+ * balance, and leave out what would follow from it: net worth, the forecast, a warning that cash runs low.
+ */
+export function needsBalance(a: Account): boolean {
+  return ["checking", "savings", "cash"].includes(a.type) && !a.closed && a.opening === 0 && a.reconciled === null;
 }
 
 /** First month of a payoff plan: next month (this month's payments are already in the ledger). */

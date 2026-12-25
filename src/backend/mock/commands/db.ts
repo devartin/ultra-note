@@ -15,13 +15,13 @@ import type {
   PageMeta, Property, PropType, RichText, RowDTO, RowPreview, RowTemplate, Sort, TipTapDoc, TipTapNode, View, Layout, BlockColor, SelectOptionInput,
 } from '../../types';
 import type { MockCallCtx, MockCtx, MockHandlers } from '../ctx';
-import { mockDayFirst } from '../lib/settings';
-import { asciiLower, convertValue, eqIgnoreAsciiCase, importCell, importSpecs, inferColumnType, MAX_COLUMNS, OPTION_PALETTE, rustDisplay, rustTrim, SAMPLE_ROWS, splitList } from '../lib/tableImport';
+import { mockTableRules, vaultSettings } from '../lib/settings';
+import { asciiLower, convertValue, columnCurrency, columnReader, eqIgnoreAsciiCase, importSpecs, inferColumnType, MAX_COLUMNS, OPTION_PALETTE, rustDisplay, rustTrim, SAMPLE_ROWS, splitList, type TableRules } from '../lib/tableImport';
 import { fnv1a } from '@/lib/hash';
 import { compareKeys, generateNKeysBetween } from '@/lib/fractional-index';
 import { aggregate, aggregateNumber } from '@/features/databases/engine/aggregate';
 import { bucketOf, bucketSeries, type WeekStart } from '@/features/databases/engine/dates';
-import { andFilters, cellFor, evalFilter, type FilterEnv } from '@/features/databases/engine/filter';
+import { andFilters, cellFor, evalFilter, filterProps, matchesSearch, searchTerms, type FilterEnv } from '@/features/databases/engine/filter';
 import { exportCell, formatCell } from '@/features/databases/engine/format';
 import {
   cellToValue, compile, evaluate, FormulaError, FRow, toComputed, type Compiled, type FormulaHost, type FValue, type ResultKind,
@@ -29,6 +29,7 @@ import {
 } from '@/features/databases/engine/formula';
 import { NO_VALUE, orderGroups, rowGroupKeys, staticGroups, type GroupKey } from '@/features/databases/engine/group';
 import { canConvert } from '@/features/databases/engine/convert';
+import { convertFilter } from '@/features/databases/engine/convertFilter';
 import { DEFAULT_STATUS_OPTIONS, defaultConfig, isDateLike, TYPE_META } from '@/features/databases/engine/schema';
 import { makeComparator } from '@/features/databases/engine/sort';
 import {
@@ -87,6 +88,8 @@ const T = {
   dbs: (ctx: MockCtx) => ctx.db.table<DbRecord>('db_databases'),
   props: (ctx: MockCtx) => ctx.db.table<PropRecord>('db_properties'),
   views: (ctx: MockCtx) => ctx.db.table<ViewRecord>('db_views'),
+  /** Views taken away by `db_view_delete`, for `db_view_restore` (Rust keeps them with `deleted_at`). */
+  deletedViews: (ctx: MockCtx) => ctx.db.table<ViewRecord>('db_views_deleted'),
   rows: (ctx: MockCtx) => ctx.db.table<RowRecord>('db_rows'),
   secrets: (ctx: MockCtx) => ctx.db.table<SecretRec>('db_secrets'),
 };
@@ -111,6 +114,22 @@ function eng(ctx: MockCtx): Engine {
 
 const fail = (code: 'NOT_FOUND' | 'INVALID' | 'CONFLICT' | 'TOO_LARGE', msg: string, field?: string): never => {
   throw new BackendError(code, msg, field ? { field } : undefined);
+};
+
+/** An installed app reads this property (it has a role there): its type stays and it can't be deleted (Rust `used_by_app`). */
+function usedByApp(ctx: MockCtx, p: PropRecord): boolean {
+  const app = p.role ? ctx.pages.get(p.databaseId)?.appInstanceId : undefined;
+  const inst = app ? ctx.db.table<{ id: Id; detached: boolean }>('lifeapp_instances').get(app) : undefined;
+  return !!inst && !inst.detached;
+}
+
+/** The filters of the views that filter by `propId`, as a type change must be able to put them back. */
+const viewFilters = (ctx: MockCtx, dbId: Id, propId: Id): Record<Id, Filter> =>
+  Object.fromEntries(viewsOf(ctx, dbId).flatMap((v) => (v.filter && filterProps(v.filter).has(propId) ? [[v.id, structuredClone(v.filter)]] : [])));
+
+/** Rust `MAX_BATCH`: a call that names more rows is refused, so the preview refuses it too. */
+const atMostBatch = (n: number) => {
+  if (n > 1000) fail('TOO_LARGE', 'Too many rows');
 };
 
 // ───────────────────────────────────────────────────────────────────────────── basic accessors
@@ -560,20 +579,6 @@ function relationTitleFn(ctx: MockCtx) {
   return (id: Id) => host.resolveRow(id)?.title;
 }
 
-function searchMatch(row: RowDTO, props: PropRecord[], terms: string[]): boolean {
-  if (!terms.length) return true;
-  let hay = '';
-  for (const p of props) {
-    if (p.type === 'secret') continue;
-    const c = row.values[p.id];
-    if (!c) continue;
-    if (p.type === 'title' || p.type === 'text' || p.type === 'url' || p.type === 'email' || p.type === 'phone' || p.type === 'select' || p.type === 'multi_select' || p.type === 'status' || p.type === 'unique_id' || p.type === 'ticker')
-      hay += ' ' + formatCell(c, p);
-  }
-  hay = hay.toLocaleLowerCase();
-  return terms.every((t) => hay.includes(t));
-}
-
 interface Resolved {
   filter?: Filter;
   sorts: Sort[];
@@ -606,8 +611,8 @@ function runQuery(ctx: MockCtx, dbId: Id, q: Resolved) {
   const cached = e.queries.get(qkey);
   if (cached) return { db, props, propMap, byId, qkey, ...cached };
   const env: FilterEnv = { props: propMap, now: ctx.clock.now(), weekStart: weekStart(ctx) };
-  const terms = q.search.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const filtered = rows.filter((r) => evalFilter(r, q.filter, env) && searchMatch(r, props, terms));
+  const terms = searchTerms(q.search);
+  const filtered = rows.filter((r) => evalFilter(r, q.filter, env) && matchesSearch(r, props, terms));
   const order = [...filtered].sort(makeComparator(q.sorts, propMap));
   let groups: { g: GroupKey; rows: RowDTO[] }[] | undefined;
   const gp = q.groupBy ? propMap.get(q.groupBy.prop) : undefined;
@@ -987,7 +992,7 @@ function optionId(ctx: MockCtx): Id {
 }
 
 function normalizeConfig(ctx: MockCtx, type: PropType, config: Record<string, unknown> | undefined): Record<string, unknown> {
-  const c: Record<string, unknown> = { ...defaultConfig(type), ...(config ?? {}) };
+  const c: Record<string, unknown> = { ...defaultConfig(type, vaultSettings(ctx).baseCurrency || 'USD'), ...(config ?? {}) };
   if (type === 'select' || type === 'multi_select' || type === 'status') {
     const used: BlockColor[] = [];
     c.options = (Array.isArray(c.options) ? (c.options as Partial<SelectOption>[]) : []).map((o) => {
@@ -1371,17 +1376,28 @@ async function readImport(ctx: MockCtx, grantId: Id): Promise<{ rows: string[][]
 // Import grants are single-use; preview keeps the parsed file for the follow-up import.
 const previewCache = new Map<Id, { rows: string[][]; delimiter: string; sheets?: string[]; at: number }>();
 
+/** The workspace's rules for a file: cells of a spreadsheet have a decimal point wherever the person lives. */
+const fileRules = (ctx: MockCtx, delimiter: string): TableRules => ({ ...mockTableRules(ctx), ...(delimiter === 'xlsx' ? { decimalComma: false } : {}) });
+
 /** Rust `preview` (import/table.rs): the first 200 columns under their header text, typed from the first 1,000 rows. */
-function columnsOf(rows: string[][]) {
+function columnsOf(rows: string[][], rules: TableRules) {
   const header = rows[0] ?? [];
   const body = rows.slice(1);
   return header.slice(0, MAX_COLUMNS).map((name, i) => {
     const vals = body.slice(0, SAMPLE_ROWS).map((r) => r[i] ?? '');
-    return { name, inferred: i === 0 ? ('title' as const) : inferColumnType(vals), sample: vals.filter(Boolean).slice(0, 5) };
+    return { name, inferred: i === 0 ? ('title' as const) : inferColumnType(vals, rules), sample: vals.filter(Boolean).slice(0, 5) };
   });
 }
 
 // ───────────────────────────────────────────────────────────────────────────── handlers
+
+type Cond = Extract<Filter, { prop: string }>;
+/** A filter with each condition replaced (`null` drops it); groups left empty go too. */
+function mapFilter(f: Filter, fn: (c: Cond) => Filter | null): Filter | undefined {
+  if (!('and' in f) && !('or' in f)) return fn(f) ?? undefined;
+  const kids = ('and' in f ? f.and : f.or).map((c) => mapFilter(c, fn)).filter((c): c is Filter => !!c);
+  return kids.length ? ('and' in f ? { and: kids } : { or: kids }) : undefined;
+}
 
 function viewPatchSanitize(ctx: MockCtx, v: ViewRecord, patch: Partial<View>): Partial<View> {
   const p = { ...patch } as Partial<View> & Record<string, unknown>;
@@ -1498,6 +1514,7 @@ export const handlers: MockHandlers = {
       if (props.some((x) => x.id !== p.id && x.name.toLowerCase() === n.toLowerCase())) fail('CONFLICT', `There is already a property called “${n}”`, 'name');
     }
     if (patch.hidden && p.type === 'title') fail('INVALID', "The title can’t be hidden");
+    const oldCurrency = p.config.currency; // `p` is the stored record: the update below changes it
     T.props(ctx).update(p.id, (x) => {
       if (patch.name !== undefined) x.name = patch.name.trim().slice(0, 200);
       if (patch.hidden !== undefined) x.hidden = patch.hidden;
@@ -1517,6 +1534,14 @@ export const handlers: MockHandlers = {
     if (patch.config && (cur.type === 'formula' || cur.type === 'rollup')) {
       const t = resultTypeOf(ctx, cur);
       T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, resultType: t }));
+    }
+    // A one-currency column: its amounts are in the currency the column says.
+    if (patch.config?.currency !== undefined && cur.type === 'money' && !cur.config.perRowCurrency && patch.config.currency !== oldCurrency) {
+      const code = String(cur.config.currency);
+      for (const r of liveRows(ctx, p.databaseId)) {
+        const c = r.values[p.id];
+        if (c?.t === 'money' && c.cur !== code) T.rows(ctx).update(r.id, (x) => void (x.values[p.id] = { ...c, cur: code }));
+      }
     }
     if (patch.config && cur.type === 'unique_id' && patch.config.prefix !== undefined) {
       const prefix = String(patch.config.prefix ?? '');
@@ -1538,6 +1563,7 @@ export const handlers: MockHandlers = {
     if (p.type === req.to) return stripProp(p);
     // Only the conversions the "Change type" menu offers, as Rust's `conversion_supported` (engine/convert.ts).
     if (!canConvert(p.type, req.to)) fail('INVALID', 'This property can’t change to that type. Add a new property instead.', 'to');
+    if (usedByApp(ctx, p)) fail('INVALID', 'An app uses this property, so its type can’t change. Add a new property instead.', 'to');
     const rows = liveRows(ctx, p.databaseId);
     const from = structuredClone(p);
     const config = normalizeConfig(ctx, req.to, req.config);
@@ -1546,9 +1572,15 @@ export const handlers: MockHandlers = {
       // Before anything is written: too many distinct values refuses the whole conversion (Rust rolls back).
       config.options = normalizeConfig(ctx, req.to, { options: conversionOptions(ctx, from, req.to, values) }).options;
     }
+    const rules = mockTableRules(ctx);
+    const texts = p.type === 'text' ? rows.flatMap((r) => (r.values[p.id] ? [rustDisplay(r.values[p.id], from)] : [])) : [];
+    if (req.to === 'money') {
+      // Amounts that name their currency say what the column holds; the rest is in the one asked for.
+      const c = columnCurrency(texts, [String(config.currency), rules.currency]);
+      if (c && c !== 'unclear') Object.assign(config, { currency: c.code }, c.mixed ? { perRowCurrency: true } : {});
+    }
     // pre_bulk schema version (restorable)
-    ctx.versions.create({ targetId: p.databaseId, targetKind: 'db_schema', reason: 'pre_bulk', label: `Before converting “${p.name}”`, snapshot: { propId: p.id, property: stripProp(p), rows: rows.map((r) => ({ id: r.id, v: r.values[p.id] })) } });
-    if (req.to === 'money' && !(req.config && 'currency' in req.config)) config.currency = 'USD';
+    ctx.versions.create({ targetId: p.databaseId, targetKind: 'db_schema', reason: 'pre_bulk', label: `Before converting “${p.name}”`, snapshot: { propId: p.id, property: stripProp(p), rows: rows.map((r) => ({ id: r.id, v: r.values[p.id] })), views: viewFilters(ctx, p.databaseId, p.id) } });
     T.props(ctx).update(p.id, (x) => {
       x.type = req.to;
       x.config = config;
@@ -1556,17 +1588,24 @@ export const handlers: MockHandlers = {
     const to = T.props(ctx).require(p.id);
     const total = rows.length;
     let i = 0;
-    const dayFirst = mockDayFirst(ctx);
+    const read = texts.length ? columnReader(to, texts, rules, true) : null;
     for (const r of rows) {
       ctx.checkCancelled();
       const cell = r.values[p.id];
       if (!cell) continue;
-      const next = convertValue(from, to, cell, dayFirst);
+      // Text a person wrote is read as an import reads it; anything else by its value.
+      const got = read?.(rustDisplay(cell, from));
+      const next = got === undefined ? convertValue(from, to, cell) : typeof got === 'string' ? null : got.value;
       T.rows(ctx).update(r.id, (x) => {
         if (next) x.values[p.id] = next;
         else delete x.values[p.id];
       });
       if (++i % 500 === 0) ctx.progress(i, total, `${i} of ${total} rows`);
+    }
+    for (const v of viewsOf(ctx, p.databaseId)) {
+      if (!v.filter || !filterProps(v.filter).has(p.id)) continue;
+      const next = convertFilter(v.filter, from, to);
+      T.views(ctx).update(v.id, (x) => void (next ? (x.filter = next) : delete x.filter));
     }
     edited(ctx, p.databaseId);
     bump(ctx, p.databaseId, 'both');
@@ -1576,6 +1615,7 @@ export const handlers: MockHandlers = {
   db_property_delete: (req, ctx) => {
     const p = requireProp(ctx, req.id);
     if (p.type === 'title') fail('INVALID', "The title property can’t be deleted");
+    if (usedByApp(ctx, p)) fail('INVALID', 'An app uses this property, so it can’t be deleted. You can hide it instead.', 'id');
     const now = ctx.clock.now();
     T.props(ctx).update(p.id, (x) => void (x.deletedAt = now));
     const dualId = (p.config.dual as { propertyId?: Id } | null)?.propertyId;
@@ -1594,6 +1634,7 @@ export const handlers: MockHandlers = {
       T.views(ctx).update(v.id, (x) => {
         x.visibleProps = x.visibleProps.filter((id) => id !== p.id);
         x.sorts = x.sorts.filter((s) => s.prop !== p.id);
+        if (x.filter) x.filter = mapFilter(x.filter, (c) => (c.prop === p.id ? null : c));
         if (x.groupBy?.prop === p.id) delete x.groupBy;
         delete x.footerAggs[p.id];
         if (x.calendar?.dateProp === p.id) x.calendar = { ...x.calendar, dateProp: '' };
@@ -1690,6 +1731,13 @@ export const handlers: MockHandlers = {
   db_chart_data: (req, ctx) => chartData(ctx, req.databaseId, req.viewId, req.filter, req.spec, Math.min(1000, req.maxPoints ?? 200)),
 
   db_row_get: (req, ctx) => {
+    // As Rust: a row in Trash still answers, and says that it is there.
+    const gone = T.rows(ctx).get(req.id);
+    if (gone?.deletedAt) {
+      const doc = ctx.docs.get(gone.id);
+      const { id, rev, sortKey, createdAt, updatedAt, values, icon } = gone;
+      return { row: { id, rev, sortKey, createdAt, updatedAt, values, hasBody: !!doc, ...(icon ? { icon } : {}) }, doc: doc?.doc ?? null, docRev: doc?.rev ?? 0, databaseId: gone.databaseId, deletedAt: gone.deletedAt };
+    }
     const r = requireRow(ctx, req.id);
     const dto = rowDto(ctx, req.id);
     const doc = ctx.docs.get(r.id);
@@ -1757,9 +1805,10 @@ export const handlers: MockHandlers = {
     return rowDto(ctx, rec.id);
   },
 
-  db_rows_update: (req, ctx) => updateRows(ctx, req.updates),
+  db_rows_update: (req, ctx) => (atMostBatch(req.updates.length), updateRows(ctx, req.updates)),
 
   db_rows_delete: (req, ctx) => {
+    atMostBatch(req.ids.length);
     const now = ctx.clock.now();
     const dbs = new Map<Id, Id[]>();
     for (const id of req.ids) {
@@ -1773,6 +1822,7 @@ export const handlers: MockHandlers = {
   },
 
   db_rows_restore: (req, ctx) => {
+    atMostBatch(req.ids.length);
     const dbs = new Map<Id, Id[]>();
     for (const id of req.ids) {
       const r = T.rows(ctx).get(id);
@@ -1835,6 +1885,7 @@ export const handlers: MockHandlers = {
   },
 
   db_rows_duplicate: (req, ctx) => {
+    atMostBatch(req.ids.length);
     const out: Id[] = [];
     let dbId: Id | null = null;
     for (const id of req.ids) {
@@ -1882,8 +1933,28 @@ export const handlers: MockHandlers = {
   db_view_delete: (req, ctx) => {
     const v = requireView(ctx, req.id);
     if (viewsOf(ctx, v.databaseId).length <= 1) fail('INVALID', 'A database needs at least one view');
+    T.deletedViews(ctx).insert(structuredClone(v));
     T.views(ctx).delete(v.id);
     bump(ctx, v.databaseId, 'schema');
+  },
+
+  db_view_restore: (req, ctx) => {
+    if (!T.views(ctx).get(req.id)) {
+      const gone = T.deletedViews(ctx).get(req.id);
+      if (!gone) return fail('NOT_FOUND', 'View not found');
+      requireDb(ctx, gone.databaseId);
+      const v = structuredClone(gone);
+      const known = new Set(propsOf(ctx, v.databaseId).map((p) => p.id));
+      const has = (id: string) => id.startsWith('$') || known.has(id);
+      v.visibleProps = v.visibleProps.filter(has);
+      v.sorts = v.sorts.filter((x) => has(x.prop));
+      if (v.groupBy && !has(v.groupBy.prop)) delete v.groupBy;
+      if (v.filter && [...filterProps(v.filter)].some((id) => !has(id))) delete v.filter;
+      T.deletedViews(ctx).delete(v.id);
+      T.views(ctx).insert(v);
+      bump(ctx, v.databaseId, 'schema');
+    }
+    return stripView(T.views(ctx).require(req.id));
   },
 
   db_view_reorder: (req, ctx) => {
@@ -1907,16 +1978,20 @@ export const handlers: MockHandlers = {
     if (p.type !== 'relation') fail('INVALID', 'Not a relation property');
     const target = String(p.config.targetDatabaseId ?? '');
     const tdb = requireDb(ctx, target);
-    const q = (req.search ?? '').trim().toLocaleLowerCase();
+    if (req.ids && req.ids.length > 500) fail('TOO_LARGE', 'Too many rows', 'ids');
+    const want = req.ids ? new Set(req.ids) : null;
+    const q = want ? '' : (req.search ?? '').trim().toLocaleLowerCase();
+    const limit = want ? want.size : Math.min(1000, Math.max(1, req.limit));
     const out: { id: Id; title: string; icon?: Icon }[] = [];
     const rows = liveRows(ctx, target).slice().sort((a, b) => b.updatedAt - a.updatedAt);
     for (const r of rows) {
+      if (want && !want.has(r.id)) continue;
       const title = plainText(((r.values[tdb.primaryPropId] as { v?: RichText }) ?? {}).v ?? []);
       if (q && !title.toLocaleLowerCase().includes(q)) continue;
       const o: { id: Id; title: string; icon?: Icon } = { id: r.id, title: title || 'Untitled' };
       if (r.icon) o.icon = r.icon;
       out.push(o);
-      if (out.length >= Math.min(1000, Math.max(1, req.limit))) break;
+      if (out.length >= limit) break;
     }
     return out;
   },
@@ -1968,9 +2043,10 @@ export const handlers: MockHandlers = {
   db_import_preview: async (req, ctx) => {
     const parsed = await readImport(ctx, req.grantId);
     previewCache.set(req.grantId, { ...parsed, at: Date.now() });
-    const cols = columnsOf(parsed.rows);
+    const cols = columnsOf(parsed.rows, fileRules(ctx, parsed.delimiter));
     const out = { columns: cols, rows: Math.max(0, parsed.rows.length - 1), delimiter: parsed.delimiter, encoding: 'utf-8' } as Awaited<ReturnType<NonNullable<MockHandlers['db_import_preview']>>>;
     if (parsed.sheets) out.sheets = parsed.sheets;
+    if (req.match) out.matches = importMatches(ctx, parsed.rows[0] ?? [], parsed.rows.slice(1), req.match);
     return out;
   },
 
@@ -1980,7 +2056,7 @@ export const handlers: MockHandlers = {
     if (!parsed) parsed = { ...(await readImport(ctx, req.grantId)), at: Date.now() };
     const rows = parsed.rows;
     if (rows.length < 1) fail('INVALID', 'That file has no rows');
-    return importRows(ctx, rows[0], rows.slice(1), req.target);
+    return importRows(ctx, rows[0], rows.slice(1), req.target, parsed.delimiter === 'xlsx');
   },
 
   db_export: async (req, ctx) => {
@@ -2022,18 +2098,97 @@ export const handlers: MockHandlers = {
  *  silent until the caller is done) or an existing one with a column mapping keyed by header text. */
 export type ImportRowsTarget = Extract<DbImportTarget, { databaseId: Id }> | (Extract<DbImportTarget, { workspaceId: Id }> & { icon?: Icon; silent?: boolean });
 
+/** Names an imported column uses that its property has no option for yet become options (at most 200, as a new column). */
+function addMissingOptions(ctx: MockCtx, p: PropRecord, values: string[], rules: TableRules): PropRecord {
+  // A person's own money column starts to keep each row's currency when the file has another one (Rust `fit_property`).
+  if (p.type === 'money' && !p.role && !p.config.perRowCurrency) {
+    const own = String(p.config.currency ?? rules.currency).toUpperCase();
+    const c = columnCurrency(values, [own, rules.currency]);
+    if (c && c !== 'unclear' && (c.mixed || c.code !== own)) T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, currency: own, perRowCurrency: true }));
+    return T.props(ctx).require(p.id);
+  }
+  if (p.type !== 'select' && p.type !== 'status' && p.type !== 'multi_select') return p;
+  const opts = [...optionsOf(p)];
+  const known = new Set(opts.map((o) => asciiLower(o.name)));
+  let added = 0;
+  for (const v of values) {
+    for (const name of p.type === 'multi_select' ? splitList(v) : [rustTrim(v)]) {
+      if (!name || known.has(asciiLower(name)) || added === 200 || opts.length >= 500) continue;
+      known.add(asciiLower(name));
+      added++;
+      const opt: SelectOption = { id: optionId(ctx), name, color: OPTION_PALETTE[opts.length % OPTION_PALETTE.length] };
+      if (p.type === 'status') opt.group = 'todo';
+      opts.push(opt);
+    }
+  }
+  if (added) T.props(ctx).update(p.id, (x) => void (x.config = { ...x.config, options: opts }));
+  return T.props(ctx).require(p.id);
+}
+
+/** What two values are compared by (Rust `match_key`): `1,204` and `1204` are the same, `007` stays a code. */
+function matchKey(s: string): string {
+  const t = s.trim().toLowerCase();
+  const n = Number(t.replace(/,/g, ''));
+  return t && !t.startsWith('0') && Number.isFinite(n) ? String(n) : t;
+}
+
+/** The rows of a database by what they show in a property (Rust `rows_by_key`). */
+function rowsByKey(ctx: MockCtx, dbId: Id, propId: Id): Map<string, Id> {
+  const p = requireProp(ctx, propId);
+  if (p.databaseId !== dbId) fail('INVALID', 'unknown property', 'matchBy');
+  const out = new Map<string, Id>();
+  for (const r of materialize(ctx, dbId).rows) {
+    const k = matchKey(exportCell(cellFor(r, p.id), p, { relationTitle: relationTitleFn(ctx) }));
+    if (k && !out.has(k)) out.set(k, r.id);
+  }
+  return out;
+}
+
+/** The rows of a file that are there already and the new ones; the last line of a value counts (Rust `split_known`). */
+function splitKnown(body: string[][], at: number, here: Map<string, Id>): { known: { id: Id; line: string[] }[]; fresh: string[][] } {
+  const keys = body.map((r) => matchKey(r[at] ?? ''));
+  const last = new Map(keys.map((k, i) => [k, i]));
+  const known: { id: Id; line: string[] }[] = [];
+  const fresh: string[][] = [];
+  body.forEach((line, i) => {
+    const id = here.get(keys[i]);
+    if (!keys[i]) fresh.push(line);
+    else if (last.get(keys[i]) === i) {
+      if (id) known.push({ id, line });
+      else fresh.push(line);
+    }
+  });
+  return { known, fresh };
+}
+
+const TELLS_APART = new Set<PropType>(['title', 'text', 'email', 'phone', 'url', 'number']);
+function importMatches(ctx: MockCtx, header: string[], body: string[][], m: { databaseId: Id; mapping: Record<string, Id | 'new' | 'skip'> }): Record<Id, number> {
+  const out: Record<Id, number> = {};
+  const props = new Map(propsOf(ctx, m.databaseId).map((p) => [p.id, p]));
+  header.forEach((h, i) => {
+    const p = props.get(m.mapping[h] ?? '');
+    const n = p && TELLS_APART.has(p.type) ? splitKnown(body, i, rowsByKey(ctx, m.databaseId, p.id)).known.length : 0;
+    if (p && n) out[p.id] = n;
+  });
+  return out;
+}
+
+/** What an import into a database that was there did, by its job: `import_undo` takes it back. */
+const rowImports = new Map<Id, { dbId: Id; added: Id[]; was: { id: Id; values: Record<Id, CellValue | null> }[] }>();
+
 /**
  * Rust `import_rows` (import/table.rs), shared as on desktop by `db_import_csv` and the Notion import (r5-notion-links):
  * a new database's first column is the title, the others typed by `infer_type` over their first 1,000 values and named
  * and given their options by `specs_for` (at most 200 columns); text that doesn't read as its column's type is left empty
  * and counted in one warning.
  */
-export async function importRows(ctx: MockCallCtx, header: string[], body: string[][], target: ImportRowsTarget): Promise<{ databaseId: Id; inserted: number; warnings: string[] }> {
+export async function importRows(ctx: MockCallCtx, header: string[], body: string[][], target: ImportRowsTarget, decimalPoint = false): Promise<{ databaseId: Id; inserted: number; updated: number; unchanged: number; warnings: string[] }> {
   let dbId: Id;
   const mapping = new Map<number, PropRecord>();
   const warnings: string[] = [];
   /** Rust `infer_type` over a column's first 1,000 values. */
-  const inferAt = (i: number) => inferColumnType(body.slice(0, SAMPLE_ROWS).map((r) => r[i] ?? ''));
+  const rules: TableRules = { ...mockTableRules(ctx), ...(decimalPoint ? { decimalComma: false } : {}) };
+  const inferAt = (i: number) => inferColumnType(body.slice(0, SAMPLE_ROWS).map((r) => r[i] ?? ''), rules);
   ctx.progress(0, body.length, 'Preparing');
   if ('databaseId' in target) {
     dbId = target.databaseId;
@@ -2046,18 +2201,21 @@ export async function importRows(ctx: MockCallCtx, header: string[], body: strin
       if (to === 'new') {
         // A new column is typed and named from its own values, options included (Rust `specs_for` on one column).
         const type = inferAt(i);
-        const [spec] = importSpecs([header[i]], body.map((r) => [r[i] ?? '']), [type]);
-        mapping.set(i, createProperty(ctx, dbId, { name: spec.name, type, config: spec.config }, undefined, { silent: true }));
+        const [spec] = importSpecs([header[i]], body.map((r) => [r[i] ?? '']), [type], rules);
+        const made = createProperty(ctx, dbId, { name: spec.name, type, config: spec.config }, undefined, { silent: true });
+        mapping.set(i, made);
+        // Rust `db_show_in_table_views`: a column the import made is one the person sees.
+        for (const v of viewsOf(ctx, dbId)) if (v.layout === 'table' && !v.visibleProps.includes(made.id)) T.views(ctx).update(v.id, (x) => void x.visibleProps.push(made.id));
       } else {
         const p = requireProp(ctx, to);
         if (p.databaseId !== dbId) fail('INVALID', 'Mapping points at another database');
-        mapping.set(i, p);
+        mapping.set(i, addMissingOptions(ctx, p, body.map((r) => r[i] ?? ''), rules));
       }
     }
   } else {
     // Rust `import_rows` into a new database: the first column is the title, the others typed by `infer_type`,
     // named and given their options by `specs_for`; at most 200 columns.
-    const specs = importSpecs(header, body, header.slice(0, MAX_COLUMNS).map((_, i) => (i === 0 ? 'title' : inferAt(i))));
+    const specs = importSpecs(header, body, header.slice(0, MAX_COLUMNS).map((_, i) => (i === 0 ? 'title' : inferAt(i))), rules);
     const ids = specs.map(() => ctx.id());
     const created = createDatabase(ctx, {
       workspaceId: target.workspaceId,
@@ -2071,21 +2229,53 @@ export async function importRows(ctx: MockCallCtx, header: string[], body: strin
     ids.forEach((id, i) => mapping.set(i, T.props(ctx).require(id)));
     if (header.length > MAX_COLUMNS) warnings.push(`Only the first ${MAX_COLUMNS} columns were imported.`);
   }
-  // "3/12/2026" is read in the date format setting's day/month order, as on desktop.
-  const dayFirst = mockDayFirst(ctx);
-  const props = [...mapping].map(([i, p]) => [i, T.props(ctx).require(p.id)] as const);
+  // Each column is read by its own evidence, then the workspace's region ("1.234", "3/12/2026"), as on desktop.
+  const props = [...mapping].map(([i, m]) => {
+    const p = T.props(ctx).require(m.id);
+    return [i, p, columnReader(p, body.map((r) => r[i] ?? ''), rules, 'databaseId' in target)] as const;
+  });
   let inserted = 0;
   // r4-sh-csvwarn: text that doesn't read as its column's type is left empty and counted, worded as Rust words it.
   let skipped = 0;
-  for (const line of body) {
-    ctx.checkCancelled();
+  const valuesOf = (line: string[]) => {
     const values: Record<Id, CellValue> = {};
-    for (const [i, p] of props) {
-      const v = importCell(p, line[i] ?? '', dayFirst);
+    for (const [i, p, read] of props) {
+      const v = read(line[i] ?? '');
       if (v === 'bad') skipped++;
-      else if (v !== 'skip') values[p.id] = v.value;
+      else if (v !== 'skip') {
+        values[p.id] = v.value;
+        if ('whole' in v && !v.whole) skipped++;
+      }
     }
-    createRow(ctx, dbId, { values, silent: true });
+    return values;
+  };
+  let updated = 0;
+  let unchanged = 0;
+  let fresh = body;
+  const log: { dbId: Id; added: Id[]; was: { id: Id; values: Record<Id, CellValue | null> }[] } = { dbId, added: [], was: [] };
+  const by = 'databaseId' in target ? target.matchBy : undefined;
+  if (by) {
+    const at = [...mapping].find(([, p]) => p.id === by)?.[0];
+    if (at === undefined) fail('INVALID', 'no column of the file goes there', 'matchBy');
+    const split = splitKnown(body, at!, rowsByKey(ctx, dbId, by));
+    fresh = split.fresh;
+    const old = new Map(materialize(ctx, dbId).rows.map((r) => [r.id, r.values]));
+    const updates = split.known.flatMap(({ id, line }) => {
+      const was = old.get(id) ?? {};
+      const values = Object.fromEntries(Object.entries(valuesOf(line)).filter(([p, v]) => JSON.stringify(was[p]) !== JSON.stringify(v)));
+      if (!Object.keys(values).length) {
+        unchanged++;
+        return [];
+      }
+      log.was.push({ id, values: Object.fromEntries(Object.keys(values).map((p) => [p, was[p] ?? null])) });
+      return [{ id, values }];
+    });
+    for (let i = 0; i < updates.length; i += 1000) updateRows(ctx, updates.slice(i, i + 1000));
+    updated = updates.length;
+  }
+  for (const line of fresh) {
+    ctx.checkCancelled();
+    log.added.push(createRow(ctx, dbId, { values: valuesOf(line), silent: true }).id);
     inserted++;
     if (inserted % 250 === 0) {
       ctx.progress(inserted, body.length, `${inserted} of ${body.length} rows`);
@@ -2096,7 +2286,8 @@ export async function importRows(ctx: MockCallCtx, header: string[], body: strin
   if (inserted) edited(ctx, dbId);
   bump(ctx, dbId, 'both');
   if (skipped) warnings.push(skipped === 1 ? '1 value couldn’t be converted and was left empty.' : `${skipped} values couldn’t be converted and were left empty.`);
-  return { databaseId: dbId, inserted, warnings };
+  if ('databaseId' in target) for (const j of ctx.jobs.values()) if (j.controller.signal === ctx.signal) rowImports.set(j.jobId, log);
+  return { databaseId: dbId, inserted, updated, unchanged, warnings };
 }
 
 // ───────────────────────────────────────────────────────────────────────────── services for other mocks
@@ -2136,8 +2327,34 @@ export function setup(ctx: MockCtx): void {
     emitChanged: (c, id) => bump(c, id, 'both'),
   };
   ctx.services.provide('db.api', dbApi);
+  rowImports.clear();
+  ctx.services.provide('db.undoImport', (jobId: Id): number | null => {
+    const log = rowImports.get(jobId);
+    if (!log) return null;
+    rowImports.delete(jobId);
+    const was = log.was.filter((w) => !T.rows(ctx).get(w.id)?.deletedAt);
+    for (let i = 0; i < was.length; i += 1000) updateRows(ctx, was.slice(i, i + 1000));
+    for (const id of log.added) T.rows(ctx).delete(id);
+    bump(ctx, log.dbId, 'both');
+    return was.length + log.added.length;
+  });
 
-  // Rows in search (§5.9 '#' prefix and plain queries): titles plus text properties.
+  // Rows in search (§5.9 '#' prefix and plain queries): titles plus what the row's visible text-like values say (as Rust
+  // `index_rows`): amounts, days and linked rows too, and its note. Hidden properties hold an app's own keys, such as a transaction's import id.
+  const longDay = (d: string) => new Date(`${d.slice(0, 10)}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  const titleOf = (id: Id): string | undefined => {
+    const r = T.rows(ctx).get(id);
+    const primary = r && !r.deletedAt ? T.dbs(ctx).get(r.databaseId)?.primaryPropId : undefined;
+    return primary ? plainText(((r!.values[primary] as { v?: RichText }) ?? {}).v ?? []) : undefined;
+  };
+  const foundText = (v: CellValue | undefined, p: Property): string => {
+    if (!v) return '';
+    if (v.t === 'relation') return v.v.map(titleOf).filter(Boolean).join(', ');
+    // "30 December 2026" for "30 dec".
+    if (v.t === 'date') return v.v ? [v.v.start, v.v.end].filter((d): d is string => !!d).map(longDay).join(' to ') : '';
+    if (v.t === 'number' && typeof v.v === 'number') return String(v.v);
+    return formatCell(v, p);
+  };
   ctx.search.register('db.rows', (q, filters) => {
     if (!q.trim() && !filters.db) return [];
     const out: ReturnType<Parameters<MockCtx['search']['register']>[1]> = [];
@@ -2145,7 +2362,7 @@ export function setup(ctx: MockCtx): void {
       if (filters.db && filters.db !== db.id) continue;
       const page = ctx.pages.get(db.id);
       if (!page || page.deletedAt) continue;
-      const props = propsOf(ctx, db.id).filter((p) => p.type === 'text');
+      const props = propsOf(ctx, db.id).filter((p) => !p.hidden && ['text', 'email', 'url', 'phone', 'select', 'status', 'multi_select', 'number', 'money', 'date', 'relation', 'files', 'ticker'].includes(p.type));
       const path = [...ctx.pages.ancestors(db.id).map((a) => a.title || 'Untitled'), page.title || 'Untitled'];
       for (const r of liveRows(ctx, db.id)) {
         const title = plainText(((r.values[db.primaryPropId] as { v?: RichText }) ?? {}).v ?? []);
@@ -2156,7 +2373,8 @@ export function setup(ctx: MockCtx): void {
           title,
           path,
           updatedAt: r.updatedAt,
-          text: props.map((p) => plainText(((r.values[p.id] as { v?: RichText }) ?? {}).v ?? [])).join(' ').slice(0, 2000),
+          text: [ctx.docs.text(r.id), props.map((p) => foundText(r.values[p.id], p)).filter(Boolean).join(' · ').slice(0, 2000)].filter(Boolean).join('\n'),
+          hiddenText: props.flatMap((p) => { const v = r.values[p.id]; return v?.t === 'date' && v.v ? [v.v.start.slice(0, 10), v.v.end?.slice(0, 10) ?? ''] : []; }).join(' '),
           databaseId: db.id,
           ancestorIds: [db.id, ...ctx.pages.ancestors(db.id).map((a) => a.id)],
         };
@@ -2213,7 +2431,7 @@ export function setup(ctx: MockCtx): void {
   // each row gets its old value, and a row with none keeps today's value when it is valid for the old type (rows added
   // since). A deleted property can't be restored this way, and the current state is kept as a pre_restore version.
   ctx.versions.onRestore('db_schema', (targetId, snapshot) => {
-    const snap = snapshot as { propId?: Id; property?: Property; rows?: { id: Id; v?: CellValue }[] };
+    const snap = snapshot as { propId?: Id; property?: Property; rows?: { id: Id; v?: CellValue }[]; views?: Record<Id, Filter> };
     const pid = snap?.propId;
     const was = snap?.property;
     if (!pid || !was) throw new BackendError('INTEGRITY', 'unreadable schema version');
@@ -2221,7 +2439,17 @@ export function setup(ctx: MockCtx): void {
     if (!cur || cur.databaseId !== targetId) throw new BackendError('NOT_FOUND', 'property not found');
     if (cur.deletedAt) throw new BackendError('INVALID', 'This property was deleted, so its old values can’t be put back.');
     const live = liveRows(ctx, targetId);
-    ctx.versions.create({ targetId, targetKind: 'db_schema', reason: 'pre_restore', snapshot: { propId: pid, property: stripProp(cur), rows: live.map((r) => ({ id: r.id, v: r.values[pid] })) } });
+    ctx.versions.create({ targetId, targetKind: 'db_schema', reason: 'pre_restore', snapshot: { propId: pid, property: stripProp(cur), rows: live.map((r) => ({ id: r.id, v: r.values[pid] })), views: viewFilters(ctx, targetId, pid) } });
+    // The filters the type change rewrote say what they said before.
+    const back: Property = { ...stripProp(cur), type: was.type, config: was.config };
+    for (const v of viewsOf(ctx, targetId)) {
+      if (!v.filter && !snap.views?.[v.id]) continue;
+      const old = snap.views?.[v.id];
+      // One edited since is converted like any other (Rust `restore_property_filters`).
+      const same = old && JSON.stringify(convertFilter(old, was, cur)) === JSON.stringify(v.filter);
+      const next = same ? structuredClone(old) : convertFilter(v.filter, cur, back);
+      T.views(ctx).update(v.id, (x) => void (next ? (x.filter = next) : delete x.filter));
+    }
     T.props(ctx).update(pid, (x) => {
       x.type = was.type;
       x.config = structuredClone(was.config);

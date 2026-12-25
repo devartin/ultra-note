@@ -1,0 +1,126 @@
+/* Spreadsheet Studio (docs/design/LOOK.md): two lists on the page's margin. No cards, no pictures. */
+.st-hub {
+  max-width: calc(var(--page-wide) + 2 * var(--page-gutter));
+  padding: 16px var(--page-gutter) 56px;
+  container-type: inline-size;
+}
+.st-hub > section + section {
+  margin-top: 32px;
+}
+.st-hub h2 {
+  margin: 0 0 8px;
+  font-size: calc(15rem / 14);
+  line-height: calc(20 / 15);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.st-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 16px;
+  margin: 0 -12px;
+}
+.st-tpl {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 0 12px;
+  height: 64px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+.st-tpl > svg,
+.st-tpl > .emp-spinner {
+  grid-row: span 2;
+  color: var(--icon);
+}
+.st-tpl > b {
+  align-self: end;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.st-tpl > span {
+  align-self: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(13rem / 14);
+  line-height: calc(18 / 13);
+  color: var(--text-tertiary);
+}
+.st-tpl:disabled {
+  cursor: default;
+}
+.st-tpl[aria-busy] {
+  background: var(--state-hover);
+}
+.st-recent {
+  margin: 0 -12px;
+  padding: 0;
+  list-style: none;
+}
+.st-wb-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: var(--row-table);
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+.st-wb-row > b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.st-wb-row > small {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-wb-row > :is(small, time) {
+  font-size: calc(13rem / 14);
+  color: var(--text-tertiary);
+}
+.st-wb-row > time {
+  flex: none;
+}
+:is(.st-tpl:not(:disabled), .st-wb-row):hover {
+  background: var(--state-hover);
+}
+:is(.st-tpl:not(:disabled), .st-wb-row):active {
+  background: var(--state-active);
+}
+:is(.st-tpl, .st-wb-row):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.st-recent + .emp-btn {
+  margin: 4px 0 0 -12px;
+}
+@container (max-width: 820px) {
+  .st-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 520px) {
+  .st-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.st-how {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+}

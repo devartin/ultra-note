@@ -4,6 +4,13 @@
 //! bundle identifier), account `device-key/<vault_id hex>`. When no keychain is available (headless Linux without
 //! a Secret Service, a locked keychain…) the key falls back to `<data>/device.key` (mode 0600) and Security Center
 //! warns that API keys are obfuscated, not protected.
+//!
+//! On an iPhone the item has the default class, `kSecAttrAccessibleWhenUnlocked`: it moves to a new iPhone with a
+//! direct transfer or an encrypted computer backup, together with the workspace it opens. An iCloud backup restored to
+//! a *different* iPhone brings the workspace but not the key (Apple ties those keychain items to the old device).
+//!
+//! "There is no key" and "the system did not say" are different answers: the first lets the app make a new key
+//! (`Store::recover_device_key`), the second ([`StoreError::DeviceKeyUnavailable`]) must not replace anything.
 
 use std::sync::Arc;
 
@@ -57,6 +64,16 @@ fn probe() -> bool {
     matches!(e.get_secret(), Ok(_) | Err(keyring::Error::NoEntry))
 }
 
+/// What a keychain that gave no key means: `Ok(None)` only when it says there is none. A key saved while there was no
+/// keychain is in the file, so without a keychain and without a file nobody knows whether a key exists.
+fn missing_or_refused(probed: bool, e: &keyring::Error) -> StoreResult<Option<DeviceKey>> {
+    if matches!(e, keyring::Error::NoEntry) {
+        return Ok(None);
+    }
+    tracing::warn!(probed, kind = %keychain_error_kind(e), "the keychain did not hand out the device key");
+    Err(StoreError::DeviceKeyUnavailable)
+}
+
 fn kc_err(e: &keyring::Error) -> StoreError {
     tracing::warn!(kind = %keychain_error_kind(e), "keychain error");
     StoreError::Io(std::io::Error::other("keychain unavailable"))
@@ -77,20 +94,19 @@ fn keychain_error_kind(e: &keyring::Error) -> &'static str {
 
 impl DeviceKeyStore for KeychainDeviceKeyStore {
     fn load(&self, vault_id: &VaultId) -> StoreResult<Option<DeviceKey>> {
-        if self.keychain {
-            match entry(vault_id).and_then(|e| e.get_secret()) {
-                Ok(bytes) => {
-                    let bytes = zeroize::Zeroizing::new(bytes);
-                    return Ok(Some(DeviceKey::from_bytes(&bytes)?));
-                }
-                Err(keyring::Error::NoEntry) => {}
-                Err(e) => {
-                    // Fall through to the file: a key may have been written there while the keychain was down.
-                    let _ = kc_err(&e);
-                }
-            }
+        // The file first: `save` writes it only when the keychain refused, and removes it when the keychain took the
+        // key, so a key in the file is always the newest one.
+        if let Some(key) = self.file.load(vault_id)? {
+            return Ok(Some(key));
         }
-        self.file.load(vault_id)
+        // Asked again even when the probe at start failed: a keychain that was locked then may be open now.
+        match entry(vault_id).and_then(|e| e.get_secret()) {
+            Ok(bytes) => {
+                let bytes = zeroize::Zeroizing::new(bytes);
+                Ok(Some(DeviceKey::from_bytes(&bytes)?))
+            }
+            Err(e) => missing_or_refused(self.keychain, &e),
+        }
     }
 
     fn save(&self, vault_id: &VaultId, key: &DeviceKey) -> StoreResult<()> {
@@ -133,19 +149,35 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_file_store() {
+    fn a_refusal_is_not_a_missing_key() {
+        assert!(matches!(
+            missing_or_refused(true, &keyring::Error::NoEntry),
+            Ok(None)
+        ));
+        for refused in [
+            keyring::Error::NoStorageAccess("denied".into()),
+            keyring::Error::PlatformFailure("user canceled".into()),
+        ] {
+            assert!(matches!(
+                missing_or_refused(true, &refused),
+                Err(StoreError::DeviceKeyUnavailable)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_key_in_the_file_is_used_first() {
         let dir = tempfile::tempdir().unwrap();
         let store = KeychainDeviceKeyStore {
             keychain: false,
             file: FileDeviceKeyStore::new(dir.path().join("device.key")),
         };
         let id = VaultId::generate().unwrap();
-        assert!(store.load(&id).unwrap().is_none());
         let key = DeviceKey::generate().unwrap();
         store.save(&id, &key).unwrap();
         let back = store.load(&id).unwrap().unwrap();
         assert_eq!(back.expose_secret(), key.expose_secret());
         store.delete(&id).unwrap();
-        assert!(store.load(&id).unwrap().is_none());
+        assert!(store.file.load(&id).unwrap().is_none());
     }
 }

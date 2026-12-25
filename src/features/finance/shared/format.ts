@@ -1,5 +1,6 @@
 /** Display helpers shared by Money HQ, Portfolio, Markets and Taxes. Money stays decimal strings until display. */
 import { formatCompact, formatNumber, formatPercent, getFormatLocale, MINUS } from "@/lib/format";
+import { dayText } from "@/lib/dates";
 import { currencyDecimals, formatMoney, moneyParts, type Money } from "@/lib/money";
 import { baseCurrency } from "./currency";
 
@@ -98,16 +99,32 @@ export function monthLabel(m: string, short = false): string {
   return short ? MONTHS[mm - 1] : `${MONTHS[mm - 1]} ${y}`;
 }
 
-/** '2026-11-26' → 'Nov 26' (+ year when not the current one) */
+/** A day in words, kept per region: lists ask for the same few days over and over, and each answer builds a formatter. */
+const days = new Map<string, string>();
+function inWords(d: string, opts: Intl.DateTimeFormatOptions): string {
+  const key = `${getFormatLocale()}|${d}|${opts.weekday ?? ""}${opts.year ?? ""}`;
+  let s = days.get(key);
+  if (s === undefined) {
+    if (days.size > 5000) days.clear();
+    days.set(key, (s = dayText(d, opts)));
+  }
+  return s;
+}
+
+/**
+ * '2026-11-26' → 'Nov 26' ('26 Nov' where the day comes first), with the year when it is another one. Within two months of today nobody needs it: on Dec 24 a
+ * bill is due "Jan 1", and in January the last weeks were "Dec 28".
+ */
 export function dayLabel(d: string, withYear?: boolean): string {
   const [y, m, dd] = d.slice(0, 10).split("-").map(Number);
   if (!y || !m || !dd) return d;
-  const thisYear = new Date().getFullYear();
-  return `${MONTHS[m - 1]} ${dd}${withYear || y !== thisYear ? `, ${y}` : ""}`;
+  const now = new Date();
+  const far = y !== now.getFullYear() && Math.abs(new Date(y, m - 1, dd).getTime() - now.getTime()) > 62 * 86_400_000;
+  return inWords(d.slice(0, 10), { month: "short", day: "numeric", ...(withYear || far ? { year: "numeric" } : {}) });
 }
 
 export function weekdayLabel(d: string): string {
-  return new Date(`${d.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" });
+  return inWords(d.slice(0, 10), { weekday: "short" });
 }
 
 export function addMonths(month: string, n: number): string {
@@ -165,5 +182,5 @@ export const blockBg = (c: string) => `var(--block-${c}-bg)`;
 
 /** `n` with the singular or plural noun: `plural(1, "trade")` → "1 trade", `plural(3, "holding")` → "3 holdings". */
 export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+  return `${formatNumber(n)} ${n === 1 ? one : many}`;
 }

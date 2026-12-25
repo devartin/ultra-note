@@ -4,6 +4,7 @@ use emp_store::model::{
     Backlink, DocOwnerKind, Icon, OutlineItem, PageCreate, PageCreated, PageFlags, PageGet,
     PageKind, PageMeta, PageMetaPatch, TemplateInfo, TipTapDoc, TipTapNode,
 };
+use emp_store::repo::trash::TrashedRows;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Webview};
 
@@ -322,6 +323,55 @@ pub async fn trash_list(app: AppHandle, req: TrashListReq) -> ApiResult<Vec<Page
     .await
 }
 
+/// `trash_rows` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrashRowsReq {
+    workspace_id: String,
+    #[serde(default)]
+    database_id: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+/// `trash_rows({ workspaceId, databaseId?, q? }) → TrashedRows[]`: rows deleted from databases, newest first.
+#[tauri::command]
+pub async fn trash_rows(app: AppHandle, req: TrashRowsReq) -> ApiResult<Vec<TrashedRows>> {
+    validate::id("workspaceId", &req.workspace_id)?;
+    if let Some(id) = &req.database_id {
+        validate::id("databaseId", id)?;
+    }
+    if let Some(q) = &req.q {
+        validate::query("q", q)?;
+    }
+    blocking(move || {
+        Ok(app.state::<AppState>().session()?.trash_rows(
+            &req.workspace_id,
+            req.database_id.as_deref(),
+            req.q.as_deref().filter(|q| !q.trim().is_empty()),
+        )?)
+    })
+    .await
+}
+
+/// `trash_rows_purge({ ids })`: deletes rows in Trash permanently.
+#[tauri::command]
+pub async fn trash_rows_purge(app: AppHandle, req: IdsReq) -> ApiResult<()> {
+    if req.ids.len() > 1_000 {
+        return Err(ApiError::invalid("ids", "too many rows"));
+    }
+    for id in &req.ids {
+        validate::id("ids", id)?;
+    }
+    blocking(move || {
+        Ok(app
+            .state::<AppState>()
+            .session()?
+            .trash_rows_purge(&req.ids)?)
+    })
+    .await
+}
+
 /// `trash_empty` request.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -349,7 +399,30 @@ pub async fn trash_empty(
         }))
 }
 
-/// `page_backlinks({ id }) → { sourceId, sourceTitle, sourceIcon?, blockId?, snippet }[]`.
+/// `page_unlinked_mentions` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnlinkedReq {
+    /// The page whose title is looked for.
+    pub id: String,
+    /// Most places to return (1 to 200).
+    pub limit: usize,
+}
+
+/// `page_unlinked_mentions({ id, limit }) → Backlink[]`: places that say the page's title without linking to it.
+#[tauri::command]
+pub async fn page_unlinked_mentions(app: AppHandle, req: UnlinkedReq) -> ApiResult<Vec<Backlink>> {
+    validate::id("id", &req.id)?;
+    blocking(move || {
+        Ok(app
+            .state::<AppState>()
+            .session()?
+            .page_unlinked_mentions(&req.id, req.limit)?)
+    })
+    .await
+}
+
+/// `page_backlinks({ id }) → { sourceId, sourceTitle, sourceIcon?, blockId?, snippet, sourceKind?, sourcePath? }[]`.
 #[tauri::command]
 pub async fn page_backlinks(app: AppHandle, req: IdReq) -> ApiResult<Vec<Backlink>> {
     validate::id("id", &req.id)?;
@@ -408,6 +481,36 @@ pub async fn template_list(app: AppHandle, req: WorkspaceReq) -> ApiResult<Vec<T
             .state::<AppState>()
             .session()?
             .template_list(&req.workspace_id)?)
+    })
+    .await
+}
+
+/// `template_get` request.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TemplateGetReq {
+    template_id: String,
+}
+
+/// `template_get` result.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateDoc {
+    title: String,
+    doc: TipTapDoc,
+}
+
+/// `template_get({ templateId }) → { title, doc }`: what the template puts into a page now (new block ids, `@today` and
+/// `@time` filled in).
+#[tauri::command]
+pub async fn template_get(app: AppHandle, req: TemplateGetReq) -> ApiResult<TemplateDoc> {
+    validate::id("templateId", &req.template_id)?;
+    blocking(move || {
+        let (title, doc) = app
+            .state::<AppState>()
+            .session()?
+            .template_get(&req.template_id)?;
+        Ok(TemplateDoc { title, doc })
     })
     .await
 }
@@ -497,7 +600,16 @@ mod tests {
 /// option is how a page becomes a PDF). The page view hides the app chrome while printing.
 #[tauri::command]
 pub async fn page_print(webview: Webview, _req: super::Empty) -> ApiResult<()> {
-    webview.print().map_err(|e| {
+    #[cfg(desktop)]
+    let opened = webview.print();
+    // iOS has its own print sheet, for any view. A failure to open it is only logged: this answers before it is up.
+    #[cfg(mobile)]
+    let opened = webview.with_webview(|w| {
+        if let Err(e) = crate::platform::ios::print_webview(&w) {
+            tracing::warn!(error = %e, "print sheet");
+        }
+    });
+    opened.map_err(|e| {
         tracing::warn!(error = %e, "print dialog");
         ApiError::internal("print dialog")
     })

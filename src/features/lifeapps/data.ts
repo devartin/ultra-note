@@ -170,7 +170,7 @@ export interface AppDb {
   p(roleOrName: string): Property | undefined;
 }
 
-function toAppDb(schema: DbSchema): AppDb {
+export function appDbOf(schema: DbSchema): AppDb {
   const byRole = new Map<string, Property>();
   for (const p of schema.properties) if (p.role) byRole.set(p.role, p);
   for (const [role, pid] of Object.entries(schema.database.roles ?? {})) {
@@ -196,7 +196,7 @@ export function useAppDatabases(instanceId: Id | null | undefined): { dbs: AppDb
       setDbs([]);
       return;
     }
-    Promise.all(ids.map((id) => api.db.getSchema({ id }).then(toAppDb).catch(() => null))).then((list) => setDbs(list.filter((x): x is AppDb => !!x)));
+    Promise.all(ids.map((id) => api.db.getSchema({ id }).then(appDbOf).catch(() => null))).then((list) => setDbs(list.filter((x): x is AppDb => !!x)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   useEffect(() => load(), [load]);
@@ -228,6 +228,14 @@ export function useAppPages(rootPageId: Id | null | undefined) {
     if (!rootPageId) return [];
     return (s.children.get(rootPageId) ?? []).map((id) => s.byId.get(id)).filter((p): p is NonNullable<typeof p> => !!p && !p.deletedAt);
   }));
+}
+
+/** A page an app made (its guide, its weekly review), by the title it was made with; none once renamed or deleted. */
+export function useAppPage(instanceId: Id, title: string): Id | undefined {
+  return useTree((s) => {
+    for (const p of s.byId.values()) if (p.appInstanceId === instanceId && p.kind === "doc" && !p.deletedAt && p.title === title) return p.id;
+    return undefined;
+  });
 }
 
 /** The first instant after `now` whose day (in the Settings time zone) differs from `today` ('YYYY-MM-DD'). */

@@ -1,7 +1,7 @@
 /**
  * Fix round 2C, finance (mock backend, the same behaviour the Rust tests in `src-tauri/src/commands/{finance,market}.rs`
  * pin down):
- *   - MO-15: Home's glance reads left to spend before the first paycheck, as Overview and Budget do.
+ *   - MO-15: Home's glance reads the same "left" as Overview and Budget, or none without income and a plan.
  *   - MO-12: offline search finds watchlist and built-in symbols, not only securities in Investments.
  *   - MO-16: a QIF file's split lines are previewed and imported as split parts.
  *   - MO-17: a saved import layout remembers its account.
@@ -125,7 +125,7 @@ describe('fix round 2C finance (mock backend)', () => {
   it('a CSV Category column categorises rows (MO-N06)', async () => {
     const { api, backend } = await mockApi();
     const inst = backend.ctx.seedRefs.get('finance.instance.moneyHq')!;
-    const csv = ['Date,Description,Category,Amount', '11/20/2026,STREAMFLIX.COM,Entertainment,-15.49', '11/21/2026,ROADSIDE 5741,Fuel,-41.20', '11/22/2026,BISTRO 9,Restaurants,-23.99'].join('\n');
+    const csv = ['Date,Description,Category,Amount', '11/20/2026,PLAYHOUSE 12,Entertainment,-15.49', '11/21/2026,ROADSIDE 5741,Fuel,-41.20', '11/22/2026,BISTRO 9,Restaurants,-23.99'].join('\n');
     const start = await api.finance.importStart({ instanceId: inst, grantId: backend.ctx.grants.register(new File([csv], 'card.csv'), 'import').grantId });
     expect(start.mappingGuess.category).toBe(2);
     const pv = await api.finance.importPreview({ importId: start.importId, mapping: start.mappingGuess, accountId: start.accountGuess! });
@@ -134,7 +134,7 @@ describe('fix round 2C finance (mock backend)', () => {
     expect(pv.rows.map((r) => name(r.categoryId))).toEqual(['Entertainment', 'Fuel', 'Dining out']);
   });
 
-  it('reads left to spend on Home before the first paycheck, as Overview and Budget do (MO-15)', async () => {
+  it('says what was spent while there is neither income nor a plan, on Home, Overview and Budget (MO-15)', async () => {
     const { api, backend } = await mockApi({ seed: 'empty' });
     await api.vault.create({ profile: 'standard', autoLock: { idleMinutes: 15, onSleep: true, onScreenLock: true, onBlurMinutes: null, maxSessionHours: null } });
     const [ws] = await api.workspace.list();
@@ -149,16 +149,16 @@ describe('fix round 2C finance (mock backend)', () => {
     expect((await api.finance.glance({ instanceId: inst, fresh: true })).left).toBeUndefined();
     const l = await api.finance.ledger({ instanceId: inst });
     const acct = l.accounts.find((a) => !a.closed) ?? { id: (await api.finance.accountCreate({ instanceId: inst, name: 'Checking', type: 'checking', opening: '0' })).id };
-    const spend = ['Rent', 'Groceries'].map((n) => l.categories.find((c) => c.name === n)!);
+    const spend = ['Rent / Mortgage', 'Groceries'].map((n) => l.categories.find((c) => c.name === n)!);
     // Rent on the 1st, pay on the 15th: no income yet this month.
     await api.finance.txnCreate({ instanceId: inst, date: today, payee: 'Rent', amount: '-1400.00', accountId: acct.id, categoryId: spend[0].id });
     await api.finance.txnCreate({ instanceId: inst, date: today, payee: 'Market', amount: '-60.00', accountId: acct.id, categoryId: spend[1].id });
     const ov = await api.finance.overview({ instanceId: inst, month });
     const bm = await api.finance.budgetMonth({ instanceId: inst, month });
     const g = await api.finance.glance({ instanceId: inst, fresh: true });
-    expect(Number(ov.leftToSpend?.amount)).toBeCloseTo(-1460, 2);
-    expect(Number(bm.leftToSpend)).toBeCloseTo(-1460, 2);
-    expect(g.left).toBe('-1460');
+    // No income and no plan: nothing to be over, only what was spent, on every screen.
+    expect([ov.leftToSpend, bm.leftToSpend]).toEqual([undefined, undefined]);
+    expect([g.left, g.spent]).toEqual([undefined, '1460']);
     expect(g.alert).toBeUndefined();
     // Zero-based with nothing assigned this month: no budget yet, so no figure on Home.
     set.method = 'zero_based';

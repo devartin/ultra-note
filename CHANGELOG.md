@@ -1,9 +1,83 @@
 # Changelog
 
-All notable changes to Ultra Note are documented here. The format follows
+What changed in Ultranote, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [1.0.0] (not released yet)
+
+The app is now called **Ultranote** and was rebuilt to be understood at first sight. Workspaces from 0.3 open in 1.0. Save a
+backup first: a workspace opened in 1.0 may not open in 0.3 again.
+
+### New names
+| Before | Now |
+|---|---|
+| Ultra Note | Ultranote |
+| Vault | Workspace |
+| Life apps | Apps |
+| Money HQ | Money |
+| Portfolio | Investments |
+| Tax Organizer, Tax Year | Taxes |
+| Life OS | Tasks |
+
+### Easier to start
+- First run is two steps: your name and the apps you want, then whether to lock everything with a password. Region, currency,
+  time zone and first day of the week are read from the computer.
+- The sidebar is Search, Home and Calendar, then Projects, Documents, Spreadsheets and Apps. It can be hidden, and peeks out when
+  the pointer reaches the edge.
+- **Projects** hold pages, databases, spreadsheets and apps about one thing.
+- Settings is a dialog with five sections. Each shows what most people need; the rest is under More options, and all of it can
+  be searched.
+- Search forgives typing mistakes and plurals, finds amounts and dates, and shows every result.
+- Search (<kbd>⌘K</kbd>) finds settings, tabs of apps and commands by the words people use, and says what Enter will do.
+- The field on Home understands tasks with a day and time, notes and expenses without special letters in front.
+
+### A new look
+- One design for the whole app in light, dark and midnight: the page is a raised sheet, fields are cut in, buttons stand proud.
+  Colour belongs to your own things, such as a calendar, a category or a habit.
+- The system typeface on Mac and Windows.
+- Movement is short and stops when "Reduce motion" is on.
+
+### Money, Investments and Taxes
+- Accounts, categories, bills and transactions can be added, changed and removed on their own screens, with Undo.
+- Every currency the settings offer can be used, and bank files with European numbers and dates are read correctly.
+- Transfers and loan payments, budgets begun in the middle of the year, and forecasts with scheduled bills are counted once.
+- Taxes offers the US estimate only to people in the US; everyone else gets the document organizer.
+- Bank import is three steps. It cleans up names, suggests a category for well-known shops (offline, and you can edit the list), and
+  reads files laid out like those of Chase, Lloyds, ING, Sparkasse, Mint, YNAB and Monarch.
+- Any category over the last twelve months, receipts on transactions, and pay that comes twice a month.
+- Investments imports trades from broker files, records stock splits, and takes your own price for funds without a public one.
+
+### Tasks, Habits and Calendar
+- Tasks shows today first, can be sorted into lists, and reads "every Monday" and "30 min" as you type.
+- Habits can be edited and paused, count amounts, and past days can be corrected.
+- Calendar shows several-day events as one bar, opens events from Home, and imports and exports calendar files.
+- Reminders for pages, tasks, habits and events, also repeating ones. "Remind me to call mum at 5" sets one as you type.
+- Projects hold their own tasks. Late tasks move to another day together, and tasks can be dragged onto an hour of the week.
+- Your own events can repeat, and bills show on the Calendar.
+
+### Spreadsheets and databases
+- Charts and filters in spreadsheets; import of `.xls` and `.ods` files.
+- Dropdown lists in cells, a summary of a table by category and month, version history, and 33 more functions.
+- Numbers are read and shown the way your region writes them.
+- In databases, a block of cells can be selected, copied, cleared and filled.
+- Whole folders, zips, Word documents and saved web pages can be imported. Importing a list again updates it.
+- `@` mentions tasks, clients and other rows, and links go to a heading. Templates can start today's note.
+- Large tables stay quick, because only what is on screen is drawn and the work happens in Rust.
+
+### Safety
+- Saving a backup file, automatic backups with a choice of how many to keep, checking a backup without restoring it, and
+  restoring into a separate workspace.
+- Quitting waits for the last words you typed to be saved.
+- Deleted tasks, transactions and rows of any database go to Trash and come back whole.
+- If a workspace file cannot be opened, Ultranote says so and offers to try again or restore, instead of starting over.
+- Copied passwords and recovery keys leave the clipboard by themselves.
+
+### For contributors
+- The binding documents are `docs/design/ULTRANOTE-1.0.md` (what the product is) and `docs/design/LOOK.md` (how it looks).
+- GitHub Actions are pinned to full commit SHAs, and only the release build may write to the repository.
+- Known and open: Mac builds are not notarised, Windows builds are not signed. The README says how to open them the first time.
 
 ## [0.3.0] — 2026-11-26
 
@@ -129,5 +203,6 @@ First public release, as Ultra Note (developed under the codename EMP). Local-fi
   and rolling numbers. Reduced-motion, reduced-transparency and higher-contrast modes are honoured throughout.
 
 [Unreleased]: https://github.com/devartin/ultra-note/compare/v0.3.0...HEAD
+[1.0.0]: https://github.com/devartin/ultra-note/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/devartin/ultra-note/releases/tag/v0.3.0
 [0.1.0]: https://github.com/devartin/ultra-note/blob/main/CHANGELOG.md#010--2026-11-26

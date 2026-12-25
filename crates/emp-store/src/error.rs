@@ -82,6 +82,10 @@ pub enum StoreError {
     /// A job was cancelled.
     #[error("cancelled")]
     Cancelled,
+    /// The system's keychain did not hand out the device key (denied, locked or not reachable). The key may well exist:
+    /// nothing may be replaced because of this error.
+    #[error("the system did not let Ultranote read its key")]
+    DeviceKeyUnavailable,
     /// Something that should not happen.
     #[error("internal error: {0}")]
     Internal(String),
@@ -131,6 +135,7 @@ impl StoreError {
             Self::TooLarge(_) => "TOO_LARGE",
             Self::Unsupported(_) => "UNSUPPORTED",
             Self::Cancelled => "CANCELLED",
+            Self::DeviceKeyUnavailable => "KEY_UNAVAILABLE",
             Self::Internal(_) => "INTERNAL",
         }
     }

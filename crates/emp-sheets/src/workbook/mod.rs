@@ -5,6 +5,10 @@
 //! implementation can never take the host process down (D-15).
 
 pub mod deps;
+mod entry;
+mod fill;
+pub mod lists;
+mod moves;
 pub mod objects;
 pub mod ops;
 pub mod packed;
@@ -13,10 +17,12 @@ pub mod recalc;
 pub mod sheet;
 pub mod structural;
 pub mod style;
+pub mod table;
 pub mod tools;
 
 use crate::address::{CellKey, Rect, SheetId, format_rect, is_valid_sheet_name, quote_sheet_name};
 use crate::ast::{Expr, RefTarget, SheetRef};
+use crate::datetime::DateRules;
 use crate::eval::{Area, Budget, Ev, EvalCtx, Grid};
 use crate::functions::{Category, lookup_function};
 use crate::host::{CacheHost, Host};
@@ -37,6 +43,8 @@ use std::sync::Arc;
 use style::StyleTable;
 use thiserror::Error;
 
+pub(crate) use entry::ColumnRules;
+pub use entry::keep_as_text;
 pub use recalc::RecalcReport;
 
 /// Errors returned by workbook operations.
@@ -92,8 +100,17 @@ pub enum ParsedInput {
     Formula(String),
 }
 
-/// Interpret typed text the way a spreadsheet does.
+/// Interpret typed text the way a spreadsheet does, dates month first.
 pub fn parse_input(text: &str, date1904: bool) -> ParsedInput {
+    let rules = DateRules {
+        date1904,
+        ..DateRules::default()
+    };
+    parse_input_with(text, rules)
+}
+
+/// Interpret typed text the way a spreadsheet does, with dates read by `rules`.
+pub fn parse_input_with(text: &str, rules: DateRules) -> ParsedInput {
     if text.is_empty() {
         return ParsedInput::Clear;
     }
@@ -122,6 +139,12 @@ pub fn parse_input(text: &str, date1904: bool) -> ParsedInput {
             Some(if t.contains('.') { "0.00%" } else { "0%" })
         } else if t.contains('$') {
             Some("\"$\"#,##0.00")
+        } else if t.contains('€') {
+            Some("\"€\"#,##0.00")
+        } else if t.contains('£') {
+            Some("\"£\"#,##0.00")
+        } else if t.contains('¥') {
+            Some("\"¥\"#,##0")
         } else if t.contains(',') {
             Some(if t.contains('.') { "#,##0.00" } else { "#,##0" })
         } else {
@@ -129,18 +152,7 @@ pub fn parse_input(text: &str, date1904: bool) -> ParsedInput {
         };
         return ParsedInput::Value(Value::number(n), hint);
     }
-    if let Some(serial) = crate::datetime::parse_datetime_text(t, date1904) {
-        let hint = if serial < 1.0 && t.contains(':') {
-            if t.matches(':').count() >= 2 {
-                "h:mm:ss"
-            } else {
-                "h:mm"
-            }
-        } else if serial.fract() != 0.0 || t.contains(':') {
-            "yyyy-mm-dd h:mm"
-        } else {
-            "yyyy-mm-dd"
-        };
+    if let Some((serial, hint)) = crate::datetime::parse_datetime_with(t, rules) {
         return ParsedInput::Value(Value::number(serial), Some(hint));
     }
     ParsedInput::Value(Value::text(text), None)
@@ -189,6 +201,9 @@ pub struct Workbook {
     pub locale: NumLocale,
     /// Operation budget per recalculation.
     pub ops_budget: u64,
+    /// Typed `3/4/2026` is 3 April (the person's date setting, set by the app; not saved with the workbook). It decides
+    /// how text is read when it is typed or pasted, never what a stored date means.
+    pub day_first: bool,
 }
 
 impl std::fmt::Debug for Workbook {
@@ -235,6 +250,7 @@ impl Workbook {
             rev: 0,
             locale: NumLocale::default(),
             ops_budget: MAX_OPS_PER_RECALC,
+            day_first: false,
         }
     }
 
@@ -450,15 +466,15 @@ impl Workbook {
         format!("={}", print_excel(&f.expr, self))
     }
 
-    /// The input text of a cell as the formula bar shows it.
-    pub fn input_text(&self, cell: &Cell) -> String {
+    /// The input text of a cell as the formula bar shows it, except that a percent cell gives its plain number.
+    pub(crate) fn input_text_raw(&self, cell: &Cell) -> String {
         match &cell.input {
             CellInput::Formula(f) => self.formula_text(f),
             CellInput::Value(v) => match v {
                 Value::Empty => String::new(),
                 Value::Text(s) => {
                     // Text that would be re-interpreted gets the apostrophe prefix.
-                    match parse_input(s, self.calc.date1904) {
+                    match parse_input_with(s, self.date_rules()) {
                         ParsedInput::Value(Value::Text(_), _) | ParsedInput::Clear => s.to_string(),
                         _ => format!("'{s}"),
                     }
@@ -513,7 +529,7 @@ impl Workbook {
         if let Some(&(ar, ac)) = s.spill_children.get(&(row, col)) {
             return s.cell(ar, ac).map(|c| c.style).unwrap_or(0);
         }
-        0
+        s.default_style(row, col)
     }
 
     pub(crate) fn format_display(&self, v: &Value, style: u32) -> String {
@@ -738,6 +754,18 @@ impl Grid for WbGrid<'_> {
     fn date1904(&self) -> bool {
         self.wb.calc.date1904
     }
+    fn sheet_position(&self, id: SheetId) -> Option<usize> {
+        self.wb.sheet_index(id)
+    }
+    fn formula_at(&self, sheet: SheetId, row: u32, col: u32) -> Option<String> {
+        match &self.wb.sheet(sheet)?.cell(row, col)?.input {
+            crate::workbook::sheet::CellInput::Formula(f) => Some(format!(
+                "={}",
+                self.wb.formula_text(f).trim_start_matches('=')
+            )),
+            crate::workbook::sheet::CellInput::Value(_) => None,
+        }
+    }
 }
 
 /// The number format a formula implies when its cell is left on General (Excel's automatic date formats).
@@ -745,14 +773,22 @@ fn implicit_format(cell: &crate::workbook::sheet::Cell) -> Option<&'static str> 
     let crate::workbook::sheet::CellInput::Formula(f) = &cell.input else {
         return None;
     };
-    let mut e = &f.expr;
+    implicit_format_of(&f.expr)
+}
+
+fn implicit_format_of(mut e: &Expr) -> Option<&'static str> {
     while let crate::ast::Expr::Paren(inner) = e {
         e = inner;
     }
     let crate::ast::Expr::Call { name, .. } = e else {
         return None;
     };
-    match name.as_str() {
+    date_function_format(name)
+}
+
+/// The format of a date or time function's result.
+fn date_function_format(name: &str) -> Option<&'static str> {
+    match name {
         "DATE" | "TODAY" | "EDATE" | "EOMONTH" | "DATEVALUE" | "WORKDAY" | "WORKDAY.INTL" => {
             Some("yyyy-mm-dd")
         }

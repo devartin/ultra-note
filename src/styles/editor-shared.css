@@ -20,7 +20,7 @@
   background: var(--bg-canvas);
 }
 .emp-find-field:hover { border-color: var(--border-field-hover); }
-.emp-find-field:focus-within { outline: 2px solid var(--ring); outline-offset: 1px; }
+.emp-find-field:focus-within { outline: 2px solid var(--ring); outline-offset: -1px; }
 .emp-find-input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: 400 13px/20px var(--font-ui); }
 .emp-find-input::placeholder { color: var(--text-tertiary); }
 .emp-find-count { color: var(--text-tertiary); font: 500 11px/1 var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 4px; }
@@ -30,13 +30,15 @@
 .emp-link {
   color: inherit;
   text-decoration: underline;
-  text-decoration-color: color-mix(in oklab, currentColor 34%, transparent);
+  text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
   cursor: pointer;
   transition: text-decoration-color var(--dur-hover-out) var(--ease-out);
 }
 .emp-link:hover { text-decoration-color: currentColor; transition-duration: var(--dur-hover); }
+/* inside a document a link takes the ink of the place (blue); everywhere else it is ink */
+.emp-prose .emp-link { color: var(--area-text); }
 
 /* Chips (ui/Tag, editor chip rows) */
 .emp-chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
